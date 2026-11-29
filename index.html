@@ -5994,6 +5994,24 @@ async function launchUpdateAllAvailability(retryOnly=false){
   launchRefreshAvailabilityProgress(group.id);
  }
 }
+function launchApplyPrizeStockResult(group,item,result){
+ const fields={stockQuantity:result.quantity??'',stockOut:result.out===true};
+ Object.assign(item,fields);
+ if(launchCurrent?.id!==group.id)return;
+ const index=launchCurrent.items.findIndex(product=>product.id===item.id);
+ if(index<0)return;
+ const current=launchCurrent.items[index];
+ Object.assign(current,fields);
+ const controls=document.querySelectorAll(`[data-launch-catalog-variant="${index}"],.launchCatalogCard[data-launch-sort-index="${index}"]:not(:has([data-launch-catalog-variant]))`);
+ for(const control of controls){
+  const input=control.querySelector('[data-launch-stock]');
+  if(input?.disabled)input.value=fields.stockQuantity;
+  const quantity=control.querySelector('[data-launch-quantity-group="stock"]');
+  if(quantity)quantity.outerHTML=launchCatalogQuantityGroup(current,index,'stock');
+  control.querySelector('.launchStockToggle')?.classList.toggle('isShortage',fields.stockOut);
+  control.closest('.launchCatalogCard')?.querySelectorAll('[data-launch-clothing-size]').forEach(tab=>tab.dataset.sizeOut=String(fields.stockOut));
+ }
+}
 async function launchSetProductQuantity(index,input){
  const group=launchCurrent,item=group?.items[index];if(!group||!item)return;
  const raw=input.value.trim(),previous=item.stockQuantity??'';
@@ -6001,6 +6019,7 @@ async function launchSetProductQuantity(index,input){
  input.disabled=true;
  try{
   const result=await launchPost('launchSetInventoryAvailability',{groupId:group.id,groupStatus:group.status,itemId:item.id,quantity:raw});
+  if(launchIsPrizeGroup(group)){launchApplyPrizeStockResult(group,item,result);return;}
   const current=launchCurrent?.id===group.id?launchCurrent.items.find(p=>p.id===item.id):null;
   if(current){current.stockQuantity=result.quantity;current.stockOut=result.out;}
   input.value=result.quantity??'';
@@ -6033,7 +6052,7 @@ function launchToggleProductStock(index,button){
  if(acknowledges){item.availabilityMonitor={...previousMonitor,acknowledged:true};launchRefreshAvailabilityControls(launchAvailabilityKey(group,item));}
  item.stockOut=next;button.disabled=true;button.classList.toggle('isShortage',next);button.textContent='缺貨';
  const input=(button.closest('.launchCatalogVariantControls')||button.closest('.launchCatalogCard')||button.parentElement).querySelector('[data-launch-stock]');if(input)input.value=previousQuantity;
- launchPost('launchSetInventoryAvailability',{out:next,groupId:group.id,groupStatus:group.status,itemId:item.id}).then(result=>{if(result.availabilityMonitor)item.availabilityMonitor=result.availabilityMonitor;if(result.availabilitySummary){group.availabilitySummary=result.availabilitySummary;const listed=launchGroups.find(entry=>entry.id===group.id);if(listed)listed.availabilitySummary=result.availabilitySummary;launchSaveListCache(group.status,launchGroups);}launchRefreshAvailabilityControls(launchAvailabilityKey(group,item));}).catch(error=>{item.availabilityMonitor=previousMonitor;launchRefreshAvailabilityControls(launchAvailabilityKey(group,item));item.stockOut=previous;item.stockQuantity=previousQuantity;button.classList.toggle('isShortage',previous);button.textContent='缺貨';if(input)input.value=previousQuantity;alert(error.message);}).finally(()=>{button.disabled=false;});
+ launchPost('launchSetInventoryAvailability',{out:next,groupId:group.id,groupStatus:group.status,itemId:item.id}).then(result=>{if(launchIsPrizeGroup(group)){launchApplyPrizeStockResult(group,item,result);return;}if(result.availabilityMonitor)item.availabilityMonitor=result.availabilityMonitor;if(result.availabilitySummary){group.availabilitySummary=result.availabilitySummary;const listed=launchGroups.find(entry=>entry.id===group.id);if(listed)listed.availabilitySummary=result.availabilitySummary;launchSaveListCache(group.status,launchGroups);}launchRefreshAvailabilityControls(launchAvailabilityKey(group,item));}).catch(error=>{item.availabilityMonitor=previousMonitor;launchRefreshAvailabilityControls(launchAvailabilityKey(group,item));item.stockOut=previous;item.stockQuantity=previousQuantity;button.classList.toggle('isShortage',previous);button.textContent='缺貨';if(input)input.value=previousQuantity;alert(error.message);}).finally(()=>{button.disabled=false;});
 }
 function launchAllSave(){
  const dialog=document.getElementById('launchDialog');
@@ -12351,6 +12370,7 @@ function launchCatalogClothingSizes(item){
 }
 const launchCatalogSizeWrites=new Set();
 function launchCatalogSizeOut(item,size){
+ if(launchIsPrizeGroup())return !!item.stockOut;
  const value=item.sizeStockOut?.[size];
  return typeof value==='boolean'?value:!!item.stockOut;
 }
@@ -12359,7 +12379,7 @@ function launchCatalogSizeTabs(item,index,sizes){
  return `<div class="launchCatalogSizes" role="group" aria-label="尺寸">${sizes.map((size,i)=>`<button type="button" class="launchCatalogVariant" data-launch-clothing-size="${size}" data-size-out="${launchCatalogSizeOut(item,size)}" aria-label="${size} 尺寸" aria-pressed="${i===0}" onclick="launchCatalogSwitchSize(${index},this)">${size}</button>`).join('')}</div>`;
 }
 function launchCatalogPaintSizeStock(card,group,item){
- const button=card.querySelector('[data-launch-size-stock]');
+ const button=card.querySelector('[data-launch-size-stock]');if(!button)return;
  const size=card.querySelector('[data-launch-clothing-size][aria-pressed="true"]').dataset.launchClothingSize;
  const out=launchCatalogSizeOut(item,size);
  card.querySelectorAll('[data-launch-clothing-size]').forEach(tab=>{tab.dataset.sizeOut=String(launchCatalogSizeOut(item,tab.dataset.launchClothingSize));});
@@ -12402,8 +12422,9 @@ async function launchToggleProductSizeStock(index,button){
  }
 }
 function launchCatalogControls(item,index,editIndex,hidden=false,size=''){
- const out=size?launchCatalogSizeOut(item,size):item.stockOut;
- const stockAction=size?`data-launch-size-stock aria-label="${size} 缺貨" aria-pressed="${out}"${launchCatalogSizeWrites.has(launchCatalogSizeWriteKey(launchCurrent,item))?' disabled':''} onclick="launchToggleProductSizeStock(${index},this)"`:`onclick="launchToggleProductStock(${index},this)"`;
+ const perSize=size&&!launchIsPrizeGroup();
+ const out=perSize?launchCatalogSizeOut(item,size):item.stockOut;
+ const stockAction=perSize?`data-launch-size-stock aria-label="${size} 缺貨" aria-pressed="${out}"${launchCatalogSizeWrites.has(launchCatalogSizeWriteKey(launchCurrent,item))?' disabled':''} onclick="launchToggleProductSizeStock(${index},this)"`:`onclick="launchToggleProductStock(${index},this)"`;
  return `<div class="launchCatalogVariantControls" data-launch-catalog-variant="${index}"${hidden?' hidden':''}>${launchCatalogQuantities(item,index)}<div class="inventoryLinks">${launchKindSelect(item,index)}<button class="inventoryChannelButton" type="button" onclick="launchProductDialog(${editIndex})">編輯</button><button class="inventoryChannelButton launchStockToggle ${out?'isShortage':''}" type="button" ${stockAction}>缺貨</button>${launchPauseButton(item,index)}${launchCatalogOtherChannel(item,index)}</div></div>`;
 }
 function launchCatalogSwitchVariant(button,index){
@@ -12510,6 +12531,7 @@ function launchPaintCatalogReferences(group,entry){
  });
 }
 async function launchLoadCatalogReferences(group){
+ if(launchIsPrizeGroup(group))return;
  const key=launchCatalogReferenceKey(group);let entry=launchCatalogReferenceCache.get(key);
  if(entry?.pending){await entry.pending;launchPaintCatalogReferences(group,entry);return;}
  if(entry&&!entry.error&&Date.now()-entry.loadedAt<30000){launchPaintCatalogReferences(group,entry);return;}
@@ -12529,10 +12551,10 @@ function launchCatalogQuantityGroup(item,index,kind){
 }
 
 function launchCatalogQuantities(item,index){
- return `<div class="inventoryStockLine launchCatalogQuantities">${launchCatalogQuantityGroup(item,index,'stock')}<span aria-hidden="true">｜</span>${launchCatalogQuantityGroup(item,index,'preorder')}</div>`;
+ return `<div class="inventoryStockLine launchCatalogQuantities">${launchCatalogQuantityGroup(item,index,'stock')}${launchIsPrizeGroup()?'':`<span aria-hidden="true">｜</span>${launchCatalogQuantityGroup(item,index,'preorder')}`}</div>`;
 }
 function launchBeginQuantityEdit(index,kind,button){
- const group=launchCurrent,item=group?.items[index];if(!item||!['stock','preorder'].includes(kind))return;
+ const group=launchCurrent,item=group?.items[index];if(!item||!['stock','preorder'].includes(kind)||(kind==='preorder'&&launchIsPrizeGroup(group)))return;
  const stock=kind==='stock',key=stock?'stockQuantity':'preorderQuantity',current=item[key]??'',input=document.createElement('input');
  input.className='inventoryStockInput';input.type='text';input.inputMode='numeric';input.value=String(current===''?(stock?0:''):current);input.placeholder='0';input.setAttribute('aria-label','修改'+(stock?'現貨':'預購')+'數量');input.setAttribute('data-launch-'+kind,String(index));
  button.closest('.inventoryStockGroup').replaceWith(input);input.focus();input.select();let finished=false;
@@ -12543,14 +12565,14 @@ function launchBeginQuantityEdit(index,kind,button){
   if(launchCurrent?.id!==group.id||launchCurrent.items[index]?.id!==item.id){restore();return;}
   input.value=toHalfWidthDigits(input.value).trim();
   if(input.value!==''&&(!/^\d+$/.test(input.value)||!Number.isSafeInteger(Number(input.value)))){alert((stock?'現貨':'預購')+'請輸入非負整數或留白');restore();return;}
-  const unchanged=Number(input.value)===Number(current);
+  const unchanged=launchIsPrizeGroup(group)?input.value===String(current):Number(input.value)===Number(current);
   if(unchanged&&!(Number(input.value)>0&&item.stockOut)){restore();return;}
   try{await (stock?launchSetProductQuantity:launchSetProductPreorderQuantity)(index,input);}finally{restore();}
  };
  input.addEventListener('blur',()=>finish(true));input.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();input.blur();}else if(event.key==='Escape'){event.preventDefault();finish(false);}});
 }
 async function launchSetProductPreorderQuantity(index,input){
- const group=launchCurrent,item=group?.items[index];if(!group||!item||input.disabled)return;
+ const group=launchCurrent,item=group?.items[index];if(!group||!item||input.disabled||launchIsPrizeGroup(group))return;
  const raw=input.value.trim(),previous=item.preorderQuantity??'';
  if(raw!==''&&(!/^\d+$/.test(raw)||!Number.isSafeInteger(Number(raw)))){input.value=previous;alert('預購請輸入非負整數或留白');return;}
  input.disabled=true;
