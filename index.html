@@ -2417,8 +2417,8 @@ function launchLoadOrderBadges(){
 function launchAvailabilityBadges(group){
  if(group.status!=='最新開團')return '';
  const summary=group.availabilitySummary||{},failed=Number(summary.failed)||0,total=Number(summary.total)||0,changed=Number(summary.changed)||0;
- const allFailed=total>0&&failed===total;
- return `<span class="launchAvailabilityBadges">${allFailed?'':`<span class="launchAvailabilityBadge" title="本輪貨況變動 ${changed} 樣" aria-label="本輪貨況變動 ${changed} 樣">${changed||'－'}</span>`}${failed?`<span class="launchAvailabilityBadge isUnknown" title="${failed} 樣商品貨況查不到" aria-label="${failed} 樣商品貨況查不到">！</span>`:''}${launchOrderBadgeGroups.has(launchOrderSummaryGroupKey(group.name))?`<button type="button" class="launchAvailabilityBadge launchOrderCount" aria-label="查看 ${esc(group.name)} 訂購統計" title="訂購統計" onpointerdown="event.stopPropagation()" onclick="event.stopPropagation();launchShowOrderSummary(launchGroups[${launchGroups.indexOf(group)}])">㊖</button>`:''}</span>`;
+ const prize=launchIsPrizeGroup(group),allFailed=total>0&&failed===total;
+ return `<span class="launchAvailabilityBadges">${prize||allFailed?'':`<span class="launchAvailabilityBadge" title="本輪貨況變動 ${changed} 樣" aria-label="本輪貨況變動 ${changed} 樣">${changed||'－'}</span>`}${!prize&&failed?`<span class="launchAvailabilityBadge isUnknown" title="${failed} 樣商品貨況查不到" aria-label="${failed} 樣商品貨況查不到">！</span>`:''}${launchOrderBadgeGroups.has(launchOrderSummaryGroupKey(group.name))?`<button type="button" class="launchAvailabilityBadge launchOrderCount" aria-label="查看 ${esc(group.name)} 訂購統計" title="訂購統計" onpointerdown="event.stopPropagation()" onclick="event.stopPropagation();launchShowOrderSummary(launchGroups[${launchGroups.indexOf(group)}])">㊖</button>`:''}</span>`;
 }
 function launchOrderSummaryGroupKey(value){
  const text=String(value||'').normalize('NFKC').trim(),marker=text.lastIndexOf('⛔');
@@ -2895,7 +2895,7 @@ async function launchShowOrderSummary(group,{fromOnline=false}={}){
 
 function launchAvailabilityChangeClass(item){
  const url=String(item.url||'').trim();
- if(launchCurrent?.status!=='最新開團'||Number(item.stockQuantity)>0)return '';
+ if(launchIsPrizeGroup()||launchCurrent?.status!=='最新開團'||Number(item.stockQuantity)>0)return '';
  const state=item.availabilityMonitor;
  if(state?.url!==url||state.failed||state.acknowledged)return '';
  if(state.change!=='out'&&state.change!=='restocked')return '';
@@ -2940,7 +2940,7 @@ function launchListCards(shown){
  return ordered.map(g=>{const i=launchGroups.indexOf(g),banner=launchSafeURL(g.images?.[0])||launchPreviewFallback;return `<article class="launchTile" data-launch-index="${i}">${launchAvailabilityBadges(g)}${g.status==='最新開團'?`<button class="launchDraftGroupDelete launchLatestUnpublish" type="button" aria-label="下架 ${esc(g.name)}" title="下架" onpointerdown="event.stopPropagation()" onclick="event.stopPropagation();launchUnpublishCard(${i},this)">⬇︎</button>`:''}${g.status==='尚未上架'?`<button class="launchDraftGroupDelete" type="button" aria-label="刪除 ${esc(g.name)}" title="刪除這團" onpointerdown="event.stopPropagation()" onclick="event.stopPropagation();launchDelete(launchGroups[${i}],false)">×</button>`:''}<button class="launchPreviewTile" onpointerdown="launchPressStart(event,'group',${i})" onclick="launchOpen(${i})"><span class="launchPreviewBanner"><img src="${launchImage(banner)}" alt="" loading="lazy" decoding="async" fetchpriority="low"></span><strong class="launchPreviewName">${esc(launchGroupTitle(g.name,false))}</strong></button>${g.status==='尚未上架'?`<button class="launchDraftGroupPublish" type="button" aria-label="上架 ${esc(g.name)}" title="上架" onpointerdown="event.stopPropagation()" onclick="event.stopPropagation();launchPublishDraftCard(${i},this)"><svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><path fill="currentColor" d="M10 3 4 9h4v8h4V9h4Z"/></svg></button>`:''}</article>`;}).join('');
 }
 function launchListVisualSignature(groups){
- return JSON.stringify(groups.filter(g=>!launchPendingMoves.has(g.id)||launchPendingMoves.get(g.id)===launchStatus).filter(g=>launchStatus!=='已收單'||!launchClosedSearch||g.name.toLocaleLowerCase().includes(launchClosedSearch.toLocaleLowerCase())).map(g=>[groups.indexOf(g),g.id,g.status,launchGroupTitle(g.name,false),launchSafeURL(g.images?.[0])||launchPreviewFallback,g.joined===true,Number(g.availabilitySummary?.failed)||0,Number(g.availabilitySummary?.total)||0,Number(g.availabilitySummary?.changed)||0,launchOrderBadgeGroups.has(launchOrderSummaryGroupKey(g.name))]));
+ return JSON.stringify(groups.filter(g=>!launchPendingMoves.has(g.id)||launchPendingMoves.get(g.id)===launchStatus).filter(g=>launchStatus!=='已收單'||!launchClosedSearch||g.name.toLocaleLowerCase().includes(launchClosedSearch.toLocaleLowerCase())).map(g=>[groups.indexOf(g),g.id,g.status,launchIsPrizeGroup(g),launchGroupTitle(g.name,false),launchSafeURL(g.images?.[0])||launchPreviewFallback,g.joined===true,Number(g.availabilitySummary?.failed)||0,Number(g.availabilitySummary?.total)||0,Number(g.availabilitySummary?.changed)||0,launchOrderBadgeGroups.has(launchOrderSummaryGroupKey(g.name))]));
 }
 
 // Ignore check timestamps and revision metadata when deciding whether to rebuild cards.
@@ -2959,8 +2959,8 @@ let inventoryAvailabilityCheckedAt=0;
 function availabilityTimestamp(value){if(value==null||String(value).trim()==='')return 0;const n=Number(value);if(Number.isFinite(n))return n>0?n:0;const at=Date.parse(value);return Number.isFinite(at)&&at>0?at:0;}
 function availabilityTimeText(value){const at=availabilityTimestamp(value);if(!at)return '-';const parts=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(at));return parts.replaceAll('-','/').slice(5);}
 function inventoryPaintAvailabilityTime(){const el=document.getElementById('inventoryAvailabilityTime');if(el){el.textContent='貨況更新：'+availabilityTimeText(inventoryAvailabilityCheckedAt);el.title='最近一筆商品貨況檢查時間（台灣時間）';}}
-function launchAvailabilityUpdatedAt(){const groups=launchCurrent?[launchCurrent]:launchGroups;return groups.reduce((at,g)=>Math.max(at,availabilityTimestamp(g.availabilitySummary?.checkedAt),...(g.items||[]).filter(item=>String(item.url||'').trim()&&item.availabilityMonitor?.url===String(item.url).trim()).map(item=>availabilityTimestamp(item.availabilityMonitor?.checkedAt))),0);}
-function launchAvailabilityFooter(){return `<footer class="launchAvailabilityTime" title="最近一筆商品貨況檢查時間（台灣時間）">貨況最後更新：${esc(availabilityTimeText(launchAvailabilityUpdatedAt()))}</footer>`;}
+function launchAvailabilityUpdatedAt(){const groups=launchCurrent?[launchCurrent]:launchGroups;return groups.filter(g=>!launchIsPrizeGroup(g)).reduce((at,g)=>Math.max(at,availabilityTimestamp(g.availabilitySummary?.checkedAt),...(g.items||[]).filter(item=>String(item.url||'').trim()&&item.availabilityMonitor?.url===String(item.url).trim()).map(item=>availabilityTimestamp(item.availabilityMonitor?.checkedAt))),0);}
+function launchAvailabilityFooter(){if(launchIsPrizeGroup())return '';return `<footer class="launchAvailabilityTime" title="最近一筆商品貨況檢查時間（台灣時間）">貨況最後更新：${esc(availabilityTimeText(launchAvailabilityUpdatedAt()))}</footer>`;}
 function launchPaintAvailabilityTime(){document.querySelectorAll('.launchAvailabilityTime').forEach(el=>{const text='貨況最後更新：'+availabilityTimeText(launchAvailabilityUpdatedAt());if(el.textContent!==text)el.textContent=text;});}
 
 function launchRenderList(){
@@ -5765,9 +5765,10 @@ async function launchChooseImportGroup(id){
    const data=await api('launchGet',{id}),source=data.group,items=source?.items||[];
    if(dialog!==document.getElementById('launchDialog')||!dialog.open)return;
    launchImportSource=source;
+   const checkAvailability=launchImportTarget!=='inventory'&&!launchIsPrizeGroup(source)&&!launchIsPrizeGroup(launchImportDestination?.group);
    if(!items.length){dialog.innerHTML='<h2>已結單商品</h2><p class="launchHelp">這團沒有可匯入的商品。</p><button class="btn light" type="button" onclick="launchImportClosedProducts(launchImportTarget)">返回</button>';return;}
-   dialog.innerHTML=`<form onsubmit="${launchImportTarget==='inventory'?'submitInventoryClosedImport(event)':'launchCopyClosedProducts(event)'}"><h2>匯入：${esc(source.name)}</h2><p class="launchHelp">${launchImportTarget==='inventory'?'勾選要匯入商品庫存的商品。':'勾選要匯入的商品；貨況會依商品網址重新確認。'}</p>${launchImportTarget==='inventory'?inventoryIpPicker('inventoryImportIp',source.ip||''):''}<label class="launchSelectAll"><input type="checkbox" onchange="document.querySelectorAll('[data-launch-import-item]').forEach(item=>item.checked=this.checked)"> 全選</label><div class="launchAllGrid">${items.map((item,index)=>{const sale=launchSaleValue(item);return `<label class="launchAllItem"><input data-launch-import-item="${index}" type="checkbox"><span>${esc(item.name||'')}${item.role?`｜${esc(item.role)}`:''}<small>${launchImportTarget==='inventory'&&item.kind?esc(item.kind)+'｜':''}${sale==null?'售價未填':'$'+esc(sale)}${launchImportTarget==='inventory'?'':`｜<b data-launch-import-status="${esc(item.id)}" style="color:#8a6b34">確認中</b>`}</small></span></label>`;}).join('')}</div><div class="launchTools" style="margin:18px 0 0"><button class="btn light" type="button" onclick="launchImportClosedProducts(launchImportTarget)">返回</button><button class="btn" type="submit">${launchImportTarget==='inventory'?'匯入商品庫存':'複製到這團'}</button></div></form>`;
-   if(launchImportTarget!=='inventory')launchRefreshImportAvailability(source);else items.forEach(item=>launchSetImportAvailability(item.id,null));
+   dialog.innerHTML=`<form onsubmit="${launchImportTarget==='inventory'?'submitInventoryClosedImport(event)':'launchCopyClosedProducts(event)'}"><h2>匯入：${esc(source.name)}</h2><p class="launchHelp">${launchImportTarget==='inventory'?'勾選要匯入商品庫存的商品。':checkAvailability?'勾選要匯入的商品；貨況會依商品網址重新確認。':'勾選要匯入的商品。'}</p>${launchImportTarget==='inventory'?inventoryIpPicker('inventoryImportIp',source.ip||''):''}<label class="launchSelectAll"><input type="checkbox" onchange="document.querySelectorAll('[data-launch-import-item]').forEach(item=>item.checked=this.checked)"> 全選</label><div class="launchAllGrid">${items.map((item,index)=>{const sale=launchSaleValue(item);return `<label class="launchAllItem"><input data-launch-import-item="${index}" type="checkbox"><span>${esc(item.name||'')}${item.role?`｜${esc(item.role)}`:''}<small>${launchImportTarget==='inventory'&&item.kind?esc(item.kind)+'｜':''}${sale==null?'售價未填':'$'+esc(sale)}${checkAvailability?`｜<b data-launch-import-status="${esc(item.id)}" style="color:#8a6b34">確認中</b>`:''}</small></span></label>`;}).join('')}</div><div class="launchTools" style="margin:18px 0 0"><button class="btn light" type="button" onclick="launchImportClosedProducts(launchImportTarget)">返回</button><button class="btn" type="submit">${launchImportTarget==='inventory'?'匯入商品庫存':'複製到這團'}</button></div></form>`;
+   if(checkAvailability)void launchRefreshImportAvailability(source);
  }catch(error){dialog.innerHTML=`<p>${esc(jiwuErrorText(error,'data'))}</p><button class="btn light" type="button" onclick="launchImportClosedProducts(launchImportTarget)">返回</button>`;}
 }
 function launchSetImportAvailability(itemId,available){
@@ -5812,6 +5813,7 @@ function launchAvailabilityState(group,item){
  return {available,detail:stored?.detail||'',failed:!!stored?.failed,retryAfter:stored?.retryAfter};
 }
 function launchAvailabilityButton(item,index){
+ if(launchIsPrizeGroup())return '';
  if(tmallStockBadgeHidden(item.url,item.note)||!launchAvailabilitySourceURLs(item).length)return '';
  const state=launchAvailabilityState(launchCurrent,item);
  const mark=state.available===true?'⭕️':state.available===false?'❌':'⚠️';
@@ -5847,6 +5849,7 @@ function launchAvailabilityProgress(job){
  return label+' '+job.completed+'/'+job.total+(job.failed?'，'+job.failed+' 件待確認':'');
 }
 function launchAvailabilityToolbar(includeGrab=false){
+ if(launchIsPrizeGroup())return '<div class="launchTools" style="margin:12px 0"><button class="btn light" type="button" onclick="launchOpenTransferProducts()">移到別團</button></div>';
  const job=launchAvailabilityBatches.get(launchCurrent?.id);
  return `<div class="launchTools" style="margin:12px 0;align-items:center"><button class="btn light" type="button" data-launch-status-update ${job?.busy?'disabled':''} onclick="launchUpdateAllAvailability()">狀態更新</button><button class="btn light" type="button" data-launch-status-retry ${launchAvailabilityRetryItems(launchCurrent).length?'':'hidden'} ${job?.busy?'disabled':''} onclick="launchUpdateAllAvailability(true)">重試待確認</button>${includeGrab?'<button class="btn light" type="button" onclick="launchGrab()">抓抓</button>':''}<button class="btn light" type="button" onclick="launchOpenTransferProducts()">移到別團</button><span data-launch-status-progress role="status" aria-live="polite">${launchAvailabilityProgress(job)}</span></div>`;
 }
@@ -5878,6 +5881,7 @@ function launchApplyAvailabilityResult(group,item,result,key,previous){
  return known;
 }
 function launchFetchProductAvailability(group,item){
+ if(launchIsPrizeGroup(group))return Promise.resolve(true);
  if(Number(item.stockQuantity)>0)return Promise.resolve(true);
  const key=launchAvailabilityKey(group,item);if(launchAvailabilityPending.has(key))return launchAvailabilityPending.get(key);
  const previous=launchAvailabilityState(group,item);launchAvailabilityChecks.set(key,{...previous,busy:true});launchRefreshAvailabilityControls(key);
@@ -5895,7 +5899,7 @@ function launchFetchProductAvailability(group,item){
  })();launchAvailabilityPending.set(key,pending);return pending;
 }
 async function launchCheckProductAvailability(index,button){
- const group=launchCurrent,item=group?.items[index];if(!group?.id||!item||launchAvailabilityBatches.get(group.id)?.busy)return;
+ const group=launchCurrent,item=group?.items[index];if(launchIsPrizeGroup(group)||!group?.id||!item||launchAvailabilityBatches.get(group.id)?.busy)return;
  const ok=await launchFetchProductAvailability(group,item);
  if(!ok){
   const failure=launchAvailabilityState(group,item),detail=failure.detail||'';
@@ -5963,7 +5967,7 @@ async function launchBulkProductAvailability(group,items,job){
  }
 }
 async function launchUpdateAllAvailability(retryOnly=false){
- const group=launchCurrent;if(!group?.id||launchAvailabilityBatches.get(group.id)?.busy)return;
+ const group=launchCurrent;if(!group?.id||launchIsPrizeGroup(group)||launchAvailabilityBatches.get(group.id)?.busy)return;
  const items=retryOnly?launchAvailabilityRetryItems(group):group.items.filter(item=>launchAvailabilitySourceURLs(item).length&&!(Number(item.stockQuantity)>0));
  const job={busy:true,total:items.length,completed:0,failed:0,retryAt:0,unfinished:new Set(items.map(item=>item.id)),bulkRateLimits:new Map()};
  launchAvailabilityBatches.set(group.id,job);
