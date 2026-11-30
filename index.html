@@ -7169,7 +7169,13 @@ async function purchasePaintSummaryCatalog(orders,ticket){
  purchasePaintOrderContentNames(orders);
  purchasePaintProductCards();
 }
-function purchaseDailyTotals(orders,mergeMonth=false,catalogMatches=null,groupByImage=false){
+function purchasePackingProductKey(item,sku){
+ const normalize=value=>String(value??'').normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
+ const name=normalize(item.sharedDisplayName||item.name||item.originalName)?normalize(purchaseProductName(item)):'';
+ if(!name&&!sku)return Symbol();
+ return JSON.stringify([name,sku,normalize(item.format),normalize(item.size)]);
+}
+function purchaseDailyTotals(orders,mergeMonth=false,catalogMatches=null,chinaPacking=false){
  const previous=purchaseOrders.flatMap(o=>o.items||[]);
  const imageIndex=purchasePreviousImageIndex(previous);
  const days=new Map();
@@ -7180,20 +7186,20 @@ function purchaseDailyTotals(orders,mergeMonth=false,catalogMatches=null,groupBy
   (order.items||[]).forEach((item,itemIndex)=>{
    const match=catalogMatches?.get(item);
    const code=String(item.code||'').normalize('NFKC').replace(/\s+/g,''),sku=launchSummarySku(code);
-   const packingImage=groupByImage?String(item.image||purchasePreviousImage(item,previous,imageIndex)).trim():'';
    // 無貨號時僅合併名稱、團名、角色、規格與圖片完全相同的商品。
    const unnamedCodeKey=!code&&String(item.name||'').trim()&&String(item.image||'').trim()?JSON.stringify(['named-image',String(item.group||'').trim(),String(item.name).normalize('NFKC').trim(),String(item.role||'').normalize('NFKC').trim(),String(item.format||'').trim(),String(item.size||'').trim(),String(item.image).trim()]):null;
-   const key=/^https?:\/\//i.test(packingImage)?'image:'+packingImage:
+   const key=chinaPacking?purchasePackingProductKey(item,sku):
     match?'catalog:'+match.key:
     mergeMonth?(sku?JSON.stringify([sku,String(item.group||'').trim(),purchaseProductName(item),String(item.role||'').trim()]):unnamedCodeKey||Symbol()):
     purchaseOrderRegion(order)==='cn'&&order.tracking?'tracking:'+order.tracking+'|'+purchaseProductName(item):sku||unnamedCodeKey||Symbol();
    if(!day.products.has(key))day.products.set(key,{code:match?.code||code,catalogMatch:!!match,catalogImage:match?.image||'',names:new Set(),quantity:0,total:0,image:'',numbers:new Set(),refs:[]});
    const product=day.products.get(key);
    product.refs.push({number:order.number,index:itemIndex});
-   product.names.add(match?.name||purchaseProductName(item));
+   if(!chinaPacking||!product.names.size)product.names.add(match?.name||purchaseProductName(item));
    if(!product.image){
-    const image=groupByImage?packingImage:item.image||(!match&&purchasePreviousImage(item,previous,imageIndex));
-    if(/^https?:\/\//i.test(image||''))product.image=image;
+    const image=item.image||(!match&&purchasePreviousImage(item,previous,imageIndex));
+    const url=chinaPacking?String(image||'').trim():image;
+    if(/^https?:\/\//i.test(url||''))product.image=url;
    }
    product.quantity+=Number(item.quantity)||0;product.total+=Number(item.total)||0;product.numbers.add(order.number);
   });
@@ -7736,7 +7742,7 @@ async function purchaseLoadImages(){
  if(document.body.dataset.page==='purchase'&&purchaseRegion===''&&purchaseView==='manage')
   void purchasePaintSummaryCatalog(orders,ticket).catch(()=>{});
  const items=orders.flatMap(o=>o.items),codes=[...new Set(items.map(x=>x.code).filter(Boolean))];
- const groupByImage=purchaseRegion==='cn'&&purchaseView==='packed',pendingImages=new Map();
+ const chinaPacking=purchaseRegion==='cn'&&purchaseView==='packed',pendingImages=new Map();
  try{for(let start=0;start<codes.length;start+=100){const response=await api('purchaseMatch',{codes:JSON.stringify(codes.slice(start,start+100))});if(ticket!==purchaseImageTicket)return;
   items.forEach(item=>{
    if(item.image)return;
@@ -7747,14 +7753,14 @@ async function purchaseLoadImages(){
     if(exact.length)rows=exact;
     const images=[...new Set(rows.map(c=>c.image.trim()))];
     if(images.length!==1)continue;
-    if(groupByImage)pendingImages.set(item,images[0]);else item.image=images[0];
+    if(chinaPacking)pendingImages.set(item,images[0]);else item.image=images[0];
     break;
    }
   });
  }
  if(ticket===purchaseImageTicket&&document.body.dataset.page==='purchase'){
-  if(groupByImage){
-   // 補圖會改變分組，需與卡片一起更新以維持索引對應。
+  if(chinaPacking){
+   // 同一貨號可能有不同規格的圖卡，依各卡片的商品資料重新顯示圖片。
    if(pendingImages.size){pendingImages.forEach((image,item)=>{item.image=image;});purchasePaintProductCards();}
    return;
   }
