@@ -7655,7 +7655,8 @@ function purchaseManualSuggest(input,event){
  if(event?.type==='compositionend'){setTimeout(()=>{if(input.isConnected&&document.activeElement===input)purchaseManualSuggest(input,{type:'compositioncommit'});},0);return;}
  const query=input.value.trim();
  if(event?.isComposing&&row.purchaseSuggestQuery===query)return;
- row.purchaseSuggestQuery=query;row.purchaseCandidate=null;
+ row.purchaseSuggestQuery=query;
+ if(row.purchaseCandidate?.label!==query)row.purchaseCandidate=null;
  clearTimeout(row.purchaseSuggestTimer);const ticket=row.purchaseSuggestTicket=(row.purchaseSuggestTicket||0)+1;
  let box=row.querySelector('.purchaseManualSuggestions');
  if(!box){box=document.createElement('div');box.className='manualOnlineProductSuggestions purchaseManualSuggestions';row.appendChild(box);}
@@ -7663,7 +7664,7 @@ function purchaseManualSuggest(input,event){
  row.purchaseSuggestTimer=setTimeout(async()=>{
   const current=()=>row.isConnected&&row.purchaseSuggestTicket===ticket&&document.activeElement===input&&input.value.trim()===query;
   try{
-   const data=await api('manualOrderSuggestions',{mode:'product',query,group:''});if(!current())return;
+   const data=await api('manualOrderSuggestions',{mode:'product',query,group:'',includeImages:true});if(!current())return;
    for(const item of data.suggestions||[]){
     const button=document.createElement('button');button.type='button';button.textContent=[item.label,item.group].filter(Boolean).join(' ｜ ');
     button.addEventListener('pointerdown',event=>{if(event.button===0)event.preventDefault();});
@@ -7703,7 +7704,13 @@ async function purchaseManualDialog(){
 function purchaseManualSubmit(event){
  event.preventDefault();purchaseContentsSync(event.target.querySelector('.purchaseContentsFields'));const f=Object.fromEntries(new FormData(event.target)),number=purchaseNumericOrderNumber(f.number)||'MANUAL-'+crypto.randomUUID(),channel=f.channel.trim();
  const region=event.target.dataset.region||'jp',china=region==='cn',orderAmount=Number(f.orderAmount),weight=String(f.weight??'').trim();if(weight!==''&&(!Number.isFinite(Number(weight))||Number(weight)<0)){document.getElementById('purchaseManualError').textContent='請輸入有效重量';return;}
- const items=[...event.target.querySelectorAll('.purchaseManualItem')].map((row,i)=>{const quantity=Number(row.querySelector('.purchaseManualQuantity').value.trim()),amount=0;const name=row.querySelector('.purchaseManualName').value.trim(),candidate=row.purchaseCandidate?.label===name?row.purchaseCandidate:null;return {code:'',name:candidate?.name||name,role:candidate?.role||'',format:candidate?.format||'',originalName:'',quantity,price:amount,total:i===0?orderAmount:0,source:'手動',group:candidate?.group||'',candidates:[],choice:''};});
+ const items=[...event.target.querySelectorAll('.purchaseManualItem')].map((row,i)=>{
+  const quantity=Number(row.querySelector('.purchaseManualQuantity').value.trim());
+  const name=row.querySelector('.purchaseManualName').value.trim();
+  const candidate=row.purchaseCandidate?.label===name?row.purchaseCandidate:null;
+  const image=launchSummaryImageURLs(candidate?.images)[0]||'';
+  return {code:'',name:candidate?.name||name,role:candidate?.role||'',format:candidate?.format||'',originalName:'',quantity,price:0,total:i===0?orderAmount:0,source:'手動',group:candidate?.group||'',image,candidates:[],choice:''};
+ });
  if(!Number.isFinite(orderAmount)||orderAmount<0||!Number.isSafeInteger(Math.round(orderAmount*100))||Math.abs(orderAmount*100-Math.round(orderAmount*100))>0.000001||String(f.orderAmount||'').trim()===''){document.getElementById('purchaseManualError').textContent='請輸入有效總金額';return;}
 
  if(purchaseBusy||!number||!channel||!items.length||items.some(x=>(region!=='jp'&&!x.name)||!Number.isFinite(x.price)||x.price<0||!Number.isInteger(x.quantity)||x.quantity<1)){document.getElementById('purchaseManualError').textContent='請確認輸入資料';return;}
