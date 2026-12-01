@@ -5461,6 +5461,9 @@ function launchURLImportOfficialMunyuImage(item,value){
    photo.origin==='https://file.munyugurumi.jp'&&!photo.username&&!photo.password&&photo.pathname.startsWith('/item/'+itemID+'/');
  }catch{return false;}
 }
+function launchURLImportPreviewDataUrl(item,url,session){
+ return launchURLImportOfficialMunyuImage(item,url)?session?.munyuPreviewImages?.get(url)||'':'';
+}
 function launchURLImportPreviewImage(item,session){
  return item.confidence==='munyu-variant'
   ?item.images.find(url=>!session.unavailableMunyuPreviewImages?.has(url))||''
@@ -5470,33 +5473,58 @@ function launchURLImportImagePlaceholder(item){
  return item.confidence==='munyu-variant'&&item.images.length?'官網圖片無法預覽':'待補圖';
 }
 function launchRenderURLImportThumbnail(item,index,session){
- const url=launchURLImportPreviewImage(item,session);
+ const url=launchURLImportPreviewImage(item,session),thumbnail=launchURLImportPreviewDataUrl(item,url,session);
  return url
-  ?`<span class="launchURLThumb"><img src="${launchImage(url)}" alt="" loading="lazy" decoding="async" data-url-import-image="${esc(url)}" data-url-import-item-key="${esc(launchURLImportItemKey(item))}" onerror="launchURLImportImageFailed(${index},this,${esc(JSON.stringify(url))})"></span>`
+  ?`<span class="launchURLThumb"><img src="${thumbnail?esc(thumbnail):launchImage(url)}" alt="" loading="lazy" decoding="async" data-url-import-image="${esc(url)}"${thumbnail?' data-url-import-preview="thumbnail"':''} data-url-import-item-key="${esc(launchURLImportItemKey(item))}" onerror="launchURLImportImageFailed(${index},this,${esc(JSON.stringify(url))})"></span>`
   :`<span class="launchURLThumb">${launchURLImportImagePlaceholder(item)}</span>`;
 }
-function launchProbeURLImportImage(url,timeout=6000){
+function launchProbeURLImportImage(url,timeout=6000,thumbnail=''){
  return new Promise(resolve=>{
   const image=new Image();let settled=false;
   const finish=valid=>{if(settled)return;settled=true;clearTimeout(timer);image.onload=image.onerror=null;if(!valid)image.removeAttribute('src');resolve(valid);};
   const timer=setTimeout(()=>finish(false),timeout);
   image.onload=()=>finish(image.naturalWidth>0&&image.naturalHeight>0);image.onerror=()=>finish(false);
-  try{image.src=launchURLImportDisplayImageURL(url);if(image.complete&&image.naturalWidth>0&&image.naturalHeight>0)finish(true);}catch{finish(false);}
+  try{image.src=thumbnail||launchURLImportDisplayImageURL(url);if(image.complete&&image.naturalWidth>0&&image.naturalHeight>0)finish(true);}catch{finish(false);}
  });
 }
 async function launchValidateURLImportImages(data,session,onProgress=()=>{}){
- const items=Array.isArray(data.items)?data.items:[],urls=[...new Set(items.flatMap(launchURLImportImageURLs))],valid=new Map();let next=0,done=0;
+ const items=Array.isArray(data.items)?data.items:[],urls=[...new Set(items.flatMap(launchURLImportImageURLs))];
+ const provided=data.munyuPreviewImages,thumbnails=new Map(),verifiedThumbnails=new Map(),direct=new Set(),valid=new Map();
+ for(const item of items)for(const url of launchURLImportImageURLs(item)){
+  if(session&&launchURLImportOfficialMunyuImage(item,url)){
+   const thumbnail=provided&&typeof provided==='object'&&Object.hasOwn(provided,url)?provided[url]:null;
+   if(typeof thumbnail==='string'&&thumbnail.length<=48000&&/^data:image\/(?:webp|jpeg);base64,[\da-z+/]+={0,2}$/i.test(thumbnail)){
+    thumbnails.set(url,thumbnail);
+    continue;
+   }
+   const previous=launchURLImportPreviewDataUrl(item,url,session);
+   if(previous){thumbnails.set(url,previous);continue;}
+  }
+  direct.add(url);
+ }
+ let next=0,done=0;
  const validation=(async()=>{
   await Promise.all(Array.from({length:Math.min(4,urls.length)},async()=>{while(next<urls.length){
    if(session&&!launchURLImportActive(session))return;
-   const url=urls[next++];valid.set(url,await launchProbeURLImportImage(url));onProgress(++done,urls.length);
+   const url=urls[next++],thumbnail=thumbnails.get(url);
+   if(thumbnail&&await launchProbeURLImportImage(url,6000,thumbnail))verifiedThumbnails.set(url,thumbnail);
+   if(session&&!launchURLImportActive(session))return;
+   if(direct.has(url)||!verifiedThumbnails.has(url))valid.set(url,await launchProbeURLImportImage(url));
+   onProgress(++done,urls.length);
   }}));
   if(session&&!launchURLImportActive(session))return data;
+  if(session&&thumbnails.size){
+   const previews=session.munyuPreviewImages??=new Map();
+   for(const url of thumbnails.keys()){
+    const verified=verifiedThumbnails.get(url);
+    if(verified)previews.set(url,verified);else previews.delete(url);
+   }
+  }
   for(const item of items){
    const urls=launchURLImportImageURLs(item),unavailable=session?.unavailableMunyuPreviewImages;
-   const verified=urls.filter(url=>valid.get(url)===true);
+   const verified=urls.filter(url=>valid.get(url)===true||verifiedThumbnails.has(url)&&launchURLImportOfficialMunyuImage(item,url));
    for(const url of verified)unavailable?.delete(url);
-   const retained=urls.filter(url=>valid.get(url)!==true&&launchURLImportOfficialMunyuImage(item,url));
+   const retained=urls.filter(url=>!verified.includes(url)&&launchURLImportOfficialMunyuImage(item,url));
    if(session&&retained.length){
     const failed=session.unavailableMunyuPreviewImages??=new Set();
     for(const url of retained)failed.add(url);
@@ -5522,11 +5550,23 @@ function launchURLImportImageFailed(index,image,expectedURL){
  const session=launchURLImportSession,item=session?.items[index];
  if(!session||!item||!launchURLImportActive(session)||!image?.isConnected||!session.dialog.contains(image)||image.dataset.urlImportItemKey!==launchURLImportItemKey(item))return;
  const url=image.dataset.urlImportImage;if(!url||url!==expectedURL||!item.images?.includes(url))return;
- if(launchURLImportOfficialMunyuImage(item,url))(session.unavailableMunyuPreviewImages??=new Set()).add(url);
- else launchRemoveURLImportImage(session,url);
+ if(launchURLImportOfficialMunyuImage(item,url)){
+  if(image.dataset.urlImportPreview==='thumbnail'){
+   session.munyuPreviewImages?.delete(url);
+   delete image.dataset.urlImportPreview;
+   image.src=launchURLImportDisplayImageURL(url);
+   return;
+  }
+  (session.unavailableMunyuPreviewImages??=new Set()).add(url);
+ }else launchRemoveURLImportImage(session,url);
  const next=launchURLImportPreviewImage(item,session);
- if(next){image.onerror=()=>launchURLImportImageFailed(index,image,next);image.dataset.urlImportImage=next;image.src=launchURLImportDisplayImageURL(next);}
- else{const box=image.closest('.launchURLThumb');if(box)box.textContent=launchURLImportImagePlaceholder(item);else image.remove();}
+ if(next){
+  const thumbnail=launchURLImportPreviewDataUrl(item,next,session);
+  image.onerror=()=>launchURLImportImageFailed(index,image,next);
+  image.dataset.urlImportImage=next;
+  if(thumbnail)image.dataset.urlImportPreview='thumbnail';else delete image.dataset.urlImportPreview;
+  image.src=thumbnail||launchURLImportDisplayImageURL(next);
+ }else{const box=image.closest('.launchURLThumb');if(box)box.textContent=launchURLImportImagePlaceholder(item);else image.remove();}
 }
 async function launchReadAllAnnouncement(url,onProgress=()=>{},isActive=()=>true,{retryConnection=true,expandMunyuVariants=false}={}){
  if(!isActive())throw Error('已取消讀取');
