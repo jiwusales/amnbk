@@ -3916,12 +3916,26 @@ async function launchFillLineFriendsSizes(items,isActive,onProgress){
  if(!missing)return '';
  return limited?`LINE FRIENDS 官網暫時限制讀取尺寸，${missing} 項尺寸待補。`:`LINE FRIENDS 有 ${missing} 項商品的官網尺寸無法取得。`;
 }
+function launchMunyuDetailURL(value){
+ try{
+  const url=new URL(value);
+  if(url.origin!=='https://munyugurumi.jp'||url.pathname!=='/itemdetail'||url.username||url.password||!/^\d+$/.test(url.searchParams.get('ItemID')||''))return '';
+  url.hash='';return url.href;
+ }catch{return '';}
+}
+function launchMultiProductFromInfo(row,info){
+ const tmall=productInfoIsTmallURL(info.url||row.url);
+ const name=String(info.name||(!tmall&&info.japaneseName)||'').trim();
+ if(!name||launchSafeURL(name))throw Error('未讀取到商品名稱，請填寫名稱後重試');
+ if(!tmall&&info.needsFormat)throw Error('此商品有多種格式，請先填寫單抽或抱盒');
+ return {...row,name,role:String(info.role||''),roleIsAtomic:true,amount:String(info.original||''),size:String(info.size||''),format:tmall?'':String(info.format||''),url:info.url||row.url,japaneseName:tmall?'':String(info.japaneseName||''),code:String(info.code||''),kind:String(info.kind||''),images:(Array.isArray(info.images)?info.images:String(info.image||'').split(/[、\s]+/)).filter(url=>launchSafeURL(url)).slice(0,1)};
+}
 async function launchReadMultiProducts(value,start=0,onProgress=()=>{},resume=new Map(),isActive=()=>true){
  const rows=launchParseMultiProducts(value);
  const urlRows=new Set(rows.filter(row=>row.url&&!row.name&&!row.role&&!row.amount&&!row.size));
  // Validate the whole batch before reading URLs or changing the canvas.
  launchExpandMultiProducts(rows.map(row=>urlRows.has(row)?{...row,name:'讀取商品名稱'}:row),start);
- const expanded=[],warnings=new Set();let completed=0;
+ const expanded=[],warnings=new Set(),munyuVariants=new Set();let completed=0;
  let lineFriendsCatalog;
  for(const row of urlRows)row.url=launchURLImportSourceURL(launchNormalizeURL(row.url));
  const urls=new Set([...urlRows].map(row=>row.url));
@@ -3949,7 +3963,7 @@ async function launchReadMultiProducts(value,start=0,onProgress=()=>{},resume=ne
       checkActive();
       if(item)data={items:[structuredClone(item)],warnings:catalog.warning?[catalog.warning]:[],lineFriendsSizesChecked:true};
      }
-     data??=await launchReadAllAnnouncement(row.url,(pages,count)=>onProgress(pages,count,'列表分頁'),isActive,{retryConnection:false});
+     data??=await launchReadAllAnnouncement(row.url,(pages,count)=>onProgress(pages,count,'列表分頁'),isActive,{retryConnection:false,expandMunyuVariants:true,translateMunyuNames:true});
      checkActive();
      if(!data||data.ok===false||!Array.isArray(data.items)||!data.items.length)throw Error(data?.error||'未辨識到商品，請確認公告或商品詳細頁網址');
      entry={data,details:{completed:new Set(),warnings:new Set(),total:0},imagesReady:false};
@@ -3969,24 +3983,28 @@ async function launchReadMultiProducts(value,start=0,onProgress=()=>{},resume=ne
     }
     entry.detailsReady=true;
     if(!entry.imagesReady){
-     await launchValidateURLImportImages(data,null,(done,total)=>onProgress(done,total,'圖片'));
+     await launchValidateURLImportImages(data,data.munyuPreviewImages?{}:null,(done,total)=>onProgress(done,total,'圖片'),isActive);
      checkActive();
      entry.imagesReady=true;
     }
     for(const warning of data.warnings||[])warnings.add(warning);
     for(const info of data.items){
-     const tmall=productInfoIsTmallURL(info.url||row.url);
-     const name=String(info.name||(!tmall&&info.japaneseName)||'').trim();
-     if(!name||launchSafeURL(name))throw Error('未讀取到商品名稱，請填寫名稱後重試');
-     if(!tmall&&info.needsFormat)throw Error('此商品有多種格式，請先填寫單抽或抱盒');
-     expanded.push({...row,name,role:String(info.role||''),roleIsAtomic:true,amount:String(info.original||''),size:String(info.size||''),format:tmall?'':String(info.format||''),url:info.url||row.url,japaneseName:tmall?'':String(info.japaneseName||''),code:String(info.code||''),kind:String(info.kind||''),images:(Array.isArray(info.images)?info.images:String(info.image||'').split(/[、\s]+/)).filter(url=>launchSafeURL(url)).slice(0,1)});
+     const munyuCanvasProduct=!!launchMunyuDetailURL(info.url||row.url);
+     if(munyuCanvasProduct){
+      if(info.nameBlank)throw Error('中文商品名稱待確認，請從單筆貼上網址後確認各款名稱');
+      if(info.confidence==='munyu-variant'){
+       const key=launchURLImportItemKey(info);if(munyuVariants.has(key))continue;munyuVariants.add(key);
+      }
+     }
+     expanded.push({...launchMultiProductFromInfo(row,info),munyuCanvasProduct});
     }
     continue;
    }
   }catch(error){throw Object.assign(Error('第 '+row.line+' 行：'+error.message),{bulkRetry:error.bulkRetry??launchBulkReadCanRetry(error)});}
  }
- const products=launchExpandMultiProducts(expanded,start);
- Object.defineProperty(products,'importWarnings',{value:[...warnings]});return products;
+ const munyuCanvasProductIds=new Set(),products=launchExpandMultiProducts(expanded,start,munyuCanvasProductIds);
+ Object.defineProperties(products,{importWarnings:{value:[...warnings]},munyuCanvasProductIds:{value:munyuCanvasProductIds}});
+ return products;
 }
 function launchNormalizeProductSpec(size,format,item={}){const spec=jiwuSplitProductSpec(size,format);return {format:spec.format,size:(productInfoIsBibisamaSockURL(item.url)||productInfoIsNintendoSock(item))?productInfoNormalizeEnteredSize(spec.size,item.url,item):launchFormatProductSize(spec.size,item)};}
 // Compact physical measurements only; preserve unsupported specifications for the existing formatter.
@@ -4036,7 +4054,7 @@ function launchFormatOneProductSize(input) {
   else if (ml) z += /毫升$/i.test(formatted) ? "\u6BEB\u5347" : "ml";
   return z + (hasNei ? "\u5167" : "");
 }
-function launchExpandMultiProducts(rows,start=0){
+function launchExpandMultiProducts(rows,start=0,munyuCanvasProductIds=null){
  const products=[];
  for(const row of rows){
   const role=String(row.role||'').trim(),name=String(row.name||'').trim(),amount=launchOriginalForStorage(String(row.amount||'').normalize('NFKC')),url=launchNormalizeURL(row.url),error=message=>{throw Error((row.line?`第 ${row.line} 行：`:'')+message);};
@@ -4046,7 +4064,10 @@ function launchExpandMultiProducts(rows,start=0){
   if(url&&!launchSafeURL(url))error('網址請填有效的 http/https 網址');
   // Scraped roles are complete names; only manual shorthand expands on spaces.
   const roles=role?(row.roleIsAtomic?[role]:role.split(/\s+/u)):[''];
-  for(const value of roles)products.push({id:launchId(),name,role:value,url,images:row.images?[...row.images]:[],code:row.code||'',japaneseName:row.japaneseName||'',kind:row.kind||'',original:amount,price:'',...launchNormalizeProductSpec(String(row.size||'').trim(),row.format||'',row),note:'',stockQuantity:'',panel:launchPanelIndex,visible:start+products.length<31,showCost:true,scale:1});
+  for(const value of roles){
+   const product={id:launchId(),name,role:value,url,images:row.images?[...row.images]:[],code:row.code||'',japaneseName:row.japaneseName||'',kind:row.kind||'',original:amount,price:'',...launchNormalizeProductSpec(String(row.size||'').trim(),row.format||'',row),note:'',stockQuantity:'',panel:launchPanelIndex,visible:row.munyuCanvasProduct===true||start+products.length<31,showCost:true,scale:1};
+   products.push(product);if(row.munyuCanvasProduct)munyuCanvasProductIds?.add(product.id);
+  }
  }
  if(!products.length)throw Error('請至少新增一項商品');
  if(start+products.length>200)throw Error('每團最多 200 項商品');
@@ -4253,7 +4274,7 @@ function launchProductImageEdited(box){
  if(!form)return;
  form.jiwuManualImageURL=String(form.elements.namedItem('url')?.value||'').trim();
 }
-function launchAutoProductInfo(form){
+function launchAutoProductInfo(form,{expandMunyu=false}={}){
  const input=form?.elements?.namedItem('url');if(!input)return;
  const imagesBox=form.querySelector('.launchProductImages'),imagesControl=form.elements.namedItem('images');
  let sanrioImage;
@@ -4284,6 +4305,13 @@ function launchAutoProductInfo(form){
  form.jiwuReadProductInfo=()=>{clearTimeout(timer);++ticket;return read();};
  const formatControl=form.elements.namedItem('format');for(const event of ['input','change'])formatControl?.addEventListener?.(event,()=>{formatTouched=true;});
  async function fill(){
+  if(form.isConnected===false)return;
+  const munyu=expandMunyu&&launchMunyuDetailURL(String(input.value||'').trim());
+  if(munyu&&!form.elements.namedItem('kind')?.dataset.manual&&
+     !['name','role','original','price','code','format','size','images','japaneseName','note'].some(field=>String(form.elements.namedItem(field)?.value||'').trim())){
+   launchOpenCanvasMunyuImport(form,munyu);
+   return;
+  }
   syncSanrioImageURL();
   const url=String(input.value||'').trim(),tmall=productInfoIsTmallURL(url),abema=/^https:\/\/contents-abema\.com\/chiikawa-christmas-market\/goods\/md\d+\/?(?:[?#]|$)/i.test(url),code=form.elements.namedItem('code'),size=form.elements.namedItem('size'),format=form.elements.namedItem('format'),original=form.elements.namedItem('original'),japaneseName=form.elements.namedItem('japaneseName'),current=++ticket;
   productInfoSyncJapanesePlaceholder(form,url);
@@ -4450,6 +4478,10 @@ function launchDrawEditorFields(item,draw){
  return `<div class="launchDrawEditFields">${['single','box'].map(type=>fields(type,type===draw.type?item:draw.peer,type===draw.type)).join('')}</div>`;
 }
 
+function launchProductPlacementFields({canvasTarget='original',insertPosition='back'}={}){
+ return `<div class="launchProductPlacement">${launchCurrent.status==='最新開團'&&!launchIsPrizeGroup()?`<fieldset class="launchCanvasChoice"><legend>新增位置</legend><label style="display:inline-flex;align-items:center;gap:6px;margin-right:20px"><input style="width:auto" type="radio" name="canvasTarget" value="original" ${canvasTarget==='new'?'':'checked'}>原畫布</label><label style="display:inline-flex;align-items:center;gap:6px"><input style="width:auto" type="radio" name="canvasTarget" value="new" ${canvasTarget==='new'?'checked':''}>新畫布</label></fieldset>`:''}<fieldset class="launchCanvasChoice"><legend>新增順序</legend><label style="display:inline-flex;align-items:center;gap:6px;margin-right:20px"><input style="width:auto" type="radio" name="insertPosition" value="front" ${insertPosition==='front'?'checked':''}>加在前面</label><label style="display:inline-flex;align-items:center;gap:6px"><input style="width:auto" type="radio" name="insertPosition" value="back" ${insertPosition==='front'?'':'checked'}>加在後面</label></fieldset></div>`;
+}
+
 function launchProductDialog(index=-1,mode='single'){
  if(launchTakePress()||launchBusy)return;
  const previousDialog=document.getElementById('launchDialog');
@@ -4464,8 +4496,8 @@ function launchProductDialog(index=-1,mode='single'){
  const sharedURL=String(current.url||'').trim()?'':launchDrawSharedURL(drawPeer?.url);
  const p=sharedURL?{...current,url:sharedURL}:current;
  const hidden=index>=0&&!launchCanvasContains(p)&&!(drawPeer&&launchCanvasContains(drawPeer));
- launchDialog(`<form data-launch-product-form onsubmit="launchProductSubmit(event,${index},'${mode}')"><div class="launchTabs"><button type="button" class="btn ${mode==='single'?'':'light'}" onclick="launchProductDialog(${index},'single')">單筆</button>${index<0?`<button type="button" class="btn ${mode==='multi'?'':'light'}" onclick="launchProductDialog(-1,'multi')">多筆</button>`:''}</div><div class="launchProductPlacement">${index<0&&launchCurrent.status==='最新開團'&&!launchIsPrizeGroup()?`<fieldset class="launchCanvasChoice"><legend>新增位置</legend><label style="display:inline-flex;align-items:center;gap:6px;margin-right:20px"><input style="width:auto" type="radio" name="canvasTarget" value="original" checked>原畫布</label><label style="display:inline-flex;align-items:center;gap:6px"><input style="width:auto" type="radio" name="canvasTarget" value="new">新畫布</label></fieldset>`:''}${index<0?`<fieldset class="launchCanvasChoice"><legend>新增順序</legend><label style="display:inline-flex;align-items:center;gap:6px;margin-right:20px"><input style="width:auto" type="radio" name="insertPosition" value="front">加在前面</label><label style="display:inline-flex;align-items:center;gap:6px"><input style="width:auto" type="radio" name="insertPosition" value="back" checked>加在後面</label></fieldset>`:''}</div>${mode==='multi'?`<textarea class="launchMultiProducts" name="multiProducts" aria-label="多筆商品" rows="10" placeholder="格式：名稱、角色、原價、尺寸、網址" required></textarea><p class="launchMultiHelp" data-launch-multi-status role="status" aria-live="polite" style="margin:12px 0;white-space:pre-wrap" hidden></p>`:`<div class="launchProductFields">${launchIsPrizeGroup()?`<input type="hidden" name="kind" value="${esc(p.kind||'')}">`:`<label class="launchProductCompactField"><span>種　　類</span><select name="kind" aria-label="種類" data-kind-value="${esc(p.kind||'')}" onchange="launchChooseKind(this)">${launchKindOptions(p.kind||'')}</select><small data-kind-status></small></label>`}<label class="launchProductCompactField"><span>角　　色</span><input name="role" placeholder="角色" oninput="launchSuggestFormKind(this.form)" aria-label="角色" value="${esc(p.role||'')}"></label><label class="launchProductCompactField launchProductNameField"><span>名　　稱</span><input name="name" placeholder="名稱" oninput="launchSuggestFormKind(this.form)" aria-label="名稱" value="${esc(p.name||'')}" required><button class="launchProductNameClear" type="button" aria-label="清空名稱" title="清空名稱" onpointerdown="event.preventDefault()" onclick="const input=this.previousElementSibling;input.value='';input.focus();input.dispatchEvent(new Event('input',{bubbles:true}));">×</button></label>${draw?`<input type="hidden" name="format" value="${esc(launchProductSpec(p).format||(draw.type==='single'?'單抽':'抱盒'))}">${launchDrawEditorFields(p,draw)}`:`<label class="launchProductCompactField launchProductMoney"><span>原　　價</span><input name="original" placeholder="原價" aria-label="原價" value="${esc(launchOriginalInputValue(p.original))}"></label><label class="launchProductCompactField launchProductMoney"><span>售　　價</span><input name="price" placeholder="售價" aria-label="售價" value="${esc(p.price??'')}"></label><label class="launchProductCompactField launchProductCode"><span>貨　　號</span><input name="code" placeholder="貨號" type="text" oninput="launchSuggestFormKind(this.form)" aria-label="貨號" value="${esc(p.code??'')}"></label><label class="launchProductCompactField launchProductFormat"><span>格　　式</span><input name="format" placeholder="格式" oninput="launchSuggestFormKind(this.form)" aria-label="格式" value="${esc(launchProductSpec(p).format)}"></label>`}<label class="launchProductCompactField launchProductSize"><span>尺　　寸</span><input name="size" placeholder="尺寸" oninput="launchSuggestFormKind(this.form)" aria-label="尺寸" value="${esc(launchProductSpec(p).size)}"></label>${launchProductImagesMarkup(p.images||[])}<label class="launchProductUrl"><span>商品網址</span><input name="url" oninput="launchSuggestFormKind(this.form)" aria-label="商品網址" type="url" value="${esc(p.url||'')}"></label><label class="launchProductJapanese"><span>日 文 名</span><input name="japaneseName" aria-label="日文名" value="${esc(p.japaneseName||'')}" placeholder="由官網抓取，可手動填寫"></label><label class="launchProductNote"><span>備　　註</span><textarea name="note" aria-label="備註" rows="3">${esc(p.note||'')}</textarea></label></div>`}<div class="launchTools launchProductActions">${index>=0?`<button type="button" class="btn light" onclick="launchRemoveProduct(${index})">移除商品</button>${launchCurrent.status==='尚未上架'&&!launchIsPrizeGroup()?`<button type="button" class="btn light launchHideProduct" title="只影響目前畫布，前端仍保留商品與尺寸選項" style="${hidden?'background:#d9544d;color:#fff':''}" aria-pressed="${hidden}" onclick="launchToggleProductHidden(${index},this)">畫布隱藏</button>`:''}`:''}<button type="button" class="btn light launchProductCancel" onclick="launchFinishProductEditor()">取消</button><button class="btn" type="submit">確定</button></div></form>`);
- if(mode==='single'){const root=document.getElementById('launchDialog');const form=root.querySelector('form');if(draw)form.jiwuDrawEdit={group:launchCurrent,itemId:p.id,peerId:draw.peer?.id||'',type:draw.type};launchSuggestFormKind(form);void launchLoadProductKinds(root);launchAutoProductInfo(root.querySelector('form'));launchLoadPriceHistory();root.querySelector('form').addEventListener('input',event=>{if(event.target.name==='price')launchPaintPriceHistory();else if(['kind','original'].includes(event.target.name))launchLoadPriceHistory();});}
+ launchDialog(`<form data-launch-product-form onsubmit="launchProductSubmit(event,${index},'${mode}')"><div class="launchTabs"><button type="button" class="btn ${mode==='single'?'':'light'}" onclick="launchProductDialog(${index},'single')">單筆</button>${index<0?`<button type="button" class="btn ${mode==='multi'?'':'light'}" onclick="launchProductDialog(-1,'multi')">多筆</button>`:''}</div>${index<0?launchProductPlacementFields():''}${mode==='multi'?`<textarea class="launchMultiProducts" name="multiProducts" aria-label="多筆商品" rows="10" placeholder="格式：名稱、角色、原價、尺寸、網址" required></textarea><p class="launchMultiHelp" data-launch-multi-status role="status" aria-live="polite" style="margin:12px 0;white-space:pre-wrap" hidden></p>`:`<div class="launchProductFields">${launchIsPrizeGroup()?`<input type="hidden" name="kind" value="${esc(p.kind||'')}">`:`<label class="launchProductCompactField"><span>種　　類</span><select name="kind" aria-label="種類" data-kind-value="${esc(p.kind||'')}" onchange="launchChooseKind(this)">${launchKindOptions(p.kind||'')}</select><small data-kind-status></small></label>`}<label class="launchProductCompactField"><span>角　　色</span><input name="role" placeholder="角色" oninput="launchSuggestFormKind(this.form)" aria-label="角色" value="${esc(p.role||'')}"></label><label class="launchProductCompactField launchProductNameField"><span>名　　稱</span><input name="name" placeholder="名稱" oninput="launchSuggestFormKind(this.form)" aria-label="名稱" value="${esc(p.name||'')}" required><button class="launchProductNameClear" type="button" aria-label="清空名稱" title="清空名稱" onpointerdown="event.preventDefault()" onclick="const input=this.previousElementSibling;input.value='';input.focus();input.dispatchEvent(new Event('input',{bubbles:true}));">×</button></label>${draw?`<input type="hidden" name="format" value="${esc(launchProductSpec(p).format||(draw.type==='single'?'單抽':'抱盒'))}">${launchDrawEditorFields(p,draw)}`:`<label class="launchProductCompactField launchProductMoney"><span>原　　價</span><input name="original" placeholder="原價" aria-label="原價" value="${esc(launchOriginalInputValue(p.original))}"></label><label class="launchProductCompactField launchProductMoney"><span>售　　價</span><input name="price" placeholder="售價" aria-label="售價" value="${esc(p.price??'')}"></label><label class="launchProductCompactField launchProductCode"><span>貨　　號</span><input name="code" placeholder="貨號" type="text" oninput="launchSuggestFormKind(this.form)" aria-label="貨號" value="${esc(p.code??'')}"></label><label class="launchProductCompactField launchProductFormat"><span>格　　式</span><input name="format" placeholder="格式" oninput="launchSuggestFormKind(this.form)" aria-label="格式" value="${esc(launchProductSpec(p).format)}"></label>`}<label class="launchProductCompactField launchProductSize"><span>尺　　寸</span><input name="size" placeholder="尺寸" oninput="launchSuggestFormKind(this.form)" aria-label="尺寸" value="${esc(launchProductSpec(p).size)}"></label>${launchProductImagesMarkup(p.images||[])}<label class="launchProductUrl"><span>商品網址</span><input name="url" oninput="launchSuggestFormKind(this.form)" aria-label="商品網址" type="url" value="${esc(p.url||'')}"></label><label class="launchProductJapanese"><span>日 文 名</span><input name="japaneseName" aria-label="日文名" value="${esc(p.japaneseName||'')}" placeholder="由官網抓取，可手動填寫"></label><label class="launchProductNote"><span>備　　註</span><textarea name="note" aria-label="備註" rows="3">${esc(p.note||'')}</textarea></label></div>`}<div class="launchTools launchProductActions">${index>=0?`<button type="button" class="btn light" onclick="launchRemoveProduct(${index})">移除商品</button>${launchCurrent.status==='尚未上架'&&!launchIsPrizeGroup()?`<button type="button" class="btn light launchHideProduct" title="只影響目前畫布，前端仍保留商品與尺寸選項" style="${hidden?'background:#d9544d;color:#fff':''}" aria-pressed="${hidden}" onclick="launchToggleProductHidden(${index},this)">畫布隱藏</button>`:''}`:''}<button type="button" class="btn light launchProductCancel" onclick="launchFinishProductEditor()">取消</button><button class="btn" type="submit">確定</button></div></form>`);
+ if(mode==='single'){const root=document.getElementById('launchDialog');const form=root.querySelector('form');if(draw)form.jiwuDrawEdit={group:launchCurrent,itemId:p.id,peerId:draw.peer?.id||'',type:draw.type};launchSuggestFormKind(form);void launchLoadProductKinds(root);launchAutoProductInfo(form,{expandMunyu:index<0});launchLoadPriceHistory();root.querySelector('form').addEventListener('input',event=>{if(event.target.name==='price')launchPaintPriceHistory();else if(['kind','original'].includes(event.target.name))launchLoadPriceHistory();});}
 }
 
 function launchLines(value){return value.replace(/\r/g,'').trim().split('\n').map(x=>x.trim());}
@@ -4572,7 +4604,7 @@ function launchWaitForBulkConnection(dialog,active,delay){
   timer=setTimeout(tick,blocked()?1000:delay);
  });
 }
-async function launchProductSubmit(e,index,mode){
+async function launchProductSubmit(e,index,mode,preparedItems=null){
  e.preventDefault();const form=e.target,group=launchCurrent;
  const drawEdit=mode==='single'?form.jiwuDrawEdit:null;
  let drawPeer=null,drawPeerValues=null,hasDrawPeerValues=false;
@@ -4585,8 +4617,8 @@ async function launchProductSubmit(e,index,mode){
   }
   drawPeer=current.peer;
  }
- const f=new FormData(form),previousName=index>=0?String(launchCurrent.items[index]?.name??''):'',previousPrice=index>=0?String(launchCurrent.items[index]?.price??''):'',previousRole=index>=0?String(launchCurrent.items[index]?.role||'').trim():'';let items=[];
- if(mode==='multi'){
+ const f=new FormData(form),previousName=index>=0?String(launchCurrent.items[index]?.name??''):'',previousPrice=index>=0?String(launchCurrent.items[index]?.price??''):'',previousRole=index>=0?String(launchCurrent.items[index]?.role||'').trim():'';let items=preparedItems||[];
+ if(mode==='multi'&&!preparedItems){
   if(form.dataset.multiReading==='true')return;
   form.dataset.multiReading='true';
   const submit=form.querySelector('[type="submit"]'),originalText=submit?.textContent,status=form.querySelector('[data-launch-multi-status]'),input=form.elements?.namedItem('multiProducts'),value=f.get('multiProducts'),panel=launchPanelIndex;
@@ -4622,7 +4654,7 @@ async function launchProductSubmit(e,index,mode){
   }catch(error){if(active())showStatus(error.message+(error.bulkRetry?' 自動續讀多次仍未完成，已保留進度。':''));return;}
   finally{dialog?.removeEventListener('close',cancel);delete form.dataset.multiReading;if(input)input.readOnly=false;if(submit){submit.disabled=false;submit.textContent=originalText;}}
  }
- else{const p=drawEdit?{...group.items[index],...Object.fromEntries(f)}:Object.fromEntries(f);
+ else if(mode==='single'){const p=drawEdit?{...group.items[index],...Object.fromEntries(f)}:Object.fromEntries(f);
  if(drawEdit){
   p.code=String(p.code??'').trim();
   p.original=String(p.original??'').trim();
@@ -4664,7 +4696,15 @@ async function launchProductSubmit(e,index,mode){
  items.forEach(item=>{if(/單抽|抱盒/.test(launchVariantFormat(item))){item.kind='抽抽';return;}if(!item.kind&&!(mode==='single'&&e.target.querySelector?.('select[name="kind"]')?.dataset.manual==='true')){const catalog=launchProductKindCatalog.length?launchProductKindCatalog:launchProductKinds.map(kind=>({kind}));item.kind=/單抽|抱盒/.test(launchVariantFormat(item))?'抽抽':launchInferProductKind(item,catalog);}});
  if(drawEdit)launchPushUndo();
  else if(mode==='single'&&index>=0)launchApplyProductName(previousName,items[0]?.name,launchCurrent.items[index]);
- if(index>=0)launchCurrent.items.splice(index,1,...items);else if(f.get('insertPosition')==='front')launchCurrent.items.unshift(...items);else launchCurrent.items.push(...items);if(index<0&&launchCurrent.status==='最新開團'&&!launchIsPrizeGroup()&&Array.isArray(launchCurrent.panels?.[launchPanelIndex]?.productIds)){const ids=launchCurrent.panels[launchPanelIndex].productIds;items.forEach(item=>{if(!ids.includes(item.id))ids.push(item.id);});}if(drawEdit){
+ if(index>=0)launchCurrent.items.splice(index,1,...items);
+ else if(f.get('insertPosition')==='front')launchCurrent.items.unshift(...items);
+ else launchCurrent.items.push(...items);
+ const canvasIds=launchCurrent.panels?.[launchPanelIndex]?.productIds;
+ if(index<0&&!launchIsPrizeGroup()&&Array.isArray(canvasIds)){
+  const inserted=items.filter(item=>!canvasIds.includes(item.id)&&(launchCurrent.status==='最新開團'||preparedItems||items.munyuCanvasProductIds?.has(item.id))).map(item=>item.id);
+  if(f.get('insertPosition')==='front')canvasIds.unshift(...inserted);else canvasIds.push(...inserted);
+ }
+ if(drawEdit){
   const item=items[0];
   if(drawPeer){
    drawPeer.name=item.name;drawPeer.role=item.role;
@@ -5334,16 +5374,34 @@ function launchOpenNewAnnouncement(){
  session.dialog.addEventListener('close',()=>{if(launchURLImportSession===session)launchURLImportSession=null;},{once:true});launchRenderURLImport();
 }
 function launchReadURLGroupForm(form){const values=new FormData(form),group={};for(const field of ['name','openDate','openTime','closeDate','shipDate','domesticShipping','secondShipping','tags','storefrontNote'])group[field]=String(values.get(field)||'');group.noFreeShipping=values.has('noFreeShipping');group.needsSecondPayment=values.has('needsSecondPayment');return group;}
-function launchImportURLs(newGroup=false,seed=null){
+function launchOpenCanvasMunyuImport(form,url){
+ const destination={group:launchCurrent,panel:launchPanelIndex,canvas:launchCurrent.panels?.[launchPanelIndex]};
+ const values=new FormData(form);
+ launchImportURLs(false,null,{destination,url,canvasTarget:values.get('canvasTarget'),insertPosition:values.get('insertPosition')});
+}
+function launchImportURLs(newGroup=false,seed=null,canvasProduct=null){
  const prior=launchURLImportSession;
- if(!newGroup&&prior?.newGroup){launchOpenNewAnnouncement();return;}
- const destination=newGroup?null:launchImportDestination;if(!newGroup&&(!destination||launchCurrent!==destination.group))return;
- const session={destination,newGroup,seed:seed||{},originGroup:launchCurrent,items:[],selected:new Set(),sources:[],warnings:[]};
- launchDialog(`<form class="launchURLImportForm" data-explicit-confirm onsubmit="launchReadImportURLs(event)"><h2>${newGroup?'貼公告開新團':'貼網址匯入'}</h2><label>公告、商品或列表網址<textarea name="urls" aria-label="匯入商品網址" rows="4" required placeholder="貼上任一公開商品或公告網址，可每行貼一個"></textarea></label><p class="launchHelp">Animate 請貼單一商品網址；其他商品列表只讀取指定頁。讀取後可勾選商品並填寫開團資訊。</p><p data-url-import-message role="status"></p><div class="launchTools"><button class="btn light" type="button" onclick="launchCancelURLImport()">取消</button><button class="btn" type="submit">讀取商品</button></div></form>`);
+ if(!canvasProduct&&!newGroup&&prior?.newGroup){launchOpenNewAnnouncement();return;}
+ const destination=newGroup?null:canvasProduct?.destination||launchImportDestination;if(!newGroup&&(!destination||launchCurrent!==destination.group))return;
+ const session={destination,newGroup,canvasProduct,seed:seed||{},originGroup:launchCurrent,items:[],selected:new Set(),sources:[],warnings:[]};
+ launchDialog(`<form class="launchURLImportForm" data-explicit-confirm onsubmit="launchReadImportURLs(event)"><h2>${canvasProduct?'從網址新增商品':newGroup?'貼公告開新團':'貼網址匯入'}</h2><label>公告、商品或列表網址<textarea name="urls" aria-label="匯入商品網址" rows="4" required placeholder="貼上任一公開商品或公告網址，可每行貼一個">${esc(canvasProduct?.url||'')}</textarea></label><p class="launchHelp">Animate 請貼單一商品網址；其他商品列表只讀取指定頁。讀取後可勾選商品${canvasProduct?'。':'並填寫開團資訊。'}</p><p data-url-import-message role="status"></p><div class="launchTools"><button class="btn light" type="button" onclick="launchCancelURLImport()">取消</button><button class="btn" type="submit">讀取商品</button></div></form>`);
  launchURLImportSession=session;session.dialog=document.getElementById('launchDialog');
  session.dialog.addEventListener('close',()=>{if(launchURLImportSession===session)launchURLImportSession=null;},{once:true});
+ if(canvasProduct){
+  session.dialog.addEventListener('cancel',event=>{event.preventDefault();launchCancelURLImport();});
+  if(canvasProduct.url)void launchReadImportURLs({preventDefault(){},currentTarget:session.dialog.querySelector('form')});
+ }
 }
-function launchCancelURLImport(){launchURLImportSession=null;document.getElementById('launchDialog')?.close();}
+function launchRestartURLImport(button){
+ const session=launchURLImportSession;
+ if(!session?.canvasProduct){launchImportURLs();return;}
+ const values=new FormData(button.form);
+ launchImportURLs(false,null,{...session.canvasProduct,url:'',canvasTarget:values.get('canvasTarget'),insertPosition:values.get('insertPosition')});
+}
+function launchCancelURLImport(){
+ const canvasProduct=launchURLImportSession?.canvasProduct;launchURLImportSession=null;
+ if(canvasProduct)launchFinishProductEditor();else document.getElementById('launchDialog')?.close();
+}
 function launchURLImportActive(session){return launchURLImportSession===session&&session.dialog===document.getElementById('launchDialog')&&session.dialog.open&&launchCurrent===(session.newGroup?session.originGroup:session.destination.group);}
 
 function launchURLImportItemKey(item){
@@ -5487,7 +5545,7 @@ function launchProbeURLImportImage(url,timeout=6000,thumbnail=''){
   try{image.src=thumbnail||launchURLImportDisplayImageURL(url);if(image.complete&&image.naturalWidth>0&&image.naturalHeight>0)finish(true);}catch{finish(false);}
  });
 }
-async function launchValidateURLImportImages(data,session,onProgress=()=>{}){
+async function launchValidateURLImportImages(data,session,onProgress=()=>{},isActive=()=>!session||launchURLImportActive(session)){
  const items=Array.isArray(data.items)?data.items:[],urls=[...new Set(items.flatMap(launchURLImportImageURLs))];
  const provided=data.munyuPreviewImages,thumbnails=new Map(),verifiedThumbnails=new Map(),direct=new Set(),valid=new Map();
  for(const item of items)for(const url of launchURLImportImageURLs(item)){
@@ -5505,14 +5563,14 @@ async function launchValidateURLImportImages(data,session,onProgress=()=>{}){
  let next=0,done=0;
  const validation=(async()=>{
   await Promise.all(Array.from({length:Math.min(4,urls.length)},async()=>{while(next<urls.length){
-   if(session&&!launchURLImportActive(session))return;
+   if(!isActive())return;
    const url=urls[next++],thumbnail=thumbnails.get(url);
    if(thumbnail&&await launchProbeURLImportImage(url,6000,thumbnail))verifiedThumbnails.set(url,thumbnail);
-   if(session&&!launchURLImportActive(session))return;
+   if(!isActive())return;
    if(direct.has(url)||!verifiedThumbnails.has(url))valid.set(url,await launchProbeURLImportImage(url));
    onProgress(++done,urls.length);
   }}));
-  if(session&&!launchURLImportActive(session))return data;
+  if(!isActive())return data;
   if(session&&thumbnails.size){
    const previews=session.munyuPreviewImages??=new Map();
    for(const url of thumbnails.keys()){
@@ -5568,11 +5626,11 @@ function launchURLImportImageFailed(index,image,expectedURL){
   image.src=thumbnail||launchURLImportDisplayImageURL(next);
  }else{const box=image.closest('.launchURLThumb');if(box)box.textContent=launchURLImportImagePlaceholder(item);else image.remove();}
 }
-async function launchReadAllAnnouncement(url,onProgress=()=>{},isActive=()=>true,{retryConnection=true,expandMunyuVariants=false}={}){
+async function launchReadAllAnnouncement(url,onProgress=()=>{},isActive=()=>true,{retryConnection=true,expandMunyuVariants=false,translateMunyuNames=false}={}){
  if(!isActive())throw Error('已取消讀取');
  const requested=new URL(url),munyuDetail=requested.origin==='https://munyugurumi.jp'&&requested.pathname==='/itemdetail';
  const expandVariants=munyuDetail&&expandMunyuVariants;
- const params={url,expandRoles:true,...(expandVariants?{expandMunyuVariants:true}:{})};
+ const params={url,expandRoles:true,...(expandVariants?{expandMunyuVariants:true,...(translateMunyuNames?{translateMunyuNames:true}:{})}:{})};
  let data;for(let attempt=0;attempt<3;attempt++){try{data=await api('launchAnnouncementPreview',params);break;}catch(error){if(/HTTP 429/.test(error.message))throw Error('官網暫時限制讀取這頁商品清單（HTTP 429）。');if(attempt===2||!isActive()||!retryConnection&&launchBulkReadCanRetry(error))throw error;await new Promise(resolve=>setTimeout(resolve,1000*(attempt+1)));}}
  if(!isActive())throw Error('已取消讀取');
  if(munyuDetail){
@@ -5619,7 +5677,7 @@ async function launchReadImportURLs(event){
   message.textContent=`正在讀取 ${index+1} / ${pending.length}（只讀取當前頁）…${retained?'（保留 '+retained+' 個已讀網址）':''}`;
   const url=pending[index];
   try{
-   const data=await launchReadAllAnnouncement(url,(pages,count)=>{if(launchURLImportActive(session))message.textContent='已讀取 '+pages+' 頁，共 '+count+' 項商品…';},()=>launchURLImportActive(session),{expandMunyuVariants:true});
+   const data=await launchReadAllAnnouncement(url,(pages,count)=>{if(launchURLImportActive(session))message.textContent='已讀取 '+pages+' 頁，共 '+count+' 項商品…';},()=>launchURLImportActive(session),{expandMunyuVariants:true,translateMunyuNames:!!session.canvasProduct});
    if(!launchURLImportActive(session))return;
    if(launchURLImportSupportsDetails(url))await launchEnrichURLImportDetails(data,session,(done,total)=>{if(launchURLImportActive(session))message.textContent='正在讀取商品詳細資料 '+done+' / '+total+'…';});
    if(!launchURLImportActive(session))return;
@@ -5685,7 +5743,7 @@ function launchRenderURLImport(){
  const session=launchURLImportSession;if(!session||!launchURLImportActive(session))return;
  if(session.newGroup){launchRenderNewAnnouncementForm(session);return;}
  const reference=session.sources.map(({source,group})=>source?`<div><strong>${esc(source.title||'公告')}</strong><small>${esc([source.onlineDate?'線上開賣 '+source.onlineDate+' '+(source.onlineTime||''):'',source.releaseDate?'門市發售 '+source.releaseDate:''].filter(Boolean).join('｜'))}</small>${group?.name?`<small>團名參考：${esc(group.name)}</small>`:''}</div>`:'').join('');
- session.dialog.innerHTML=`<form class="launchURLImportForm" data-explicit-confirm onsubmit="launchConfirmURLImport(event)"><h2>${session.newGroup?'確認商品與開團資訊':'確認匯入商品'}</h2>${reference?`<div class="launchURLSource">${reference}</div>`:''}<p class="launchHelp">預設全選，可取消不需要的商品。${session.newGroup?'確認後建立尚未上架的新團，並一起儲存商品與開團資訊。':'確認後商品與開團資訊一起套用；按 SAVE 儲存。'}</p><label class="launchSelectAll"><input type="checkbox" data-url-import-all aria-label="全選網址商品" onchange="launchSelectURLImports(this.checked)">全選／取消全選</label><p data-url-import-count role="status"></p><div class="launchAllGrid launchURLProducts">${session.items.map((item,index)=>`<label class="launchAllItem launchURLProduct"><input type="checkbox" data-url-import-item="${index}" ${session.selected.has(index)?'checked':''} onchange="launchToggleURLImport(${index},this.checked)">${launchRenderURLImportThumbnail(item,index,session)}<span class="launchURLProductText">${item.nameBlank?`<input data-url-import-name="${index}" class="launchURLImportName" type="text" autocomplete="off" aria-label="商品名稱" placeholder="請輸入商品名稱" value="${esc(item.name||'')}" onclick="event.stopPropagation()" oninput="launchSetURLImportName(${index},this.value)">`:`<strong>${esc(item.name)}</strong>`}<small>${esc(item.role||'角色待確認')}${item.imageIsShared?' · 系列合照':''}</small><small>${esc(item.japaneseName||'')}</small><small>${esc(launchURLImportOriginal(item))}${launchUsdReferenceMarkup(item.original)}${launchURLImportMetadataText(item)?'｜'+esc(launchURLImportMetadataText(item)):''}</small>${item.needsFormat?'<small>規格待選，匯入後請補填</small>':''}${!item.price?'<small>售價待填</small>':''}</span></label>`).join('')}</div>${session.items.length?launchURLImportGroupFields(session):''}${session.warnings.length?`<p class="launchHelp" style="white-space:pre-wrap">${esc(session.warnings.join('\n'))}</p>`:''}${session.failures.length?`<p role="alert" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc('以下網址讀取失敗，未加入：\n'+session.failures.join('\n'))}</p>`:''}<p data-url-import-validation role="alert"></p><div class="launchTools"><button class="btn light" type="button" onclick="launchCancelURLImport()">取消</button><button class="btn light" type="button" onclick="launchImportURLs()">重新輸入</button><button class="btn" type="submit" data-url-import-confirm>${session.newGroup?'確認建立開團頁':'確認匯入'}</button></div></form>`;
+ session.dialog.innerHTML=`<form class="launchURLImportForm" data-explicit-confirm onsubmit="launchConfirmURLImport(event)"><h2>${session.canvasProduct?'確認新增商品':'確認匯入商品'}</h2>${reference?`<div class="launchURLSource">${reference}</div>`:''}<p class="launchHelp">預設全選，可取消不需要的商品。${session.canvasProduct?'':'確認後商品與開團資訊一起套用；按 SAVE 儲存。'}</p><label class="launchSelectAll"><input type="checkbox" data-url-import-all aria-label="全選網址商品" onchange="launchSelectURLImports(this.checked)">全選／取消全選</label><p data-url-import-count role="status"></p><div class="launchAllGrid launchURLProducts">${session.items.map((item,index)=>`<label class="launchAllItem launchURLProduct"><input type="checkbox" data-url-import-item="${index}" ${session.selected.has(index)?'checked':''} onchange="launchToggleURLImport(${index},this.checked)">${launchRenderURLImportThumbnail(item,index,session)}<span class="launchURLProductText">${session.canvasProduct||item.nameBlank?`<input data-url-import-name="${index}" class="launchURLImportName" type="text" autocomplete="off" aria-label="商品名稱" placeholder="請輸入商品名稱" value="${esc(item.name||'')}" onclick="event.stopPropagation()" oninput="launchSetURLImportName(${index},this.value)">`:`<strong>${esc(item.name)}</strong>`}<small>${esc(item.role||'角色待確認')}${item.imageIsShared?' · 系列合照':''}</small><small>${esc(item.japaneseName||'')}</small><small>${esc(launchURLImportOriginal(item))}${launchUsdReferenceMarkup(item.original)}${launchURLImportMetadataText(item)?'｜'+esc(launchURLImportMetadataText(item)):''}</small>${item.needsFormat?'<small>規格待選，匯入後請補填</small>':''}${!item.price?'<small>售價待填</small>':''}</span></label>`).join('')}</div>${session.items.length?(session.canvasProduct?launchProductPlacementFields(session.canvasProduct):launchURLImportGroupFields(session)):''}${session.warnings.length?`<p class="launchHelp" style="white-space:pre-wrap">${esc(session.warnings.join('\n'))}</p>`:''}${session.failures.length?`<p role="alert" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc('以下網址讀取失敗，未加入：\n'+session.failures.join('\n'))}</p>`:''}<p data-url-import-validation role="alert"></p><div class="launchTools"><button class="btn light" type="button" onclick="launchCancelURLImport()">取消</button><button class="btn light" type="button" onclick="launchRestartURLImport(this)">重新輸入</button><button class="btn" type="submit" data-url-import-confirm>${session.canvasProduct?'確認新增':'確認匯入'}</button></div></form>`;
  launchUpdateURLImportSelection();
 }
 function launchTogglePrizeGroup(button){
@@ -5707,10 +5765,29 @@ function launchSelectURLImports(checked){const session=launchURLImportSession;if
 function launchUpdateURLImportSelection(){
  const session=launchURLImportSession;if(!session)return;const count=session.selected.size,all=session.dialog.querySelector('[data-url-import-all]');all.checked=!!session.items.length&&count===session.items.length;all.indeterminate=count>0&&count<session.items.length;all.disabled=!session.items.length;
  session.dialog.querySelector('[data-url-import-count]').textContent=`已選 ${count} / ${session.items.length} 項`;
- session.dialog.querySelector('[data-url-import-confirm]').disabled=count===0;void launchAutoImportShipping(session);
+ session.dialog.querySelector('[data-url-import-confirm]').disabled=count===0;if(!session.canvasProduct)void launchAutoImportShipping(session);
+}
+function launchURLImportSelectedProducts(session,error){
+ const missingIndex=session.items.findIndex((item,index)=>session.selected.has(index)&&!String(item.name||'').trim());if(missingIndex>=0){error.textContent='請在預覽中填寫已選商品的名稱';session.dialog.querySelector(`[data-url-import-name="${missingIndex}"]`)?.focus();return null;}
+ // Use a working preview first and retain the official Munyu image when its preview failed.
+ return session.items.filter((_,index)=>session.selected.has(index)).map(item=>{
+  const preferredImage=launchURLImportPreviewImage(item,session)||item.images[0];
+  const images=preferredImage?[preferredImage]:[],copy={...item,name:String(item.name||'').trim()};delete copy.nameBlank;
+  return {...copy,images,...(Object.hasOwn(item,'image')?{image:images[0]||''}:{})};
+ });
+}
+async function launchConfirmCanvasMunyuImport(event,session,form){
+ const error=form.querySelector('[data-url-import-validation]'),{group,panel,canvas}=session.destination;
+ if(launchPanelIndex!==panel||group.panels?.[panel]!==canvas){error.textContent='目前畫布已變更，請重新開啟新增';return;}
+ const selected=launchURLImportSelectedProducts(session,error);if(!selected)return;
+ let items;
+ try{items=launchExpandMultiProducts(selected.map(item=>launchMultiProductFromInfo({},item)),group.items.length);for(const item of items)item.visible=true;}
+ catch(failure){error.textContent=failure.message;return;}
+ return launchProductSubmit({preventDefault:()=>event.preventDefault(),target:form},-1,'multi',items);
 }
 async function launchConfirmURLImport(event){
  event.preventDefault();const session=launchURLImportSession,form=event.currentTarget;if(session?.detailValidation||session?.imageValidation)await Promise.all([session?.detailValidation,session?.imageValidation].filter(Boolean));if(!session||!launchURLImportActive(session)||session.loading||session.autoCreating||(!session.newGroup&&!session.selected.size)||!form?.isConnected||session.dialog.querySelector('form')!==form)return;
+ if(session.canvasProduct)return launchConfirmCanvasMunyuImport(event,session,form);
  await launchAutoImportShipping(session);if(!launchURLImportActive(session)||!form.isConnected||session.dialog.querySelector('form')!==form)return;
  const values=new FormData(form),groupInfo={},error=form.querySelector('[data-url-import-validation]');
  if(session.newGroup){const urls=String(values.get('urls')||'').trim();if(urls&&(!session.hasRead||urls!==String(session.urls||'').trim()||session.failures?.length)){
@@ -5737,13 +5814,7 @@ async function launchConfirmURLImport(event){
  if(groupInfo.websiteUrl&&!launchSafeURL(groupInfo.websiteUrl)){error.textContent='請輸入有效的 http/https 網站網址';return;}
  if(groupInfo.shortUrl&&!launchSafeURL(groupInfo.shortUrl)){error.textContent='請輸入有效的 http/https 短網址';return;}
  groupInfo.noFreeShipping=values.has('noFreeShipping');groupInfo.needsSecondPayment=values.has('needsSecondPayment');
- const missingIndex=session.items.findIndex((item,index)=>session.selected.has(index)&&!String(item.name||'').trim());if(missingIndex>=0){error.textContent='請在預覽中填寫已選商品的名稱';session.dialog.querySelector(`[data-url-import-name="${missingIndex}"]`)?.focus();return;}
- // Use a working preview first and retain the official Munyu image when its preview failed.
- const selected=session.items.filter((_,index)=>session.selected.has(index)).map(item=>{
-  const preferredImage=launchURLImportPreviewImage(item,session)||item.images[0];
-  const images=preferredImage?[preferredImage]:[],copy={...item,name:String(item.name||'').trim()};delete copy.nameBlank;
-  return {...copy,images,...(Object.hasOwn(item,'image')?{image:images[0]||''}:{})};
- });
+ const selected=launchURLImportSelectedProducts(session,error);if(!selected)return;
  if(session.newGroup){
   if(selected.length>200){error.textContent='每團最多 200 項商品，請減少選取數量';return;}
   const items=selected.map(source=>({...structuredClone(source),...launchNormalizeProductSpec(source.size,source.format,source),note:[source.note,source.currency&&source.currency!=='JPY'?'來源幣別：'+source.currency:''].filter(Boolean).join('\n'),id:launchId(),panel:0,visible:true,stockQuantity:'',preorderQuantity:'',stockOut:false,paused:false,scale:1}));
