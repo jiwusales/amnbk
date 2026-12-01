@@ -3940,7 +3940,7 @@ async function launchReadMultiProducts(value,start=0,onProgress=()=>{},resume=ne
      const lineFriendsURL=launchLineFriendsProductImportURL(row.url);
      if(lineFriendsURL){
       // Read the official event catalog once per batch and match exact product URLs.
-      lineFriendsCatalog??=launchReadAllAnnouncement(launchLineFriendsEventURL,()=>{},isActive,false).then(async result=>{
+      lineFriendsCatalog??=launchReadAllAnnouncement(launchLineFriendsEventURL,()=>{},isActive,{retryConnection:false}).then(async result=>{
        const items=new Map((result.items||[]).filter(launchURLImportHasLineFriendsCard).map(item=>[launchLineFriendsProductImportURL(item.url),item]));
        const warning=await launchFillLineFriendsSizes([...wantedLineFriendsSizes].map(url=>items.get(url)).filter(Boolean),isActive,onProgress);
        return {items,warning};
@@ -3949,7 +3949,7 @@ async function launchReadMultiProducts(value,start=0,onProgress=()=>{},resume=ne
       checkActive();
       if(item)data={items:[structuredClone(item)],warnings:catalog.warning?[catalog.warning]:[],lineFriendsSizesChecked:true};
      }
-     data??=await launchReadAllAnnouncement(row.url,(pages,count)=>onProgress(pages,count,'列表分頁'),isActive,false);
+     data??=await launchReadAllAnnouncement(row.url,(pages,count)=>onProgress(pages,count,'列表分頁'),isActive,{retryConnection:false});
      checkActive();
      if(!data||data.ok===false||!Array.isArray(data.items)||!data.items.length)throw Error(data?.error||'未辨識到商品，請確認公告或商品詳細頁網址');
      entry={data,details:{completed:new Set(),warnings:new Set(),total:0},imagesReady:false};
@@ -5346,7 +5346,14 @@ function launchImportURLs(newGroup=false,seed=null){
 function launchCancelURLImport(){launchURLImportSession=null;document.getElementById('launchDialog')?.close();}
 function launchURLImportActive(session){return launchURLImportSession===session&&session.dialog===document.getElementById('launchDialog')&&session.dialog.open&&launchCurrent===(session.newGroup?session.originGroup:session.destination.group);}
 
-function launchURLImportItemKey(item){const detailURL=launchURLImportDetailURL(item.url);return JSON.stringify(detailURL?[detailURL,item.japaneseName||item.name,item.role||'',item.variantKey||'']:[String(item.url||'').replace(/[?#].*$/,''),item.japaneseName||item.name,item.code||'',item.format||'',item.role||'',item.variantKey||'']);}
+function launchURLImportItemKey(item){
+ const detailURL=launchURLImportDetailURL(item.url);
+ if(detailURL.startsWith('https://munyugurumi.jp/itemdetail?')){
+  const {searchParams}=new URL(detailURL),itemID=searchParams.get('ItemID'),sci=searchParams.get('sci');
+  if(/^\d+$/.test(itemID||'')&&/^\d+$/.test(sci||''))return JSON.stringify(['munyugurumi.jp',itemID,sci]);
+ }
+ return JSON.stringify(detailURL?[detailURL,item.japaneseName||item.name,item.role||'',item.variantKey||'']:[String(item.url||'').replace(/[?#].*$/,''),item.japaneseName||item.name,item.code||'',item.format||'',item.role||'',item.variantKey||'']);
+}
 function launchURLImportDetailURL(value){
  const neowing=launchURLImportNeowingURL(value,true);if(neowing)return neowing;
  try{const u=new URL(launchNormalizeURL(value));if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.port)return '';if(productInfoIsNaganoAnnouncementURL(u.href)||u.protocol==='https:'&&['chiikawa-info.jp','www.chiikawa-info.jp'].includes(u.hostname)&&/^\/magical_store\/[A-Za-z0-9_-]+\/(?:index\.html)?$/.test(u.pathname))return '';u.hash='';for(const key of [...u.searchParams.keys()])if(/^utm_/i.test(key)||/^(?:fbclid|gclid)$/.test(key))u.searchParams.delete(key);u.searchParams.sort();return u.href;}catch{return '';}
@@ -5368,7 +5375,7 @@ function launchURLImportHasLineFriendsCard(item){
   return collection.origin==='https://linefriendssquare.jp'&&listed&&!!launchLineFriendsProductImportURL(product.href);
  }catch{return false;}
 }
-function launchURLImportNeedsDetails(item){return !!item&&typeof item==='object'&&!launchURLImportHasLineFriendsCard(item)&&!(item.confidence==='line-friends-product'&&launchLineFriendsProductImportURL(item.url))&&!((item.confidence==='shopify'&&productInfoIsBibisamaURL(item.url))||(item.confidence==='nintendo'&&productInfoIsNintendoURL(item.url)))&&(['size','code','format','original'].some(key=>item[key]==null||String(item[key]).trim()==='')||launchURLImportNeedsLargeImages(item));}
+function launchURLImportNeedsDetails(item){return !!item&&typeof item==='object'&&item.confidence!=='munyu-variant'&&!launchURLImportHasLineFriendsCard(item)&&!(item.confidence==='line-friends-product'&&launchLineFriendsProductImportURL(item.url))&&!((item.confidence==='shopify'&&productInfoIsBibisamaURL(item.url))||(item.confidence==='nintendo'&&productInfoIsNintendoURL(item.url)))&&(['size','code','format','original'].some(key=>item[key]==null||String(item[key]).trim()==='')||launchURLImportNeedsLargeImages(item));}
 function launchReuseURLImportCachedItems(data,session){
  const current=(session.items||[]).filter(item=>launchURLImportDetailURL(item.url)),byKey=new Map(current.map(item=>[launchURLImportItemKey(item),item])),byURL=new Map(),counts=new Map();
  for(const item of current){const url=launchURLImportDetailURL(item.url);if(!byURL.has(url))byURL.set(url,[]);byURL.get(url).push(item);}
@@ -5488,15 +5495,28 @@ function launchURLImportImageFailed(index,image,expectedURL){
  if(next){image.onerror=()=>launchURLImportImageFailed(index,image,next);image.dataset.urlImportImage=next;image.src=launchURLImportDisplayImageURL(next);}
  else{const box=image.closest('.launchURLThumb');if(box)box.textContent='待補圖';else image.remove();}
 }
-async function launchReadAllAnnouncement(url,onProgress=()=>{},isActive=()=>true,retryConnection=true){
+async function launchReadAllAnnouncement(url,onProgress=()=>{},isActive=()=>true,{retryConnection=true,expandMunyuVariants=false}={}){
  if(!isActive())throw Error('已取消讀取');
- let data;for(let attempt=0;attempt<3;attempt++){try{data=await api('launchAnnouncementPreview',{url,expandRoles:true});break;}catch(error){if(/HTTP 429/.test(error.message))throw Error('官網暫時限制讀取這頁商品清單（HTTP 429）。');if(attempt===2||!isActive()||!retryConnection&&launchBulkReadCanRetry(error))throw error;await new Promise(resolve=>setTimeout(resolve,1000*(attempt+1)));}}
+ const requested=new URL(url),munyuDetail=requested.origin==='https://munyugurumi.jp'&&requested.pathname==='/itemdetail';
+ const expandVariants=munyuDetail&&expandMunyuVariants;
+ const params={url,expandRoles:true,...(expandVariants?{expandMunyuVariants:true}:{})};
+ let data;for(let attempt=0;attempt<3;attempt++){try{data=await api('launchAnnouncementPreview',params);break;}catch(error){if(/HTTP 429/.test(error.message))throw Error('官網暫時限制讀取這頁商品清單（HTTP 429）。');if(attempt===2||!isActive()||!retryConnection&&launchBulkReadCanRetry(error))throw error;await new Promise(resolve=>setTimeout(resolve,1000*(attempt+1)));}}
  if(!isActive())throw Error('已取消讀取');
- const requested=new URL(url);
- if(requested.hostname==='munyugurumi.jp'&&requested.pathname==='/itemdetail'){
+ if(munyuDetail){
   const itemID=requested.searchParams.get('ItemID'),sci=requested.searchParams.get('sci');
-  data.items=(data.items||[]).filter(item=>{try{const actual=new URL(item.url||data.source?.url||url,url);return actual.hostname==='munyugurumi.jp'&&actual.pathname==='/itemdetail'&&actual.searchParams.get('ItemID')===itemID&&actual.searchParams.get('sci')===sci}catch{return false}});
-  if(data.items.length!==1)throw Error(data.items.length?'這個商品詳細頁讀到多項商品，未匯入以免帶入其他款式':'這個網址沒有讀到相同 ItemID 與 sci 的商品，未加入其他商品');
+  const exact=[],variants=new Map();
+  for(const item of data.items||[]){
+   if(!item||typeof item!=='object')continue;
+   let actual;
+   try{actual=new URL(item.url||data.source?.url||url,url);}catch{continue;}
+   if(actual.origin!==requested.origin||actual.username||actual.password||actual.pathname!==requested.pathname||actual.searchParams.get('ItemID')!==itemID)continue;
+   const variant=actual.searchParams.get('sci');
+   if(variant===sci)exact.push(item);
+   if(expandVariants&&item.url&&/^\d+$/.test(variant||'')&&!variants.has(variant))variants.set(variant,item);
+  }
+  data.items=variants.size?[...variants.values()]:exact;
+  if(!data.items.length)throw Error('這個網址沒有讀到相同 ItemID 的商品');
+  if(!variants.size&&data.items.length!==1)throw Error('這個商品詳細頁讀到多項商品，請重新讀取');
  }
  onProgress(1,(data.items||[]).length);return data;
 }
@@ -5526,7 +5546,7 @@ async function launchReadImportURLs(event){
   message.textContent=`正在讀取 ${index+1} / ${pending.length}（只讀取當前頁）…${retained?'（保留 '+retained+' 個已讀網址）':''}`;
   const url=pending[index];
   try{
-   const data=await launchReadAllAnnouncement(url,(pages,count)=>{if(launchURLImportActive(session))message.textContent='已讀取 '+pages+' 頁，共 '+count+' 項商品…';},()=>launchURLImportActive(session));
+   const data=await launchReadAllAnnouncement(url,(pages,count)=>{if(launchURLImportActive(session))message.textContent='已讀取 '+pages+' 頁，共 '+count+' 項商品…';},()=>launchURLImportActive(session),{expandMunyuVariants:true});
    if(!launchURLImportActive(session))return;
    if(launchURLImportSupportsDetails(url))await launchEnrichURLImportDetails(data,session,(done,total)=>{if(launchURLImportActive(session))message.textContent='正在讀取商品詳細資料 '+done+' / '+total+'…';});
    if(!launchURLImportActive(session))return;
