@@ -5453,6 +5453,28 @@ function launchURLImportImageURLs(item){
  return [...new Set([...(Array.isArray(item.images)?item.images:[]),item.image].map(launchSafeURL).filter(Boolean))];
 }
 function launchURLImportDisplayImageURL(url){return window.jiwuImageURL?window.jiwuImageURL(url):url;}
+function launchURLImportOfficialMunyuImage(item,value){
+ if(item.confidence!=='munyu-variant')return false;
+ try{
+  const product=new URL(item.url),photo=new URL(value),itemID=product.searchParams.get('ItemID');
+  return product.origin==='https://munyugurumi.jp'&&product.pathname==='/itemdetail'&&/^\d+$/.test(itemID||'')&&
+   photo.origin==='https://file.munyugurumi.jp'&&!photo.username&&!photo.password&&photo.pathname.startsWith('/item/'+itemID+'/');
+ }catch{return false;}
+}
+function launchURLImportPreviewImage(item,session){
+ return item.confidence==='munyu-variant'
+  ?item.images.find(url=>!session.unavailableMunyuPreviewImages?.has(url))||''
+  :item.images[0]||'';
+}
+function launchURLImportImagePlaceholder(item){
+ return item.confidence==='munyu-variant'&&item.images.length?'官網圖片無法預覽':'待補圖';
+}
+function launchRenderURLImportThumbnail(item,index,session){
+ const url=launchURLImportPreviewImage(item,session);
+ return url
+  ?`<span class="launchURLThumb"><img src="${launchImage(url)}" alt="" loading="lazy" decoding="async" data-url-import-image="${esc(url)}" data-url-import-item-key="${esc(launchURLImportItemKey(item))}" onerror="launchURLImportImageFailed(${index},this,${esc(JSON.stringify(url))})"></span>`
+  :`<span class="launchURLThumb">${launchURLImportImagePlaceholder(item)}</span>`;
+}
 function launchProbeURLImportImage(url,timeout=6000){
  return new Promise(resolve=>{
   const image=new Image();let settled=false;
@@ -5471,8 +5493,17 @@ async function launchValidateURLImportImages(data,session,onProgress=()=>{}){
   }}));
   if(session&&!launchURLImportActive(session))return data;
   for(const item of items){
-   item.images=launchURLImportImageURLs(item).filter(url=>valid.get(url)===true);
-   if(Object.hasOwn(item,'image')){const url=launchSafeURL(item.image);if(url&&valid.get(url)===true)item.image=url;else delete item.image;}
+   const urls=launchURLImportImageURLs(item),unavailable=session?.unavailableMunyuPreviewImages;
+   const verified=urls.filter(url=>valid.get(url)===true);
+   for(const url of verified)unavailable?.delete(url);
+   const retained=urls.filter(url=>valid.get(url)!==true&&launchURLImportOfficialMunyuImage(item,url));
+   if(session&&retained.length){
+    const failed=session.unavailableMunyuPreviewImages??=new Set();
+    for(const url of retained)failed.add(url);
+   }
+   const keep=new Set([...verified,...retained]);
+   item.images=urls.filter(url=>keep.has(url));
+   if(Object.hasOwn(item,'image')){const url=launchSafeURL(item.image);if(keep.has(url))item.image=url;else delete item.image;}
   }
   return data;
  })();
@@ -5482,6 +5513,7 @@ async function launchValidateURLImportImages(data,session,onProgress=()=>{}){
 function launchRemoveURLImportImage(session,url){
  const sources=[...(session.items||[]),...[...(session.readResults?.values()||[])].flatMap(data=>data.items||[])];
  for(const item of new Set(sources)){
+  if(launchURLImportOfficialMunyuImage(item,url))continue;
   item.images=launchURLImportImageURLs(item).filter(value=>value!==url);
   if(launchSafeURL(item.image)===url)delete item.image;
  }
@@ -5490,10 +5522,11 @@ function launchURLImportImageFailed(index,image,expectedURL){
  const session=launchURLImportSession,item=session?.items[index];
  if(!session||!item||!launchURLImportActive(session)||!image?.isConnected||!session.dialog.contains(image)||image.dataset.urlImportItemKey!==launchURLImportItemKey(item))return;
  const url=image.dataset.urlImportImage;if(!url||url!==expectedURL||!item.images?.includes(url))return;
- launchRemoveURLImportImage(session,url);
- const next=item.images[0];
+ if(launchURLImportOfficialMunyuImage(item,url))(session.unavailableMunyuPreviewImages??=new Set()).add(url);
+ else launchRemoveURLImportImage(session,url);
+ const next=launchURLImportPreviewImage(item,session);
  if(next){image.onerror=()=>launchURLImportImageFailed(index,image,next);image.dataset.urlImportImage=next;image.src=launchURLImportDisplayImageURL(next);}
- else{const box=image.closest('.launchURLThumb');if(box)box.textContent='待補圖';else image.remove();}
+ else{const box=image.closest('.launchURLThumb');if(box)box.textContent=launchURLImportImagePlaceholder(item);else image.remove();}
 }
 async function launchReadAllAnnouncement(url,onProgress=()=>{},isActive=()=>true,{retryConnection=true,expandMunyuVariants=false}={}){
  if(!isActive())throw Error('已取消讀取');
@@ -5612,7 +5645,7 @@ function launchRenderURLImport(){
  const session=launchURLImportSession;if(!session||!launchURLImportActive(session))return;
  if(session.newGroup){launchRenderNewAnnouncementForm(session);return;}
  const reference=session.sources.map(({source,group})=>source?`<div><strong>${esc(source.title||'公告')}</strong><small>${esc([source.onlineDate?'線上開賣 '+source.onlineDate+' '+(source.onlineTime||''):'',source.releaseDate?'門市發售 '+source.releaseDate:''].filter(Boolean).join('｜'))}</small>${group?.name?`<small>團名參考：${esc(group.name)}</small>`:''}</div>`:'').join('');
- session.dialog.innerHTML=`<form class="launchURLImportForm" data-explicit-confirm onsubmit="launchConfirmURLImport(event)"><h2>${session.newGroup?'確認商品與開團資訊':'確認匯入商品'}</h2>${reference?`<div class="launchURLSource">${reference}</div>`:''}<p class="launchHelp">預設全選，可取消不需要的商品。${session.newGroup?'確認後建立尚未上架的新團，並一起儲存商品與開團資訊。':'確認後商品與開團資訊一起套用；按 SAVE 儲存。'}</p><label class="launchSelectAll"><input type="checkbox" data-url-import-all aria-label="全選網址商品" onchange="launchSelectURLImports(this.checked)">全選／取消全選</label><p data-url-import-count role="status"></p><div class="launchAllGrid launchURLProducts">${session.items.map((item,index)=>`<label class="launchAllItem launchURLProduct"><input type="checkbox" data-url-import-item="${index}" ${session.selected.has(index)?'checked':''} onchange="launchToggleURLImport(${index},this.checked)">${item.images[0]?`<span class="launchURLThumb"><img src="${launchImage(item.images[0])}" alt="" loading="lazy" decoding="async" data-url-import-image="${esc(item.images[0])}" data-url-import-item-key="${esc(launchURLImportItemKey(item))}" onerror="launchURLImportImageFailed(${index},this,${esc(JSON.stringify(item.images[0]))})"></span>`:'<span class="launchURLThumb">待補圖</span>'}<span class="launchURLProductText">${item.nameBlank?`<input data-url-import-name="${index}" class="launchURLImportName" type="text" autocomplete="off" aria-label="商品名稱" placeholder="請輸入商品名稱" value="${esc(item.name||'')}" onclick="event.stopPropagation()" oninput="launchSetURLImportName(${index},this.value)">`:`<strong>${esc(item.name)}</strong>`}<small>${esc(item.role||'角色待確認')}${item.imageIsShared?' · 系列合照':''}</small><small>${esc(item.japaneseName||'')}</small><small>${esc(launchURLImportOriginal(item))}${launchUsdReferenceMarkup(item.original)}${launchURLImportMetadataText(item)?'｜'+esc(launchURLImportMetadataText(item)):''}</small>${item.needsFormat?'<small>規格待選，匯入後請補填</small>':''}${!item.price?'<small>售價待填</small>':''}</span></label>`).join('')}</div>${session.items.length?launchURLImportGroupFields(session):''}${session.warnings.length?`<p class="launchHelp" style="white-space:pre-wrap">${esc(session.warnings.join('\n'))}</p>`:''}${session.failures.length?`<p role="alert" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc('以下網址讀取失敗，未加入：\n'+session.failures.join('\n'))}</p>`:''}<p data-url-import-validation role="alert"></p><div class="launchTools"><button class="btn light" type="button" onclick="launchCancelURLImport()">取消</button><button class="btn light" type="button" onclick="launchImportURLs()">重新輸入</button><button class="btn" type="submit" data-url-import-confirm>${session.newGroup?'確認建立開團頁':'確認匯入'}</button></div></form>`;
+ session.dialog.innerHTML=`<form class="launchURLImportForm" data-explicit-confirm onsubmit="launchConfirmURLImport(event)"><h2>${session.newGroup?'確認商品與開團資訊':'確認匯入商品'}</h2>${reference?`<div class="launchURLSource">${reference}</div>`:''}<p class="launchHelp">預設全選，可取消不需要的商品。${session.newGroup?'確認後建立尚未上架的新團，並一起儲存商品與開團資訊。':'確認後商品與開團資訊一起套用；按 SAVE 儲存。'}</p><label class="launchSelectAll"><input type="checkbox" data-url-import-all aria-label="全選網址商品" onchange="launchSelectURLImports(this.checked)">全選／取消全選</label><p data-url-import-count role="status"></p><div class="launchAllGrid launchURLProducts">${session.items.map((item,index)=>`<label class="launchAllItem launchURLProduct"><input type="checkbox" data-url-import-item="${index}" ${session.selected.has(index)?'checked':''} onchange="launchToggleURLImport(${index},this.checked)">${launchRenderURLImportThumbnail(item,index,session)}<span class="launchURLProductText">${item.nameBlank?`<input data-url-import-name="${index}" class="launchURLImportName" type="text" autocomplete="off" aria-label="商品名稱" placeholder="請輸入商品名稱" value="${esc(item.name||'')}" onclick="event.stopPropagation()" oninput="launchSetURLImportName(${index},this.value)">`:`<strong>${esc(item.name)}</strong>`}<small>${esc(item.role||'角色待確認')}${item.imageIsShared?' · 系列合照':''}</small><small>${esc(item.japaneseName||'')}</small><small>${esc(launchURLImportOriginal(item))}${launchUsdReferenceMarkup(item.original)}${launchURLImportMetadataText(item)?'｜'+esc(launchURLImportMetadataText(item)):''}</small>${item.needsFormat?'<small>規格待選，匯入後請補填</small>':''}${!item.price?'<small>售價待填</small>':''}</span></label>`).join('')}</div>${session.items.length?launchURLImportGroupFields(session):''}${session.warnings.length?`<p class="launchHelp" style="white-space:pre-wrap">${esc(session.warnings.join('\n'))}</p>`:''}${session.failures.length?`<p role="alert" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc('以下網址讀取失敗，未加入：\n'+session.failures.join('\n'))}</p>`:''}<p data-url-import-validation role="alert"></p><div class="launchTools"><button class="btn light" type="button" onclick="launchCancelURLImport()">取消</button><button class="btn light" type="button" onclick="launchImportURLs()">重新輸入</button><button class="btn" type="submit" data-url-import-confirm>${session.newGroup?'確認建立開團頁':'確認匯入'}</button></div></form>`;
  launchUpdateURLImportSelection();
 }
 function launchTogglePrizeGroup(button){
@@ -5624,7 +5657,7 @@ function launchTogglePrizeGroup(button){
 function launchRenderNewAnnouncementForm(session){
  const source=session.sources[0]?.source;
  const reference=source?`<div class="launchURLSource"><strong>${esc(source.title||'')}</strong><small>${esc([source.onlineDate?'線上開賣 '+source.onlineDate+' '+(source.onlineTime||''):'',source.releaseDate?'門市發售 '+source.releaseDate:''].filter(Boolean).join('｜'))}</small></div>`:'';
- const products=session.items.map((item,index)=>`<label class="launchAllItem launchURLProduct"><input type="checkbox" data-url-import-item="${index}" ${session.selected.has(index)?'checked':''} onchange="launchToggleURLImport(${index},this.checked)">${item.images[0]?`<span class="launchURLThumb"><img src="${launchImage(item.images[0])}" alt="" loading="lazy" decoding="async" data-url-import-image="${esc(item.images[0])}" data-url-import-item-key="${esc(launchURLImportItemKey(item))}" onerror="launchURLImportImageFailed(${index},this,${esc(JSON.stringify(item.images[0]))})"></span>`:'<span class="launchURLThumb">待補圖</span>'}<span class="launchURLProductText">${item.nameBlank?`<input data-url-import-name="${index}" class="launchURLImportName" type="text" autocomplete="off" aria-label="商品名稱" placeholder="請輸入商品名稱" value="${esc(item.name||'')}" onclick="event.stopPropagation()" oninput="launchSetURLImportName(${index},this.value)">`:`<strong>${esc(item.name)}</strong>`}<small>${esc(item.role||'角色待確認')}${item.imageIsShared?' · 系列合照':''}</small><small>${esc(item.japaneseName||'')}</small><small>${esc(launchURLImportOriginal(item))}${launchUsdReferenceMarkup(item.original)} · 售價${item.price?' $'+esc(item.price):'待填'}</small>${launchURLImportMetadataText(item)?`<small>${esc(launchURLImportMetadataText(item))}</small>`:''}</span></label>`).join('');
+ const products=session.items.map((item,index)=>`<label class="launchAllItem launchURLProduct"><input type="checkbox" data-url-import-item="${index}" ${session.selected.has(index)?'checked':''} onchange="launchToggleURLImport(${index},this.checked)">${launchRenderURLImportThumbnail(item,index,session)}<span class="launchURLProductText">${item.nameBlank?`<input data-url-import-name="${index}" class="launchURLImportName" type="text" autocomplete="off" aria-label="商品名稱" placeholder="請輸入商品名稱" value="${esc(item.name||'')}" onclick="event.stopPropagation()" oninput="launchSetURLImportName(${index},this.value)">`:`<strong>${esc(item.name)}</strong>`}<small>${esc(item.role||'角色待確認')}${item.imageIsShared?' · 系列合照':''}</small><small>${esc(item.japaneseName||'')}</small><small>${esc(launchURLImportOriginal(item))}${launchUsdReferenceMarkup(item.original)} · 售價${item.price?' $'+esc(item.price):'待填'}</small>${launchURLImportMetadataText(item)?`<small>${esc(launchURLImportMetadataText(item))}</small>`:''}</span></label>`).join('');
  session.dialog.innerHTML=`<form class="launchURLImportForm launchNewAnnouncementForm" data-explicit-confirm onsubmit="launchConfirmURLImport(event)"><div class="launchNewGroupHeading"><h2>建立新團</h2><button class="btn light launchPrizeToggle" type="button" data-launch-prize aria-pressed="${session.publishToPrize===true}" title="上架後顯示在景品開團" onclick="launchTogglePrizeGroup(this)">景品</button></div><div class="launchNewGroupURLHeading"><label for="launchNewGroupProductURL">商品網站</label><button class="btn light" type="button" data-url-read onclick="launchReadImportURLs({preventDefault(){},currentTarget:this.form})">讀取網址商品</button></div><textarea id="launchNewGroupProductURL" name="urls" rows="2" placeholder="貼上任一公開商品或公告網址，自動帶入商品與圖片">${esc(session.urls||'')}</textarea><p data-url-import-message role="status"></p>${reference}${launchURLImportGroupFields(session)}${session.items.length?`<h3>辨識到的商品</h3><label class="launchSelectAll"><input type="checkbox" data-url-import-all aria-label="全選網址商品" onchange="launchSelectURLImports(this.checked)">全選／取消全選</label><p data-url-import-count role="status"></p><div class="launchAllGrid launchURLProducts">${products}</div>`:''}${session.warnings.length?`<p class="launchHelp">${esc(session.warnings.join('；'))}</p>`:''}${session.failures.length?`<p role="alert" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(session.failures.join('\n'))}</p>`:''}<p data-url-import-validation role="alert"></p><div class="launchTools" style="margin-top:16px"><button class="btn light" type="button" onclick="launchCancelURLImport()">取消</button><button class="btn" type="submit" data-url-import-confirm>建立開團頁</button></div></form>`;
  if(session.items.length)launchUpdateURLImportSelection();else void launchAutoImportShipping(session);
 }
@@ -5665,9 +5698,10 @@ async function launchConfirmURLImport(event){
  if(groupInfo.shortUrl&&!launchSafeURL(groupInfo.shortUrl)){error.textContent='請輸入有效的 http/https 短網址';return;}
  groupInfo.noFreeShipping=values.has('noFreeShipping');groupInfo.needsSecondPayment=values.has('needsSecondPayment');
  const missingIndex=session.items.findIndex((item,index)=>session.selected.has(index)&&!String(item.name||'').trim());if(missingIndex>=0){error.textContent='請在預覽中填寫已選商品的名稱';session.dialog.querySelector(`[data-url-import-name="${missingIndex}"]`)?.focus();return;}
- // Keep the preview gallery for failed-image fallback; import only its first usable photo.
+ // Use a working preview first and retain the official Munyu image when its preview failed.
  const selected=session.items.filter((_,index)=>session.selected.has(index)).map(item=>{
-  const images=item.images.slice(0,1),copy={...item,name:String(item.name||'').trim()};delete copy.nameBlank;
+  const preferredImage=launchURLImportPreviewImage(item,session)||item.images[0];
+  const images=preferredImage?[preferredImage]:[],copy={...item,name:String(item.name||'').trim()};delete copy.nameBlank;
   return {...copy,images,...(Object.hasOwn(item,'image')?{image:images[0]||''}:{})};
  });
  if(session.newGroup){
