@@ -34,20 +34,122 @@ async function purchaseMergeOldBatch(event){
  event.preventDefault();const form=event.target,f=new FormData(form),error=form.querySelector('[role=alert]');error.textContent='';
  try{const date=launchNormalizeOpenDate(f.get('packedDate'));if(!date)throw Error('請輸入有效打包時間，例如 1003');const entries=purchaseParseBatchImport(f.get('orderLines'));if(!entries.length)throw Error('請輸入訂單內容');if(purchaseBatchBlocked(entries.map(x=>x.order)))throw Error('訂單正在同步，請稍後重試');await purchaseSaveBatch({mode:'import',orders:entries.map(x=>({number:x.order.number,expected:purchaseSplitSnapshot(x.order),weight:x.weight})),packedAt:new Date(date+'T00:00:00+08:00').toISOString(),totalWeight:f.get('totalWeight'),shipping:f.get('shipping'),shippingCurrency:f.get('shippingCurrency')},form.querySelector('[type=submit]'));}catch(e){error.textContent=jiwuErrorText(e);}
 }
+function purchaseCanAppendBatchOrder(order){
+ return Boolean(order&&!order.packId&&purchaseOrderRegion(order)==='cn'&&['集運中','已打包'].includes(order.status));
+}
+function purchaseWeightGrams(value){
+ if(typeof value!=='number'&&typeof value!=='string')return 0;
+ const grams=Math.round(Number(value)*1000);
+ return Number.isSafeInteger(grams)&&grams>0?grams:0;
+}
+function purchaseChooseOrdersByWeight(orders,targetGrams){
+ if(!Number.isSafeInteger(targetGrams)||targetGrams<=0)return [];
+ const weighted=orders.map(order=>({order,grams:purchaseWeightGrams(order.weight)}))
+  .filter(({grams})=>grams>0&&grams<=targetGrams);
+ if(weighted.reduce((total,{grams})=>total+grams,0)<=targetGrams)return weighted.map(({order})=>order);
+
+ const sums=[0],choices=new Map();
+ let best=0;
+ for(const {order,grams} of weighted){
+  // Only totals reachable before this order can be extended with it.
+  const priorCount=sums.length;
+  for(let index=0;index<priorCount;index++){
+   const previous=sums[index];
+   if(grams>targetGrams-previous)continue;
+   const sum=previous+grams;
+   if(choices.has(sum))continue;
+   choices.set(sum,{order,previous});
+   sums.push(sum);
+   if(sum>best)best=sum;
+  }
+  if(best===targetGrams)break;
+ }
+
+ const selected=[];
+ while(best){
+  const {order,previous}=choices.get(best);
+  selected.push(order);
+  best=previous;
+ }
+ return selected.reverse();
+}
 function purchaseEditBatchDialog(id){
  const members=purchaseBatchMembers(id);if(!members.length)return;
- const candidates=purchaseOrders.filter(o=>purchaseOrderRegion(o)==='cn'&&!o.packId&&['集運中','已到貨','已完成'].includes(o.status));
- closeDialog();document.body.insertAdjacentHTML('beforeend',`<div id="appDialog" class="dialogOverlay"><div class="dialogCard purchasePackingDialog"><form onsubmit="purchaseAppendBatch(event)"><h3>新增訂單至此批</h3><input type="hidden" name="packId" value="${esc(id)}"><p style="margin:16px 0">此批已有 ${members.length} 筆訂單，請勾選要加入的訂單。</p><div style="max-height:55vh;overflow:auto">${candidates.map(o=>`<label style="display:flex;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid #eee"><input type="checkbox" name="orders" value="${esc(o.number)}" ${purchaseSplitBlocked(o)?'disabled':''}><span>${esc(purchaseDateLabel(o.date))} · ${esc(o.channel||'')} · ${esc(o.tracking||o.number)}<br>${esc(o.items.map(purchaseProductName).join('、'))}<br>${esc(o.status)} · ${esc(o.weight||'未填')} kg</span></label>`).join('')||'<p>沒有可加入的中國集運或已到貨訂單</p>'}</div><div id="purchaseBatchNewParcels" style="display:grid;gap:12px;margin-top:16px"></div><p id="purchaseBatchAppendError" role="alert"></p><div class="dialogActions" style="margin-top:20px"><button type="button" class="btn light" onclick="closeDialog()">取消</button><button type="button" class="btn light" onclick="purchaseAddBatchParcel(this.form)">新增</button><button class="btn" type="submit">加入</button></div></form></div></div>`);
+ const candidates=purchaseOrders.filter(purchaseCanAppendBatchOrder);
+ const targetKg=Math.floor(purchaseWeightGrams(members[0].packWeight)/1000)+1;
+ const autoSelect=`<div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:12px 0"><label for="purchaseBatchTarget">批次目標總重</label><input id="purchaseBatchTarget" name="targetWeight" type="text" inputmode="decimal" value="${targetKg}" style="width:6rem" onkeydown="if(event.key==='Enter'&&!event.isComposing){event.preventDefault();purchaseAutoSelectBatchOrders(this.form)}"><span>kg</span><button type="button" class="btn light" onclick="purchaseAutoSelectBatchOrders(this.form)">自動配重</button><span id="purchaseBatchAutoResult" role="status"></span></div>`;
+ closeDialog();document.body.insertAdjacentHTML('beforeend',`<div id="appDialog" class="dialogOverlay"><div class="dialogCard purchasePackingDialog"><form onsubmit="purchaseAppendBatch(event)" oninput="purchaseBatchSelectionChanged(event)"><h3>新增訂單至此批</h3><input type="hidden" name="packId" value="${esc(id)}"><p style="margin:16px 0">此批已有 ${members.length} 筆訂單，請勾選要加入的訂單。</p>${autoSelect}<div style="max-height:55vh;overflow:auto">${candidates.map(o=>`<label style="display:flex;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid #eee"><input type="checkbox" name="orders" value="${esc(o.number)}" ${purchaseSplitBlocked(o)?'disabled':''}><span>${esc(purchaseDateLabel(o.date))} · ${esc(o.channel||'')} · ${esc(o.tracking||o.number)}<br>${esc(o.items.map(purchaseProductName).join('、'))}<br>${esc(o.status)} · ${esc(o.weight||'未填')} kg</span></label>`).join('')||'<p>打包區目前沒有可加入的訂單</p>'}</div><div id="purchaseBatchNewParcels" style="display:grid;gap:12px;margin-top:16px"></div><p id="purchaseBatchAppendError" role="alert"></p><div class="dialogActions" style="margin-top:20px"><button type="button" class="btn light" onclick="closeDialog()">取消</button><button type="button" class="btn light" onclick="purchaseAddBatchParcel(this.form)">新增</button><button class="btn" type="submit">加入</button></div></form></div></div>`);
  document.querySelector('#appDialog form').purchaseExpectedBatch=purchaseBatchSnapshot(members);
 }
-function purchaseAddBatchParcel(form){const area=form.querySelector('#purchaseBatchNewParcels');area.insertAdjacentHTML('beforeend',`<div class="purchaseBatchNewParcel" style="display:flex;align-items:center;gap:10px;min-width:0"><label style="display:flex;align-items:center;gap:8px;flex:2;min-width:0"><span style="white-space:nowrap">出貨單號</span><input name="extraTracking" aria-label="新增出貨單號" style="flex:1;min-width:0;width:0" required></label><label style="display:flex;align-items:center;gap:8px;flex:1;min-width:0"><span style="white-space:nowrap">重量 kg</span><input name="extraWeight" aria-label="新增重量" type="number" inputmode="decimal" min="0" step="0.001" style="flex:1;min-width:0;width:0" required></label><button type="button" class="btn light" aria-label="移除此包裹" style="padding:8px" onclick="this.parentElement.remove()">－</button></div>`);area.lastElementChild.querySelector('input').focus();}
+function purchaseAddBatchParcel(form){const area=form.querySelector('#purchaseBatchNewParcels');area.insertAdjacentHTML('beforeend',`<div class="purchaseBatchNewParcel" style="display:flex;align-items:center;gap:10px;min-width:0"><label style="display:flex;align-items:center;gap:8px;flex:2;min-width:0"><span style="white-space:nowrap">出貨單號</span><input name="extraTracking" aria-label="新增出貨單號" style="flex:1;min-width:0;width:0" required></label><label style="display:flex;align-items:center;gap:8px;flex:1;min-width:0"><span style="white-space:nowrap">重量 kg</span><input name="extraWeight" aria-label="新增重量" type="number" inputmode="decimal" min="0" step="0.001" style="flex:1;min-width:0;width:0" required></label><button type="button" class="btn light" aria-label="移除此包裹" style="padding:8px" onclick="this.form.querySelector('#purchaseBatchAutoResult')?.replaceChildren();this.parentElement.remove()">－</button></div>`);area.lastElementChild.querySelector('input').focus();}
+function purchaseBatchSelectionChanged(event){
+ const form=event.currentTarget;
+ if(event.target.name==='orders')delete event.target.dataset.autoSelected;
+ form.querySelector('#purchaseBatchAutoResult').textContent='';
+ form.querySelector('[role=alert]').textContent='';
+}
+function purchaseReadBatchSelection(form,ignoreAutoSelected=false){
+ const numbers=[...form.querySelectorAll('input[name="orders"]:checked:enabled')]
+  .filter(box=>!ignoreAutoSelected||!box.dataset.autoSelected).map(box=>box.value);
+ const ordersByNumber=new Map(purchaseOrders.map(order=>[order.number,order]));
+ const orders=numbers.map(number=>ordersByNumber.get(number)),weights=new Map(),parcels=[],seen=new Set(numbers);
+ if(orders.some(o=>!purchaseCanAppendBatchOrder(o)))throw Error('只能新增打包區的訂單，請重新開啟清單');
+ for(const row of form.querySelectorAll('.purchaseBatchNewParcel')){
+  const tracking=row.querySelector('[name=extraTracking]').value.normalize('NFKC').trim(),weight=row.querySelector('[name=extraWeight]').value.trim();
+  if(!/^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$/.test(tracking)||!/^\d+(?:\.\d{1,3})?$/.test(weight)||!Number.isFinite(Number(weight)))throw Error('請輸入有效出貨單號及重量（最多三位小數）');
+  const matches=purchaseOrders.filter(o=>o.tracking===tracking);
+  if(matches.length>1)throw Error('出貨單號 '+tracking+' 對應多筆訂單，請改用勾選');
+  if(matches.length){
+   const order=matches[0];
+   if(!purchaseCanAppendBatchOrder(order))throw Error('出貨單號 '+tracking+' 不在可加入的打包區訂單中');
+   if(seen.has(order.number))throw Error('出貨單號 '+tracking+' 已勾選');
+   seen.add(order.number);orders.push(order);weights.set(order.number,weight);
+  }else{
+   if(parcels.some(p=>p.tracking===tracking)||purchaseOrders.some(o=>(o.packParcels||[]).some(p=>p.tracking===tracking)))throw Error('出貨單號 '+tracking+' 已登記');
+   parcels.push({tracking,weight});
+  }
+ }
+ return {id:form.elements.packId.value,ordersByNumber,orders,weights,parcels,seen};
+}
+function purchaseAutoSelectBatchOrders(form){
+ const result=form.querySelector('#purchaseBatchAutoResult'),error=form.querySelector('[role=alert]');
+ result.textContent='';error.textContent='';
+ try{
+  const target=form.elements.targetWeight.value.normalize('NFKC').trim(),targetGrams=purchaseWeightGrams(target);
+  if(!/^(?:\d+(?:\.\d{1,3})?|\.\d{1,3})$/.test(target)||!targetGrams)throw Error('請輸入有效的目標重量（最多三位小數）');
+  const {id,ordersByNumber,orders,weights,parcels,seen}=purchaseReadBatchSelection(form,true);
+  const members=purchaseBatchMembers(id);
+  if(!members.length||purchaseBatchSnapshot(members)!==form.purchaseExpectedBatch)throw Error('打包批次已變更，請重新開啟編輯');
+  const batchGrams=purchaseWeightGrams(members[0].packWeight);
+  if(targetGrams<batchGrams)throw Error('目標總重低於目前批次的 '+(batchGrams/1000).toFixed(3)+' kg，請輸入更高的重量');
+  const plannedGrams=batchGrams+orders.reduce((sum,order)=>sum+purchaseWeightGrams(weights.get(order.number)??order.weight),0)
+   +parcels.reduce((sum,parcel)=>sum+purchaseWeightGrams(parcel.weight),0);
+  const remaining=targetGrams-plannedGrams;
+  if(remaining<0)throw Error('加上手動選取後的總重為 '+(plannedGrams/1000).toFixed(3)+' kg，請提高目標或調整選取');
+  const boxes=[...form.querySelectorAll('input[name="orders"]:enabled')];
+  const candidates=boxes.map(box=>ordersByNumber.get(box.value))
+   .filter(order=>purchaseCanAppendBatchOrder(order)&&!seen.has(order.number)&&!purchaseSplitBlocked(order));
+  const selection=purchaseChooseOrdersByWeight(candidates,remaining);
+  const selected=new Set(selection.map(order=>order.number));
+  for(const box of boxes){
+   if(selected.has(box.value)){
+    box.checked=true;box.dataset.autoSelected='true';
+   }else if(box.dataset.autoSelected){
+    box.checked=false;delete box.dataset.autoSelected;
+   }
+  }
+  const total=plannedGrams+selection.reduce((sum,order)=>sum+purchaseWeightGrams(order.weight),0);
+  result.textContent=(remaining&&!selection.length?'沒有符合剩餘重量的訂單，':'')+'預計總重 '+(total/1000).toFixed(3)+' kg';
+ }catch(e){error.textContent=jiwuErrorText(e.message);}
+}
 async function purchaseAppendBatch(event){
- event.preventDefault();const form=event.target,f=new FormData(form),id=f.get('packId'),error=form.querySelector('[role=alert]');error.textContent='';
- try{const numbers=f.getAll('orders'),orders=numbers.map(n=>purchaseOrders.find(o=>o.number===n)),weights=new Map(),parcels=[],seen=new Set(numbers);
- for(const row of form.querySelectorAll('.purchaseBatchNewParcel')){const tracking=row.querySelector('[name=extraTracking]').value.normalize('NFKC').trim(),weight=row.querySelector('[name=extraWeight]').value.trim();if(!/^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$/.test(tracking)||!/^\d+(?:\.\d{1,3})?$/.test(weight)||!Number.isFinite(Number(weight)))throw Error('請輸入有效出貨單號及重量（最多三位小數）');const matches=purchaseOrders.filter(o=>o.tracking===tracking);if(matches.length>1)throw Error('出貨單號 '+tracking+' 對應多筆訂單，請改用勾選');if(matches.length){const order=matches[0];if(order.packId||seen.has(order.number)||purchaseOrderRegion(order)!=='cn'||order.status==='砍單')throw Error('出貨單號 '+tracking+' 已加入或無法加入此批');seen.add(order.number);orders.push(order);weights.set(order.number,weight);}else{if(parcels.some(p=>p.tracking===tracking)||purchaseOrders.some(o=>(o.packParcels||[]).some(p=>p.tracking===tracking)))throw Error('出貨單號 '+tracking+' 已登記');parcels.push({tracking,weight});}}
- if(!orders.length&&!parcels.length)throw Error('請勾選訂單或新增出貨單號與重量');
- const members=purchaseBatchMembers(id);if(orders.some(o=>!o)||purchaseBatchBlocked([...members,...orders]))throw Error('訂單正在同步，請稍後重試');
- await purchaseSaveBatch({mode:'append',packId:id,expectedBatch:form.purchaseExpectedBatch,orders:orders.map(o=>({number:o.number,expected:purchaseSplitSnapshot(o),...(weights.has(o.number)?{weight:weights.get(o.number)}:{})})),parcels},form.querySelector('[type=submit]'));}catch(e){error.textContent=jiwuErrorText(e);}
+ event.preventDefault();const form=event.target,error=form.querySelector('[role=alert]');error.textContent='';
+ try{
+  const {id,orders,weights,parcels}=purchaseReadBatchSelection(form);
+  if(!orders.length&&!parcels.length)throw Error('請勾選訂單或新增出貨單號與重量');
+  const members=purchaseBatchMembers(id);if(purchaseBatchBlocked([...members,...orders]))throw Error('訂單正在同步，請稍後重試');
+  await purchaseSaveBatch({mode:'append',packId:id,expectedBatch:form.purchaseExpectedBatch,orders:orders.map(o=>({number:o.number,expected:purchaseSplitSnapshot(o),...(weights.has(o.number)?{weight:weights.get(o.number)}:{})})),parcels},form.querySelector('[type=submit]'));
+ }catch(e){error.textContent=jiwuErrorText(e.message);}
 }
 function purchaseBatchShippingDialog(id){
  const members=purchaseBatchMembers(id);if(!members.length)return;
