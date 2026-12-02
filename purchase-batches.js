@@ -19,7 +19,7 @@ purchaseConfirmPacking=async function(){
  if(orders.some(o=>!o||o.status!=='集運中')||purchaseBatchBlocked(orders)){purchaseEditToast('訂單正在同步或狀態已變更，請稍後重新開啟打包明細');return;}
  if(purchaseRegion!=='cn'){
   if(!confirm(`確定將 ${orders.length} 筆訂單移至點貨區？`))return;
-  orders.forEach(o=>purchaseQueueEdit(o,{status:'已到貨'},true));purchaseKeepPending();purchasePackingCurrent=null;closeDialog();renderPurchase();void purchaseDrainEdits();return;
+  purchaseQueuePackingOrders(orders);purchaseKeepPending();purchasePackingCurrent=null;closeDialog();renderPurchase();void purchaseDrainEdits();return;
  }
  if(!confirm(`確定將 ${orders.length} 筆訂單打包為一張點貨訂單？`))return;
  await purchaseSaveBatch({mode:'pack',orders:purchaseBatchPayload(orders)},document.querySelector('#purchasePackingBody .btn.green'));

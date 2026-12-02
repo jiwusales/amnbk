@@ -36,7 +36,7 @@ window.jiwuErrorText=function(error,kind){
 
 <script src="ship-market-export.js?v=20261022-ship100" defer></script>
 <script src="launch-transfer-products.js?v=20261031-friendly-errors" defer></script>
-<script src="purchase-batches.js?v=20261203-custom-target" defer></script>
+<script src="purchase-batches.js?v=20261203-japan-packing-date" defer></script>
 <style>
 *{box-sizing:border-box}
 :root{
@@ -7106,12 +7106,21 @@ function purchasePackingMove(number,zone,before){
  const index=before?p[zone].findIndex(o=>o.number===before):-1;p[zone].splice(index<0?p[zone].length:index,0,order);purchaseRenderPacking();
 }
 let purchasePackingCurrent=null;
+function purchaseQueuePackingOrders(orders){
+ const date=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+ const packedAt=new Date(date+'T00:00:00+08:00').toISOString();
+ orders.forEach(order=>{
+  const fields={status:'已到貨'};
+  if(purchaseOrderRegion(order)===''&&!String(order.packedAt||'').trim())Object.assign(fields,{packedAt,expectedPackedAt:String(order.packedAt||'')});
+  purchaseQueueEdit(order,fields,true);
+ });
+}
 function purchaseConfirmPacking(){
  const plan=purchasePackingCurrent;if(!plan?.included.length)return;
  const orders=plan.included.map(entry=>purchaseOrders.find(order=>order.number===entry.number));
  if(orders.some(order=>!order||order.status!=='集運中'||purchaseSplitPending.has(order.number))){purchaseEditToast('訂單狀態已變更或正在拆分，請重新開啟打包明細',true);return;}
  if(!confirm(`確定將已加入打包的 ${orders.length} 筆訂單移至點貨區？\n未加入的剩餘訂單會留在打包區。`))return;
- orders.forEach(order=>purchaseQueueEdit(order,{status:'已到貨'},true));
+ purchaseQueuePackingOrders(orders);
  purchaseKeepPending();purchasePackingCurrent=null;closeDialog();
  const app=document.getElementById('app'),scroll=app.scrollTop;renderPurchase();app.scrollTop=scroll;
  purchaseEditToast(`${orders.length} 筆已移至點貨區，正在儲存`);void purchaseDrainEdits();
