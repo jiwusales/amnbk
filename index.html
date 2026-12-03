@@ -36,7 +36,7 @@ window.jiwuErrorText=function(error,kind){
 
 <script src="ship-market-export.js?v=20261022-ship100" defer></script>
 <script src="launch-transfer-products.js?v=20261031-friendly-errors" defer></script>
-<script src="purchase-batches.js?v=20261203-japan-packing-date" defer></script>
+<script src="purchase-batches.js?v=20261203-cancel-packing" defer></script>
 <style>
 *{box-sizing:border-box}
 :root{
@@ -7068,19 +7068,27 @@ function purchasePackingSetTarget(event){
  event.preventDefault();
  const plan=purchasePackingCurrent,targetGrams=purchaseWeightGrams(event.target.elements.target.value);
  if(!plan)return;
- if(!targetGrams){
-  const result=document.getElementById('purchasePackingTargetResult');
-  result.hidden=false;result.textContent='請輸入有效的目標重量';
-  return;
- }
+ const result=document.getElementById('purchasePackingTargetResult');
+ const showResult=message=>{result.textContent=message;result.hidden=false;};
+ if(!targetGrams)return showResult('請輸入有效的目標重量');
  const current=new Map(purchaseOrders.map(order=>[order.number,order]));
- const orders=[...plan.included,...plan.remaining].map(order=>current.get(order.number))
-  .filter(order=>order&&!order.packId&&order.status==='集運中'&&purchaseOrderRegion(order)==='cn');
- plan.included=purchaseChooseOrdersByWeight(orders.filter(order=>!purchaseSplitBlocked(order)),targetGrams);
- const selected=new Set(plan.included);
- plan.remaining=orders.filter(order=>!selected.has(order));
- plan.targetGrams=targetGrams;
+ const canPack=order=>order&&!order.packId&&order.status==='集運中'&&purchaseOrderRegion(order)==='cn'&&!purchaseSplitBlocked(order);
+ const included=plan.included.map(order=>current.get(order.number));
+ if(!included.every(canPack))return showResult('「確定打包」的訂單正在同步或狀態已變更，請重新確認後再配重');
+ const includedWeights=included.map(order=>purchaseWeightGrams(order.weight));
+ if(includedWeights.includes(0))return showResult('「確定打包」有訂單未填有效重量，請先確認重量');
+ const includedGrams=includedWeights.reduce((total,grams)=>total+grams,0);
+ const remainingGrams=targetGrams-includedGrams;
+ const candidates=plan.remaining.map(order=>current.get(order.number)).filter(canPack);
+ const added=purchaseChooseOrdersByWeight(candidates,remainingGrams);
+ const addedNumbers=new Set(added.map(order=>order.number));
+ plan.included=[...included,...added];
+ plan.remaining=plan.remaining.filter(order=>!addedNumbers.has(order.number));
  purchaseRenderPacking();
+ if(remainingGrams<0)return showResult('「確定打包」已有 '+plan.weight.toFixed(3)+' kg，請提高目標重量或手動調整');
+ if(remainingGrams===0)return showResult('「確定打包」已達目標重量 '+plan.weight.toFixed(3)+' kg');
+ if(!added.length)return showResult('剩餘 '+(remainingGrams/1000).toFixed(3)+' kg，沒有符合的訂單');
+ showResult('已加入 '+added.length+' 筆，預計打包 '+plan.weight.toFixed(3)+' kg');
 }
 function purchaseRenderPacking(){
  const plan=purchasePackingCurrent;if(!plan)return;
@@ -7090,10 +7098,7 @@ function purchaseRenderPacking(){
  const box=document.getElementById('purchasePackingBody'),scroll=box.scrollTop;
  document.getElementById('purchasePackingResults').innerHTML=`<p>拖曳「≡」調整順序或移到另一區，也可點擊「≡」切換區域。</p>${section('included','確定打包')}${section('remaining','下次打包')}<p id="purchasePackingMessage" role="status"></p><div class="dialogActions"><button class="btn light" onclick="purchaseCopyPacking()">複製明細</button><button class="btn green" onclick="purchaseConfirmPacking()" ${plan.included.length?'':'disabled'}>確認打包</button></div>`;
  const targetResult=document.getElementById('purchasePackingTargetResult');
- if(targetResult&&plan.targetGrams){
-  targetResult.hidden=false;
-  targetResult.textContent=plan.included.length?'預計打包 '+plan.weight.toFixed(3)+' kg':'目標重量內沒有可自動配重的訂單';
- }
+ if(targetResult){targetResult.hidden=true;targetResult.textContent='';}
  box.scrollTop=scroll;
 }
 let purchasePackingDragged='';
