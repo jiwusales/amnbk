@@ -13074,8 +13074,42 @@ function launchCatalogTouch(e,index){
  const up=()=>finish(false),abort=()=>finish(true);document.addEventListener('touchmove',move,{passive:false});document.addEventListener('touchend',up,{once:true});document.addEventListener('touchcancel',abort,{once:true});
 }
 {
- const seen=new WeakSet();let pending=false;
- function scanCatalogGrids(){pending=false;document.querySelectorAll('.launchCatalogGrid').forEach(grid=>{if(seen.has(grid))return;seen.add(grid);const size=()=>{const card=grid.querySelector('.launchCatalogCard');if(!card||!grid.clientWidth)return;const h=Math.max(1,Math.round(card.getBoundingClientRect().width/.65-(matchMedia('(max-width:850px)').matches?22:26)));grid.style.setProperty('--inventory-card-height',h+'px');};new ResizeObserver(size).observe(grid);size();});launchCatalogSyncSelection();}
+ const seen=new WeakSet(),observedSizes=new Set();let pending=false;
+ function updateSizeWrap(tabs){
+  const card=tabs.closest('.launchCatalogSizeCard');
+  const firstSize=tabs.firstElementChild;
+  if(!card||!firstSize)return;
+  const extra=Math.max(0,tabs.offsetHeight-firstSize.offsetHeight)+'px';
+  if(card.style.getPropertyValue('--launch-size-wrap-extra')!==extra)card.style.setProperty('--launch-size-wrap-extra',extra);
+ }
+ const sizeWrapObserver=new ResizeObserver(entries=>entries.forEach(({target})=>updateSizeWrap(target)));
+ function scanCatalogGrids(){
+  pending=false;
+  document.querySelectorAll('.launchCatalogGrid').forEach(grid=>{
+   if(seen.has(grid))return;
+   seen.add(grid);
+   const size=()=>{
+    const card=grid.querySelector('.launchCatalogCard');
+    if(!card||!grid.clientWidth)return;
+    const h=Math.max(1,Math.round(card.getBoundingClientRect().width/.65-(matchMedia('(max-width:850px)').matches?22:26)));
+    grid.style.setProperty('--inventory-card-height',h+'px');
+   };
+   new ResizeObserver(size).observe(grid);
+   size();
+  });
+  for(const tabs of observedSizes){
+   if(tabs.isConnected)continue;
+   sizeWrapObserver.unobserve(tabs);
+   observedSizes.delete(tabs);
+  }
+  document.querySelectorAll('.launchCatalogSizeCard .launchCatalogSizes').forEach(tabs=>{
+   if(observedSizes.has(tabs))return;
+   observedSizes.add(tabs);
+   sizeWrapObserver.observe(tabs);
+   updateSizeWrap(tabs);
+  });
+  launchCatalogSyncSelection();
+ }
  new MutationObserver(()=>{if(!pending){pending=true;requestAnimationFrame(scanCatalogGrids);}}).observe(document.body,{childList:true,subtree:true});
  document.addEventListener('click',e=>{if(performance.now()<(window.launchCatalogSuppressClick||0)&&e.target.closest('.launchCatalogCard')){e.preventDefault();e.stopImmediatePropagation();}},true);
  document.addEventListener('change',e=>{if(e.target.matches('#launchSelectAll,[data-launch-product-select]'))launchCatalogSyncSelection();});scanCatalogGrids();
@@ -13085,6 +13119,10 @@ function launchCatalogTouch(e,index){
 <style>
 .launchCatalogQuantities .inventoryStockLabel.launchPrizeStockLabel{font-size:11px}
 #app .launchPrizeProductList .launchCatalogCard{height:calc(var(--inventory-card-height,146px) + 6pt);min-height:calc(150px + 6pt)}
+#app .launchPrizeProductList .launchAllItem.launchCatalogSizeCard{
+ --launch-size-card-base-height:calc(var(--inventory-card-height,146px) + 6pt);
+ --launch-size-card-min-height:calc(150px + 6pt);
+}
 #app .launchPrizeProductList .launchCatalogCard .inventoryInfo{row-gap:2pt}
 #app .launchPrizeProductList .launchCatalogCard .inventoryLinks>.inventoryChannelButton:not(.launchStockToggle){grid-column:2 / span 2}
 #app .launchPrizeProductList .launchCatalogCard .inventoryLinks>.launchStockToggle{grid-column:4 / span 2}
@@ -13286,6 +13324,14 @@ function launchDirectPriceKey(event,index,input){
 :is(#launchDialog,.launchProductListPage) .launchCatalogCard .launchCatalogVariant{margin:0;padding:1px 2px;border:1px solid transparent;border-radius:4px;background:transparent;color:#666;font:inherit;line-height:12px;white-space:nowrap;cursor:pointer}
 :is(#launchDialog,.launchProductListPage) .launchCatalogCard .launchCatalogVariant[aria-pressed="true"]{color:#6f5846;border-color:#d4c2b1;background:#f5eee7}
 .launchCatalogSizes{display:flex;flex-wrap:wrap;justify-content:center;gap:3px;margin:2px 0;width:100%}
+:is(#launchDialog,.launchProductListPage) .launchAllItem.launchCatalogSizeCard{
+ height:auto;
+ min-height:calc(max(var(--launch-size-card-base-height,var(--inventory-card-height,146px)),var(--launch-size-card-min-height,150px)) + var(--launch-size-wrap-extra,0px) + 3px);
+ padding-bottom:8px!important;
+}
+:is(#launchDialog,.launchProductListPage) .launchAllItem.launchCatalogSizeCard:has(.launchPauseToggle){
+ --launch-size-card-base-height:calc(var(--inventory-card-height,146px) + 14px + var(--launch-pause-gap));
+}
 :is(#launchDialog,.launchProductListPage) .launchCatalogSizes .launchCatalogVariant{min-width:23px;min-height:19px;padding:1px 3px;font-size:10px}
 :is(#launchDialog,.launchProductListPage) .launchCatalogSizes .launchCatalogVariant[data-size-out="true"]{color:#a33e35;text-decoration:line-through}
 :is(#launchDialog,.launchProductListPage) .launchCatalogDrawCard .inventoryPriceDivider{display:none}
