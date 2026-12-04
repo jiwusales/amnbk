@@ -3067,7 +3067,7 @@ function launchSyncDrawImages(group){
  return changed;
 }
 
-function launchDrawType(item){const format=launchVariantFormat(item);if(/單抽|单抽/.test(format)&&!/抱盒|BOX/i.test(format))return 'single';if(/抱盒|BOX/i.test(format)&&!/單抽|单抽/.test(format))return 'box';return '';}
+function launchDrawType(item){const kind=String(item?.kind||'').trim();if(kind&&kind!=='抽抽')return '';const format=launchVariantFormat(item);if(/單抽|单抽/.test(format)&&!/抱盒|BOX/i.test(format))return 'single';if(/抱盒|BOX/i.test(format)&&!/單抽|单抽/.test(format))return 'box';return '';}
 function launchDrawPair(item){
  if(!launchDrawType(item)||launchIsReference(item))return null;
  const editPair=launchDrawEditorPair(launchCurrent,item),peer=editPair?.peer;
@@ -4141,8 +4141,8 @@ function launchExpandMultiProducts(rows,start=0,munyuCanvasProductIds=null,rakut
 }
 let launchProductKinds=[],launchProductKindCatalog=[];
 function launchInferProductKind(item,catalog){
- if(/單抽|抱盒/.test([item.format,item.size].filter(Boolean).join(' ')))return '抽抽';
  if(String(item.kind||'').trim())return item.kind;
+ if(/單抽|抱盒/.test([item.format,item.size].filter(Boolean).join(' ')))return '抽抽';
  const normalize=value=>String(value||'').normalize('NFKC').toLowerCase().replace(/\s+/g,'').trim();
  const name=normalize(item.name),size=normalize([item.format,item.size].filter(Boolean).join(' ')),kinds=new Set(catalog.map(x=>x.kind).filter(Boolean));
  if(/單抽|抱盒/.test(size)&&kinds.has('抽抽'))return '抽抽';
@@ -4241,7 +4241,7 @@ function launchReadProductKinds(){
 }
 function launchDisplayedProductKind(item){
  const kind=String(item.kind??'').trim();
- if(kind&&!/單抽|抱盒/.test(launchVariantFormat(item)))return kind;
+ if(kind)return kind;
  return String(launchInferProductKind(item,launchProductKindCatalog)||kind).trim();
 }
 async function launchLoadProductKinds(root){
@@ -4279,14 +4279,17 @@ function launchKindOptions(current=''){
 }
 function launchKindSelect(p,i){if(launchIsPrizeGroup())return '';return `<select class="launchListKind" data-launch-kind="${i}" aria-label="${esc(launchDisplayName(p))} 種類" data-kind-value="${esc(p.kind||'')}" onchange="launchChooseKind(this,${i})">${launchKindOptions(p.kind||'')}</select>`;}
 function launchSetProductKind(index,value){
- const item=launchCurrent?.items[index];if(item&&/單抽|抱盒/.test(launchVariantFormat(item)))value='抽抽';if(!item||String(item.kind||'')===value)return;
- launchPushUndo();item.kind=String(value||'').trim();launchMark();launchSaveProductCard();
+ const item=launchCurrent?.items[index];if(!item)return;
+ const kind=String(value||'').trim()||(/單抽|抱盒/.test(launchVariantFormat(item))?'抽抽':'');
+ const updated={...item,kind};
+ if(kind&&kind!=='抽抽')launchClearDrawDesignation(updated);
+ if(item.kind===kind&&item.format===updated.format&&item.size===updated.size)return;
+ launchPushUndo();Object.assign(item,updated);launchMark();launchSaveProductCard();
 }
 function launchSuggestFormKind(form){
  if(!form)return;
  const select=form.querySelector('select[name="kind"]');if(!select)return;
  const field=name=>form.querySelector(`[name="${name}"]`)?.value||'';
- if(/單抽|抱盒/.test(field('format'))){select.innerHTML=launchKindOptions('抽抽');select.dataset.autoKind='抽抽';select.dataset.kindValue='抽抽';select.dataset.manual='false';return;}
  if(select.dataset.manual==='true')return;
  const previous=select.dataset.autoKind||'';
  if(select.value&&select.value!==previous)return;
@@ -4512,6 +4515,14 @@ function launchProductImageDragKey(event){
  if(next<0||next>=rows.length)return;const images=launchProductImageValues(box),[image]=images.splice(index,1);images.splice(next,0,image);launchProductImageRender(box,images);box.querySelectorAll('.launchProductImageDragHandle')[next].focus();
 }
 
+function launchClearDrawDesignation(item){
+ const clean=value=>{
+  const stripped=String(value??'').replace(/(^|[\s/、,，|｜])(?:單抽|单抽|抱盒|BOX)(?:\s*[（(]?\d+\s*[入款個盒]?[）)]?)?(?=$|[\s/、,，|｜])/gi,'$1');
+  return stripped===value||value==null?value:stripped.replace(/([/、,，|｜])(?:\s*[/、,，|｜])+/g,'$1').replace(/^[\s/、,，|｜]+|[\s/、,，|｜]+$/g,'');
+ };
+ if(Object.hasOwn(item,'format'))item.format=clean(item.format);
+ if(Object.hasOwn(item,'size'))item.size=clean(item.size);
+}
 function launchDrawEditorPair(group,item){
  const type=launchDrawType(item)||(item?.kind==='抽抽'&&!launchProductSpec(item).format?'single':'');
  if(!type)return null;
@@ -4695,19 +4706,22 @@ function launchWaitForBulkConnection(dialog,active,delay){
  });
 }
 async function launchProductSubmit(e,index,mode,preparedItems=null){
- e.preventDefault();const form=e.target,group=launchCurrent;
- const drawEdit=mode==='single'?form.jiwuDrawEdit:null;
+ e.preventDefault();const form=e.target,group=launchCurrent,f=new FormData(form);
+ const kind=mode==='single'?String(f.get('kind')||'').trim():'';
+ const ordinaryKind=kind&&kind!=='抽抽';
+ const drawForm=mode==='single'?form.jiwuDrawEdit:null;
+ const drawEdit=ordinaryKind?null:drawForm;
  let drawPeer=null,drawPeerValues=null,hasDrawPeerValues=false;
- if(drawEdit){
-  index=group?.items.findIndex(item=>item.id===drawEdit.itemId)??-1;
+ if(drawForm){
+  index=group?.items.findIndex(item=>item.id===drawForm.itemId)??-1;
   const current=index>=0?launchDrawEditorPair(group,group.items[index]):null;
-  if(drawEdit.group!==group||!current||current.type!==drawEdit.type||(current.peer?.id||'')!==drawEdit.peerId){
+  if(drawForm.group!==group||!current||current.type!==drawForm.type||(current.peer?.id||'')!==drawForm.peerId){
    alert('抽抽商品已更新，請重新開啟這張卡確認。');
    return;
   }
   drawPeer=current.peer;
  }
- const f=new FormData(form),previousName=index>=0?String(launchCurrent.items[index]?.name??''):'',previousPrice=index>=0?String(launchCurrent.items[index]?.price??''):'',previousRole=index>=0?String(launchCurrent.items[index]?.role||'').trim():'';let items=preparedItems||[];
+ const previousName=index>=0?String(launchCurrent.items[index]?.name??''):'',previousPrice=index>=0?String(launchCurrent.items[index]?.price??''):'',previousRole=index>=0?String(launchCurrent.items[index]?.role||'').trim():'';let items=preparedItems||[];
  if(mode==='multi'&&!preparedItems){
   if(form.dataset.multiReading==='true')return;
   form.dataset.multiReading='true';
@@ -4744,7 +4758,17 @@ async function launchProductSubmit(e,index,mode,preparedItems=null){
   }catch(error){if(active())showStatus(error.message+(error.bulkRetry?' 自動續讀多次仍未完成，已保留進度。':''));return;}
   finally{dialog?.removeEventListener('close',cancel);delete form.dataset.multiReading;if(input)input.readOnly=false;if(submit){submit.disabled=false;submit.textContent=originalText;}}
  }
- else if(mode==='single'){const p=drawEdit?{...group.items[index],...Object.fromEntries(f)}:Object.fromEntries(f);
+ else if(mode==='single'){const p=drawForm?{...group.items[index],...Object.fromEntries(f)}:Object.fromEntries(f);
+ if(drawForm&&ordinaryKind){
+  if(drawForm.type==='box'){
+   p.url=String(p.url||'').trim()||group.items[index].url||drawPeer?.url||'';
+   if(drawPeer&&Array.isArray(group.items[index].images)&&group.items[index].images.length===drawPeer.images?.length&&group.items[index].images.every((url,i)=>url===drawPeer.images[i])){
+    p.images=String(p.images||'').trim()||group.items[index].images.join('、');
+   }
+  }
+  delete p.drawPeerCode;delete p.drawPeerOriginal;delete p.drawPeerPrice;delete p.drawPeerUrl;delete p.drawPeerImages;
+ }
+ if(ordinaryKind)launchClearDrawDesignation(p);
  if(drawEdit){
   p.code=String(p.code??'').trim();
   p.original=String(p.original??'').trim();
@@ -4796,8 +4820,8 @@ async function launchProductSubmit(e,index,mode,preparedItems=null){
   }
   items.forEach(item=>{item.panel=launchPanelIndex;item.visible=true;});
  }
- items.forEach(item=>{if(/單抽|抱盒/.test(launchVariantFormat(item))){item.kind='抽抽';return;}if(!item.kind&&!(mode==='single'&&e.target.querySelector?.('select[name="kind"]')?.dataset.manual==='true')){const catalog=launchProductKindCatalog.length?launchProductKindCatalog:launchProductKinds.map(kind=>({kind}));item.kind=/單抽|抱盒/.test(launchVariantFormat(item))?'抽抽':launchInferProductKind(item,catalog);}});
- if(drawEdit)launchPushUndo();
+ items.forEach(item=>{if(!ordinaryKind&&/單抽|抱盒/.test(launchVariantFormat(item))){item.kind='抽抽';return;}if(!item.kind&&!(mode==='single'&&e.target.querySelector?.('select[name="kind"]')?.dataset.manual==='true')){const catalog=launchProductKindCatalog.length?launchProductKindCatalog:launchProductKinds.map(kind=>({kind}));item.kind=/單抽|抱盒/.test(launchVariantFormat(item))?'抽抽':launchInferProductKind(item,catalog);}});
+ if(drawForm)launchPushUndo();
  else if(mode==='single'&&index>=0)launchApplyProductName(previousName,items[0]?.name,launchCurrent.items[index]);
  if(index>=0)launchCurrent.items.splice(index,1,...items);
  else if(f.get('insertPosition')==='front')launchCurrent.items.unshift(...items);
