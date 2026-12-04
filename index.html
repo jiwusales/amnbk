@@ -10,9 +10,26 @@
 
 <script id="jiwu-friendly-errors">
 // Display wording only: original errors remain available to retry/offline logic.
+window.jiwuShortFailureReason=function(error){
+ const raw=String(error?.message??error??'').trim();
+ const status=Number(error?.status||raw.match(/(?:HTTP\s*|[（(])([45]\d{2})\b/i)?.[1]);
+ if(globalThis.navigator?.onLine===false||/ERR_INTERNET_DISCONNECTED|\b(?:device|browser) is offline\b|^(?:沒有網路|網路已中斷)/i.test(raw))return '網站暫時罷工ㄌ，小法師維修中請稍等இдஇ';
+ if(/請按開始啟用商品貨況更新|商品貨況更新(?:已關閉|未啟用)/.test(raw))return '商品貨況更新未啟用';
+ if(/已被其他作業修改|版本.*衝突|同一欄位已被其他人修改/.test(raw))return '資料版本衝突';
+ if(/登入已失效|登入狀態已改變|請先登入/.test(raw)||status===401)return '請重新登入';
+ if(status===429||/too many requests|Relay is busy|請求過多/i.test(raw))return '請求過多（429）';
+ if(status===403)return '存取遭拒（403）';
+ if(status===408||status===504||/^(?:AbortError|TimeoutError)$/.test(error?.name)||/\b(?:abort(?:ed|error)|time(?:d out|out))\b|逾時/i.test(raw))return '請求逾時';
+ if(status>=500)return `伺服器錯誤（${status}）`;
+ if(/Failed to fetch|NetworkError|Load failed|ERR_(?:CONNECTION|NAME_NOT_RESOLVED)|網站暫時罷工/i.test(raw))return '連線失敗';
+ const reason=raw.split(/[：:]\s*(?:https?:\/\/)|[，；。\r\n]/i,1)[0].trim();
+ if(reason.length<=36&&/[\u3400-\u9fff]/.test(reason)&&!/(?:https?:\/\/|\b(?:select|insert|update|token|authorization)\b)/i.test(reason))return reason;
+ return status>=400?`請求失敗（${status}）`:'操作未完成';
+};
 window.jiwuErrorText=function(error,kind){
  const system="網站暫時罷工ㄌ，小法師維修中請稍等இдஇ",data="資料暫時逃跑ㄌ，小法師捕捉中請稍等(๑⁼̴̀д⁼̴́๑)",raw=String(error?.message??error??'');
- if(raw===system||raw===data)return raw;
+ if(raw===system)return window.jiwuShortFailureReason(error);
+ if(raw===data)return raw;
  // Keep recovery instructions visible; callers still retain the original error.
  const itemConflict="「items」已被其他作業修改，請重新載入確認；本次修改仍保留",itemConflictDisplay="「商品資料」已被其他作業修改，請重新載入確認；本次修改仍保留";
  if(raw===itemConflict||raw===itemConflictDisplay)return itemConflictDisplay;
@@ -20,7 +37,7 @@ window.jiwuErrorText=function(error,kind){
  if(actionable.includes(raw)||/^「(?:name|canvasTitle|adName|images|mainColor|shipDate|closeDate|openDate|openTime|domesticShipping|secondShipping|noFreeShipping|needsSecondPayment|noGuarantee|footer|storefrontNote|tags|shortUrl|websiteUrl|cardColumns|ads|panels|items)」已被其他作業修改，請重新載入確認；本次修改仍保留$/.test(raw))return raw;
  if(/密碼錯誤|密碼不正確|登入已失效|請先登入|報表已鎖定|剪貼簿權限|不支援|請允許|請輸入|請選擇|請填|請貼上|請先|庫存不足|無法訂購|數量不足|權限不足|沒有權限|購物車內容正在變更|價格或貨況已變更|資料已被更新|版本.*衝突/.test(raw))return raw;
  if(kind==='data'||/(?:資料|商品|團名|清單|畫布|名稱|圖片|設定|種類).*(?:載入失敗|讀取失敗|無法載入|暫時無法讀取)|(?:載入|讀取).*(?:失敗|逾時)|背景同步失敗/.test(raw))return data;
- if(kind==='system'||(error&&typeof error==='object')||/錯誤|失敗|異常|罷工|連線.*(?:中斷|逾時)|伺服器|Relay is busy|Mac (?:connection|API)|Public data|fetch|network|load failed|abort|timeout|^Error\b/i.test(raw))return system;
+ if(kind==='system'||(error&&typeof error==='object')||/錯誤|失敗|異常|罷工|連線.*(?:中斷|逾時)|伺服器|Relay is busy|Mac (?:connection|API)|Public data|fetch|network|load failed|abort|timeout|^Error\b/i.test(raw))return window.jiwuShortFailureReason(error);
  return raw;
 };
 (()=>{const original=window.alert.bind(window);window.alert=message=>original(window.jiwuErrorText(message));})();
@@ -3669,7 +3686,7 @@ const launchSubmittedSignatures=new Map(),launchSavedRevisions=new Map(),launchF
 const launchSavePendingByGroup=new Map(),launchSavedBases=new Map(),launchQueuedSaveContexts=new Map();
 function launchSaveSignature(group){return JSON.stringify({...group,revision:undefined},(key,value)=>['paused','sizeStockOut','availabilityStatus','availabilityMonitor','availabilitySummary','productMasterId','productMasterBase'].includes(key)?undefined:value);}
 function launchHasUnsentChanges(){return launchDirty&&(!launchCurrent||launchSubmittedSignatures.get(launchCurrent.id)!==launchSaveSignature(launchCurrent));}
-function launchCompletionToast(text,error=false){if(error)text=jiwuErrorText(text,'system');
+function launchCompletionToast(text,error=false,suffix=''){if(error)text=jiwuErrorText(text,'system')+suffix;
  let toast=document.getElementById('launchCompletionToast');
  if(!toast){toast=document.createElement('div');toast.id='launchCompletionToast';toast.setAttribute('role','status');document.body.appendChild(toast);}
  toast.textContent=text;toast.classList.toggle('isError',error);toast.hidden=false;
@@ -3741,12 +3758,12 @@ async function launchSaveClick(options={}){
    if(clean){launchDirty=false;const b=document.getElementById('launchSave');if(b)b.textContent='SAVE';document.querySelectorAll('[data-launch-save]').forEach(x=>x.textContent='SAVE');if(options.render!==false&&document.body.dataset.page==='launch'){const scroll=options.preserveScroll?launchOrderScrollState():null;launchRenderEditor();if(scroll)launchRestoreProductScroll(scroll);}}
   }
   saveProgress('完成');if(options.onSuccess)options.onSuccess(d.group);launchCompletionToast(editorMergeError?'已儲存；'+editorMergeError.message:options.successMessage||'已完成：'+completed,!!editorMergeError);
- }).catch(error=>{saveProgress('失敗',error.message);if(options.onFailure)options.onFailure(error);launchFailedSaves.set(id,snapshot);launchSubmittedSignatures.delete(id);if(launchCurrent?.id===id){launchDirty=true;if(options.previousStatus&&launchCurrent.status===snapshot.status){launchCurrent.status=options.previousStatus;if(document.body.dataset.page==='launch')launchRenderEditor();}}launchCompletionToast(jiwuErrorText(error,'system')+'，修改仍保留，請重新儲存',true);}).finally(()=>{launchPendingSaves--;const remaining=(launchSavePendingByGroup.get(id)||1)-1;if(remaining)launchSavePendingByGroup.set(id,remaining);else{launchSavePendingByGroup.delete(id);launchQueuedSaveContexts.delete(id);}});
+ }).catch(error=>{saveProgress('失敗',error);if(options.onFailure)options.onFailure(error);launchFailedSaves.set(id,snapshot);launchSubmittedSignatures.delete(id);if(launchCurrent?.id===id){launchDirty=true;if(options.previousStatus&&launchCurrent.status===snapshot.status){launchCurrent.status=options.previousStatus;if(document.body.dataset.page==='launch')launchRenderEditor();}}if(options.showFailureToast!==false)launchCompletionToast(error,true,'，修改仍保留，請重新儲存');}).finally(()=>{launchPendingSaves--;const remaining=(launchSavePendingByGroup.get(id)||1)-1;if(remaining)launchSavePendingByGroup.set(id,remaining);else{launchSavePendingByGroup.delete(id);launchQueuedSaveContexts.delete(id);}});
  return launchSaveTail;
 }
 const launchMoveProgressJobs=new Map();
 let launchMoveProgressTimer;
-function launchMoveProgress(id,name,state,error='',action='下架'){if(state==='失敗')error=jiwuErrorText(error,'system');
+function launchMoveProgress(id,name,state,error='',action='下架'){if(state==='失敗')error=window.jiwuShortFailureReason(error);
  const previous=launchMoveProgressJobs.get(id);
  const terminal=['完成','失敗'].includes(state),restarting=previous?.state==='失敗'&&!terminal;
  const job={name,state,error,action,start:restarting?Date.now():previous?.start||Date.now(),end:terminal?Date.now():null};
@@ -4334,6 +4351,10 @@ function productInfoNormalizeEnteredSize(value,url,item={}){
  return /cm/i.test(text)?original:jiwuSizeToMillimeters(original);
 }
 function productInfoAutomaticFields(item,keys){return productInfoIsTmallURL(item?.url)?keys.filter(key=>!['japaneseName','format'].includes(key)):keys;}
+function launchProductInfoMissingFields(item){
+ const fields=productInfoIsTmallURL(item.url)?['code','original']:['code','size','japaneseName','original'];
+ return fields.filter(field=>!String(item[field]??'').trim());
+}
 function productInfoSyncJapanesePlaceholder(form,url){const input=form?.querySelector('[name=japaneseName],#inventoryEditJapaneseName,#inventoryAddJapaneseName');if(!input)return;if(input.dataset.productInfoPlaceholder===undefined)input.dataset.productInfoPlaceholder=input.getAttribute('placeholder')||'';input.placeholder=productInfoIsTmallURL(url)?'選填，可手動填寫':input.dataset.productInfoPlaceholder;}
 function productInfoSanrioNeedsImage(item){
  try{
@@ -4365,15 +4386,16 @@ function launchAutoProductInfo(form,{expandMunyu=false}={}){
   }
   sanrioImage=null;
  }
- let ticket=0,timer,formatTouched=false,readKey='',readPromise,unsupportedURL='';
+ let ticket=0,timer,formatTouched=false,readKey='',readPromise,unsupportedURL='',reportedFailure='';
+ const lookupKey=()=>JSON.stringify([launchProductFormURL(form),form.elements.namedItem('format')?.value,form.elements.namedItem('role')?.value]);
  form.jiwuStopProductInfo=()=>{
   controller.abort();++ticket;clearTimeout(timer);form.jiwuProductInfoPending=null;
   form.querySelector('[data-auto-product-info]')?.remove();
  };
- const read=()=>{
+ const read=(fromSubmit=false)=>{
   const item={url:launchProductFormURL(form),...Object.fromEntries(['original','code','format','size','japaneseName','role'].map(key=>[key,String(form.elements.namedItem(key)?.value||'').trim()]))};
   const key=JSON.stringify(item);
-  if(productInfoIsNaganoAnnouncementURL(item.url)||item.url===unsupportedURL)return null;
+  if(productInfoIsNaganoAnnouncementURL(item.url)||item.url===unsupportedURL||fromSubmit&&reportedFailure===lookupKey())return null;
   item.original=launchOriginalForStorage(item.original);
   if(key!==readKey||!readPromise){
    readKey=key;const request=api('launchProductInfo',{item});readPromise=request;
@@ -4386,7 +4408,7 @@ function launchAutoProductInfo(form,{expandMunyu=false}={}){
   }
   return readPromise;
  };
- form.jiwuReadProductInfo=()=>{clearTimeout(timer);++ticket;return read();};
+ form.jiwuReadProductInfo=()=>{clearTimeout(timer);++ticket;return read(true);};
  const formatControl=form.elements.namedItem('format');for(const event of ['input','change'])formatControl?.addEventListener?.(event,()=>{formatTouched=true;},listenerOptions);
  async function fill(){
   if(form.isConnected===false)return;
@@ -4401,12 +4423,15 @@ function launchAutoProductInfo(form,{expandMunyu=false}={}){
   productInfoSyncJapanesePlaceholder(form,url);
   if(size)size.value=productInfoNormalizeEnteredSize(launchNormalizeDotstSize(url,size.value),url,productInfoFormItem(form));
   if(!/^https?:\/\//i.test(url)||(!String(code?.value||'').trim()&&!size))return;
+  if(tmall&&!launchProductInfoMissingFields({url,code:code?.value,original:original?.value}).length){form.querySelector('[data-auto-product-info]')?.remove();return;}
   const needsSanrioImage=imagesBox&&!inheritsImages()&&form.jiwuManualImageURL!==url&&productInfoSanrioNeedsImage({url,images:imagesControl?.value});
   if(!needsSanrioImage&&!productInfoMetalboxNeedsImages({url,images:form.elements.namedItem('images')?.value||''})&&String(code?.value||'').trim()&&String(size?.value||'').trim()&&(tmall||String(japaneseName?.value||'').trim())&&String(original?.value||'').trim()&&!(/^https:\/\/www\.pokemoncenter-online\.com\//i.test(url)&&launchPokemonSizeFormat(format?.value)))return;
+  const lookup=lookupKey();
+  if(reportedFailure===lookup)return;
   const request=read();
   if(!request){form.querySelector('[data-auto-product-info]')?.remove();return;}
   let message=form.querySelector('[data-auto-product-info]');if(!message){message=document.createElement('p');message.dataset.autoProductInfo='';message.setAttribute('role','status');message.style.cssText='font-size:12px;color:#666;margin:8px 0;grid-column:1/-1;';input.closest('label').after(message);}
-  message.textContent=tmall?'正在抓取貨號與尺寸…':'正在抓取日文名、貨號與尺寸…';
+  message.textContent=tmall?'正在抓取貨號與原價…':'正在抓取日文名、貨號與尺寸…';
   const requestedValues={code:code?.value||'',size:size?.value||'',images:form.elements.namedItem('images')?.value||''};
   const pending=request.then(data=>{
    if(current!==ticket||!form.isConnected||launchProductFormURL(form)!==url)return;
@@ -4421,20 +4446,24 @@ function launchAutoProductInfo(form,{expandMunyu=false}={}){
     const image=launchSafeURL(data.item?.image);
     if(image){launchProductImageRender(imagesBox,[image]);sanrioImage={url,image};}
    }
-   if(!tmall&&data.item?.needsFormat&&data.item?.detail){message.textContent=data.item.detail;return;}
-   if(!tmall&&data.item?.needsFormat){message.textContent=data.item?.formatChoices?.length?'此商品有多種尺寸，請在格式填「'+data.item.formatChoices.join('」或「')+'」再抓取對應貨號、尺寸與庫存':'此商品有多種格式，請先填「單抽」或「抱盒」以帶入對應貨號與原價';return;}
-   message.textContent=[!tmall&&!String(japaneseName?.value||'').trim()?'日文名':'',!String(code?.value||'').trim()?'貨號':'',!String(size?.value||'').trim()?'尺寸':''].filter(Boolean).join('、');
-   message.textContent=message.textContent?'官網未提供'+message.textContent+'，可手動填寫':tmall?'已帶入貨號與尺寸':'已帶入日文名、貨號與尺寸';
+   if(!tmall&&data.item?.needsFormat){
+    reportedFailure=lookup;
+    message.textContent=data.item.detail||(data.item.formatChoices?.length?'此商品有多種尺寸，請在格式填「'+data.item.formatChoices.join('」或「')+'」再抓取對應貨號、尺寸與庫存':'此商品有多種格式，請先填「單抽」或「抱盒」以帶入對應貨號與原價');
+    return;
+   }
+   if(reportedFailure===lookup)reportedFailure='';
+   const missing=tmall?[!String(code?.value??'').trim()?'貨號':'',!String(original?.value??'').trim()?'原價':'']:[!String(japaneseName?.value||'').trim()?'日文名':'',!String(code?.value||'').trim()?'貨號':'',!String(size?.value||'').trim()?'尺寸':''];
+   message.textContent=missing.some(Boolean)?'官網未提供'+missing.filter(Boolean).join('、')+'，可手動填寫':tmall?'已帶入貨號與原價':'已帶入日文名、貨號與尺寸';
   }).catch(error=>{
    if(current!==ticket||!form.isConnected)return;
    if(productInfoReadUnsupported(error))message.remove();
-   else message.textContent='抓取未完成：'+error.message;
+   else{reportedFailure=lookup;message.textContent='抓取未完成：'+window.jiwuShortFailureReason(error);}
   });
   form.jiwuProductInfoPending=pending;await pending;if(form.jiwuProductInfoPending===pending)form.jiwuProductInfoPending=null;
  }
  const sharedInput=form.jiwuDrawEdit?.type==='box'?form.elements.namedItem('drawPeerUrl'):null;
  for(const control of [input,sharedInput]){
-  control?.addEventListener('input',()=>{if(control===sharedInput&&input.value.trim())return;syncSanrioImageURL();++ticket;clearTimeout(timer);timer=setTimeout(()=>void fill(),350);},listenerOptions);
+  control?.addEventListener('input',()=>{if(control===sharedInput&&input.value.trim())return;reportedFailure='';syncSanrioImageURL();++ticket;clearTimeout(timer);timer=setTimeout(()=>void fill(),350);},listenerOptions);
   control?.addEventListener('change',()=>{if(control===sharedInput&&input.value.trim())return;clearTimeout(timer);void fill();},listenerOptions);
  }
  formatControl?.addEventListener('input',()=>{if(productInfoIsTmallURL(launchProductFormURL(form)))return;++ticket;clearTimeout(timer);timer=setTimeout(()=>void fill(),350);},listenerOptions);
@@ -4462,7 +4491,9 @@ function launchRestoreProductScroll(previous){
 }
 function launchFinishProductEditor(render=false){
  const previous=launchProductReturnState;launchProductReturnState=null;
- document.getElementById('launchDialog')?.close();
+ const dialog=document.getElementById('launchDialog');
+ dialog?.querySelector('[data-launch-product-form]')?.jiwuStopProductInfo?.();
+ dialog?.close();
  if(render)launchRenderEditor();
  if(previous&&launchCurrent?.id===previous.groupId){
   if(previous.mode==='all')launchAllProducts();
@@ -4693,23 +4724,30 @@ function launchRefreshProductImages(groupId,itemId,requestedURL){
   if(typeof launchPNGBlobCache!=='undefined')launchPNGBlobCache.clear();
  }
 }
-async function launchCompleteProductInfo(groupId,submitted,pending,fillSanrioImage=false){
+async function launchCompleteProductInfo(groupId,submitted,pending,fillSanrioImage=false,initialSave){
  const progressId='product-info-'+launchId();
  launchMoveProgress(progressId,submitted.name,'讀取中','','商品資料');
+ const result=Promise.resolve(pending).then(data=>({data}),error=>({error}));
+ const dismiss=()=>{
+  launchMoveProgressJobs.delete(progressId);
+  if([...launchMoveProgressJobs.values()].every(job=>job.end!==null)){clearInterval(launchMoveProgressTimer);launchMoveProgressTimer=null;}
+  launchPaintMoveProgress();
+ };
  try{
-  const data=await pending;
-  if(data?.ok===false||!data?.item)throw Error(data?.error||'未取得商品資料');
-  if(data.item.needsFormat)throw Error(data.item.formatChoices?.length?'請補填格式：'+data.item.formatChoices.join('、'):'請補填單抽或抱盒');
+  await initialSave;
+  if(launchFailedSaves.has(groupId)){dismiss();return;}
+  const {data,error}=await result;
   await launchSaveTail;
-  if(launchFailedSaves.has(groupId))throw Error('請先重試商品儲存，再抓抓補入資料');
+  if(launchFailedSaves.has(groupId)){dismiss();return;}
   const group=launchCurrent?.id===groupId?launchCurrent:(await api('launchGet',{id:groupId})).group;
   const item=group?.items.find(item=>item.id===submitted.id);
   // A later URL/variant edit or deletion makes this result obsolete.
-  if(!item||item.url!==submitted.url||String(item.format||'')!==String(submitted.format||'')){
-   launchMoveProgress(progressId,submitted.name,'完成','','商品資料');return;
-  }
+  if(!item||item.url!==submitted.url||String(item.format||'')!==String(submitted.format||'')){dismiss();return;}
+  if(error)throw error;
+  if(data?.ok===false||!data?.item)throw Error(data?.error||'未取得商品資料');
+  if(data.item.needsFormat&&!productInfoIsTmallURL(item.url))throw Error(data.item.formatChoices?.length?'請補填格式：'+data.item.formatChoices.join('、'):'請補填單抽或抱盒');
   let changed=false,imagesChanged=false;
-  for(const field of ['code','original','format','size','japaneseName']){
+  for(const field of productInfoAutomaticFields(item,['code','original','format','size','japaneseName'])){
    const current=String(item[field]||''),before=String(submitted[field]||'');
    if(current===before&&(!current.trim()||(data.item.selectedFormat&&['code','size'].includes(field)))&&data.item[field]){item[field]=data.item[field];changed=true;}
   }
@@ -4722,20 +4760,16 @@ async function launchCompleteProductInfo(groupId,submitted,pending,fillSanrioIma
    Object.assign(item,launchNormalizeProductSpec(item.size,item.format,item));
    if(imagesChanged)launchSyncDrawImages(group);
    if(launchCurrent?.id===groupId)launchMark();
-   await launchSaveClick({group,actionLabel:'商品資料',successMessage:'商品資料已補入',preserveScroll:true,render:false});
-   if(launchFailedSaves.has(groupId))throw Error('資料補入儲存失敗，請重試儲存');
+   await launchSaveClick({group,progressId,actionLabel:'商品資料',successMessage:'商品資料已補入',preserveScroll:true,render:false,showFailureToast:false});
+   if(launchMoveProgressJobs.get(progressId)?.state==='讀取中')dismiss();
+   if(launchFailedSaves.has(groupId))return;
    if(imagesChanged)launchRefreshProductImages(groupId,submitted.id,submitted.url);
+   return;
   }
   launchMoveProgress(progressId,submitted.name,'完成','','商品資料');
  }catch(error){
-  if(productInfoReadUnsupported(error)){
-   launchMoveProgressJobs.delete(progressId);
-   if([...launchMoveProgressJobs.values()].every(job=>job.end!==null)){clearInterval(launchMoveProgressTimer);launchMoveProgressTimer=null;}
-   launchPaintMoveProgress();
-   return;
-  }
-  launchMoveProgress(progressId,submitted.name,'失敗',error.message,'商品資料');
-  launchCompletionToast('網址已保留，商品資料抓取未完成：'+error.message,true);
+  if(productInfoReadUnsupported(error)){dismiss();return;}
+  launchMoveProgress(progressId,submitted.name,'失敗',error,'商品資料');
  }
 }
 function launchWaitForBulkConnection(dialog,active,delay){
@@ -4920,12 +4954,13 @@ async function launchProductSubmit(e,index,mode,preparedItems=null){
  launchSyncDrawImages(group);launchMark();
  const product=mode==='single'?structuredClone(item):null;
  const needsSanrioImage=product&&form.jiwuManualImageURL!==product.url&&productInfoSanrioNeedsImage(product);
- const needsInfo=product?.url&&(needsSanrioImage||productInfoMetalboxNeedsImages(product)||['code','size','japaneseName','original'].some(field=>!String(product[field]||'').trim())||(/^https:\/\/www\.pokemoncenter-online\.com\//i.test(product.url)&&launchPokemonSizeFormat(product.format)));
+ const needsInfo=product?.url&&(needsSanrioImage||productInfoMetalboxNeedsImages(product)||launchProductInfoMissingFields(product).length||(/^https:\/\/www\.pokemoncenter-online\.com\//i.test(product.url)&&launchPokemonSizeFormat(product.format)));
  const info=!savePeerOnly&&needsInfo&&form.jiwuReadProductInfo?form.jiwuReadProductInfo():null;
  launchFinishProductEditor(true);void launchAutoDomesticShipping();
  const importWarnings=mode==='multi'&&Array.isArray(items.importWarnings)?items.importWarnings:[];
- if(importWarnings.length){const message='商品已新增，以下資料待補：\n'+importWarnings.join('\n');launchNotice(message);launchSaveClick({actionLabel:'新增商品',successMessage:'商品已儲存；有 '+importWarnings.length+' 項資料待確認',preserveScroll:true,render:false,onSuccess:()=>{if(launchCurrent?.id===group.id)launchNotice(message);}});}else launchSaveProductCard();
- if(info)void launchCompleteProductInfo(group.id,product,info,needsSanrioImage);
+ let initialSave;
+ if(importWarnings.length){const message='商品已新增，以下資料待補：\n'+importWarnings.join('\n');launchNotice(message);launchSaveClick({actionLabel:'新增商品',successMessage:'商品已儲存；有 '+importWarnings.length+' 項資料待確認',preserveScroll:true,render:false,onSuccess:()=>{if(launchCurrent?.id===group.id)launchNotice(message);}});}else initialSave=launchSaveProductCard();
+ if(info)void launchCompleteProductInfo(group.id,product,info,needsSanrioImage,initialSave);
 
 }
 function launchBannerURLs(){const current=launchCurrent.panels?.[launchPanelIndex]?.image??launchCurrent.images?.[launchPanelIndex]??'';launchDialog(`<form onsubmit="launchSetBannerURL(event)"><h2>首圖網址</h2><label>首圖網址<input name="url" type="url" value="${esc(current)}" required></label><div class="launchTools"><button class="btn light" type="button" onclick="document.getElementById('launchDialog').close()">取消</button><button class="btn" type="submit">下一步：選主色</button></div></form>`);}
@@ -12143,7 +12178,7 @@ async function backendDrainWrites(){
    if(!job.silent)launchMoveProgress(job.id,job.info.name,'傳送中','',job.info.action);
    const result=await job.run();if(!job.owned&&!job.silent)launchMoveProgress(job.id,job.info.name,'完成','',job.info.action);job.resolve(result);
   }catch(error){
-   if(!job.silent)launchMoveProgress(job.id,job.info.name,'失敗',error.message||'資料尚未確認儲存',job.info.action);
+   if(!job.silent)launchMoveProgress(job.id,job.info.name,'失敗',error||'資料尚未確認儲存',job.info.action);
    if(['launchGroupWorkBatchSave','launchGroupWork'].includes(job.action))backendFailedRetries.set(job.id,{action:job.action,run:job.run,params:job.params,running:false});
    if(job.meta.dialog)backendFailedDialogs.set(job.id,job.meta);
    launchPaintMoveProgress();job.reject(error);
