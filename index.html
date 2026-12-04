@@ -4271,6 +4271,7 @@ function launchChooseKind(select,index=-1){
  }
  select.innerHTML=launchKindOptions(value);select.dataset.kindValue=value;select.dataset.manual='true';
  if(index>=0)launchSetProductKind(index,value);
+ else if(select.form?.jiwuNewProductFields)launchSwitchNewProductFields(select.form,value);
 }
 function launchKindOptions(current=''){
  const kinds=[...new Set([...launchProductKinds,...launchCustomKinds(),current].map(value=>String(value||'').trim()).filter(Boolean))];
@@ -4289,14 +4290,16 @@ function launchSetProductKind(index,value){
 function launchSuggestFormKind(form){
  if(!form)return;
  const select=form.querySelector('select[name="kind"]');if(!select)return;
- const field=name=>form.querySelector(`[name="${name}"]`)?.value||'';
  if(select.dataset.manual==='true')return;
  const previous=select.dataset.autoKind||'';
  if(select.value&&select.value!==previous)return;
+ const field=name=>form.querySelector(`[name="${name}"]`)?.value||'';
+ const format=form.jiwuNewProductFields?.formatInput?.value??field('format'),size=field('size');
  const catalog=launchProductKindCatalog.length?launchProductKindCatalog:launchProductKinds.map(kind=>({kind}));
  // Draw markers work immediately even before the inventory request finishes.
- const kind=/單抽|抱盒/.test(field('format')||field('size'))?'抽抽':launchInferProductKind({name:field('name'),role:field('role'),format:field('format'),size:field('size'),code:field('code'),url:field('url')},catalog);
+ const kind=/單抽|抱盒/.test(format||size)?'抽抽':launchInferProductKind({name:field('name'),role:field('role'),format,size,code:field('code'),url:field('url')},catalog);
  select.innerHTML=launchKindOptions(kind);select.dataset.autoKind=kind;select.dataset.kindValue=kind;
+ if(form.jiwuNewProductFields)launchSwitchNewProductFields(form,kind);
 }
 function productInfoIsTmallURL(value){try{const url=new URL(String(value||''));return /^https?:$/.test(url.protocol)&&/(^|\.)tmall\.com$/i.test(url.hostname);}catch(_){return false;}}
 function productInfoIsMetalboxURL(value){try{const u=new URL(String(value||''));return u.origin==='https://www.metal-box.jp'&&!u.username&&!u.password&&!u.port&&/^\/product_detail\/(?:[a-z0-9_-]+\/){1,5}\d+\/?$/.test(u.pathname);}catch{return false;}}
@@ -4349,6 +4352,7 @@ function launchProductImageEdited(box){
 }
 function launchAutoProductInfo(form,{expandMunyu=false}={}){
  const input=form?.elements?.namedItem('url');if(!input)return;
+ const controller=new AbortController(),listenerOptions={signal:controller.signal};
  const imagesControl=form.elements.namedItem('images');
  const imagesBox=form.jiwuDrawEdit?imagesControl?.closest('.launchProductImages'):form.querySelector('.launchProductImages');
  const inheritsImages=()=>form.jiwuDrawEdit?.type==='box'&&!imagesControl?.value&&!!form.elements.namedItem('drawPeerImages')?.value;
@@ -4362,6 +4366,10 @@ function launchAutoProductInfo(form,{expandMunyu=false}={}){
   sanrioImage=null;
  }
  let ticket=0,timer,formatTouched=false,readKey='',readPromise,unsupportedURL='';
+ form.jiwuStopProductInfo=()=>{
+  controller.abort();++ticket;clearTimeout(timer);form.jiwuProductInfoPending=null;
+  form.querySelector('[data-auto-product-info]')?.remove();
+ };
  const read=()=>{
   const item={url:launchProductFormURL(form),...Object.fromEntries(['original','code','format','size','japaneseName','role'].map(key=>[key,String(form.elements.namedItem(key)?.value||'').trim()]))};
   const key=JSON.stringify(item);
@@ -4379,7 +4387,7 @@ function launchAutoProductInfo(form,{expandMunyu=false}={}){
   return readPromise;
  };
  form.jiwuReadProductInfo=()=>{clearTimeout(timer);++ticket;return read();};
- const formatControl=form.elements.namedItem('format');for(const event of ['input','change'])formatControl?.addEventListener?.(event,()=>{formatTouched=true;});
+ const formatControl=form.elements.namedItem('format');for(const event of ['input','change'])formatControl?.addEventListener?.(event,()=>{formatTouched=true;},listenerOptions);
  async function fill(){
   if(form.isConnected===false)return;
   const munyu=expandMunyu&&launchMunyuDetailURL(launchProductFormURL(form));
@@ -4426,11 +4434,11 @@ function launchAutoProductInfo(form,{expandMunyu=false}={}){
  }
  const sharedInput=form.jiwuDrawEdit?.type==='box'?form.elements.namedItem('drawPeerUrl'):null;
  for(const control of [input,sharedInput]){
-  control?.addEventListener('input',()=>{if(control===sharedInput&&input.value.trim())return;syncSanrioImageURL();++ticket;clearTimeout(timer);timer=setTimeout(()=>void fill(),350);});
-  control?.addEventListener('change',()=>{if(control===sharedInput&&input.value.trim())return;clearTimeout(timer);void fill();});
+  control?.addEventListener('input',()=>{if(control===sharedInput&&input.value.trim())return;syncSanrioImageURL();++ticket;clearTimeout(timer);timer=setTimeout(()=>void fill(),350);},listenerOptions);
+  control?.addEventListener('change',()=>{if(control===sharedInput&&input.value.trim())return;clearTimeout(timer);void fill();},listenerOptions);
  }
- formatControl?.addEventListener('input',()=>{if(productInfoIsTmallURL(launchProductFormURL(form)))return;++ticket;clearTimeout(timer);timer=setTimeout(()=>void fill(),350);});
- form.elements.namedItem('role')?.addEventListener('change',()=>{++ticket;clearTimeout(timer);timer=setTimeout(()=>void fill(),350);});
+ formatControl?.addEventListener('input',()=>{if(productInfoIsTmallURL(launchProductFormURL(form)))return;++ticket;clearTimeout(timer);timer=setTimeout(()=>void fill(),350);},listenerOptions);
+ form.elements.namedItem('role')?.addEventListener('change',()=>{++ticket;clearTimeout(timer);timer=setTimeout(()=>void fill(),350);},listenerOptions);
  form.jiwuFillProductInfo=fill;
  if(launchProductFormURL(form))void fill();
 }
@@ -4515,9 +4523,12 @@ function launchProductImageDragKey(event){
  if(next<0||next>=rows.length)return;const images=launchProductImageValues(box),[image]=images.splice(index,1);images.splice(next,0,image);launchProductImageRender(box,images);box.querySelectorAll('.launchProductImageDragHandle')[next].focus();
 }
 
+function launchDrawDesignationPattern(){
+ return /(^|[\s/、,，|｜])((?:單抽|单抽|抱盒|BOX)(?:\s*[（(]?\d+\s*[入款個盒]?[）)]?)?)(?=$|[\s/、,，|｜])/gi;
+}
 function launchClearDrawDesignation(item){
  const clean=value=>{
-  const stripped=String(value??'').replace(/(^|[\s/、,，|｜])(?:單抽|单抽|抱盒|BOX)(?:\s*[（(]?\d+\s*[入款個盒]?[）)]?)?(?=$|[\s/、,，|｜])/gi,'$1');
+  const stripped=String(value??'').replace(launchDrawDesignationPattern(),'$1');
   return stripped===value||value==null?value:stripped.replace(/([/、,，|｜])(?:\s*[/、,，|｜])+/g,'$1').replace(/^[\s/、,，|｜]+|[\s/、,，|｜]+$/g,'');
  };
  if(Object.hasOwn(item,'format'))item.format=clean(item.format);
@@ -4549,10 +4560,10 @@ function launchDrawEditorFields(item,draw){
  const single=draw.type==='single'?item:draw.peer;
  const box=draw.type==='box'?item:draw.peer;
  const singleURL=launchSafeURL(single?.url);
- const shared=singleURL&&singleURL===launchSafeURL(box?.url);
+ const shared=!draw.adding&&singleURL&&singleURL===launchSafeURL(box?.url);
  const singleImages=launchSplitProductImages(single?.images);
  const boxImages=launchSplitProductImages(box?.images);
- const sharedImages=singleImages.length===boxImages.length&&singleImages.every((url,index)=>{
+ const sharedImages=!draw.adding&&singleImages.length===boxImages.length&&singleImages.every((url,index)=>{
   const safe=launchSafeURL(url);
   return safe?safe===launchSafeURL(boxImages[index]):url===boxImages[index];
  });
@@ -4576,6 +4587,42 @@ function launchProductPlacementFields({canvasTarget='original',insertPosition='b
  return `<div class="launchProductPlacement">${launchCurrent.status==='最新開團'&&!launchIsPrizeGroup()?`<fieldset class="launchCanvasChoice"><legend>新增位置</legend><label style="display:inline-flex;align-items:center;gap:6px;margin-right:20px"><input style="width:auto" type="radio" name="canvasTarget" value="original" ${canvasTarget==='new'?'':'checked'}>原畫布</label><label style="display:inline-flex;align-items:center;gap:6px"><input style="width:auto" type="radio" name="canvasTarget" value="new" ${canvasTarget==='new'?'checked':''}>新畫布</label></fieldset>`:''}<fieldset class="launchCanvasChoice"><legend>新增順序</legend><label style="display:inline-flex;align-items:center;gap:6px;margin-right:20px"><input style="width:auto" type="radio" name="insertPosition" value="front" ${insertPosition==='front'?'checked':''}>加在前面</label><label style="display:inline-flex;align-items:center;gap:6px"><input style="width:auto" type="radio" name="insertPosition" value="back" ${insertPosition==='front'?'':'checked'}>加在後面</label></fieldset></div>`;
 }
 
+function launchSwitchNewProductFields(form,kind){
+ const state=form.jiwuNewProductFields,draw=kind==='抽抽';
+ if(draw===!!form.jiwuDrawEdit)return;
+ const field=name=>form.elements.namedItem(name);
+ const readVariant=(prefix='')=>Object.fromEntries(['code','original','price','url','images'].map(name=>[
+  name,field(prefix?prefix+name[0].toUpperCase()+name.slice(1):name).value
+ ]));
+ const primary=readVariant(),size=field('size'),japanese=field('japaneseName').closest('label');
+ form.jiwuStopProductInfo?.();
+ if(draw){
+  state.formatInput=field('format');
+  const spec={format:state.formatInput.value,size:size.value};
+  const explicitType=launchDrawType(spec);
+  state.type||=explicitType||'single';
+  const explicitFormat=launchProductSpec(spec).format||launchDrawDesignationPattern().exec(size.value)?.[2];
+  const format=(explicitType===state.type&&explicitFormat)||(state.type==='single'?'單抽':'抱盒');
+  state.beforeSize=[...form.querySelectorAll('.launchProductFields > :is(.launchProductMoney,.launchProductCode,.launchProductFormat)')];
+  state.afterSize=[...form.querySelectorAll('.launchProductFields > :is(.launchProductImages,.launchProductUrl)')];
+  // Keep only the active variant controls in the form for validation and product lookup.
+  [...state.beforeSize,...state.afterSize].forEach(node=>node.remove());
+  form.jiwuDrawEdit={type:state.type};
+  japanese.insertAdjacentHTML('beforebegin',`<input type="hidden" name="format" value="${esc(format)}">${launchDrawEditorFields(primary,{type:state.type,peer:state.peer,adding:true})}`);
+ }else{
+  state.peer=readVariant('drawPeer');
+  field('format').remove();
+  form.querySelector('.launchDrawEditFields').remove();
+  size.closest('label').before(...state.beforeSize);
+  japanese.before(...state.afterSize);
+  for(const name of ['code','original','price','url'])field(name).value=primary[name];
+  launchProductImageRender(field('images').closest('.launchProductImages'),launchSplitProductImages(primary.images));
+  delete form.jiwuDrawEdit;
+ }
+ launchAutoProductInfo(form,{expandMunyu:!draw});
+ launchLoadPriceHistory();
+}
+
 function launchProductDialog(index=-1,mode='single'){
  if(launchTakePress()||launchBusy)return;
  const previousDialog=document.getElementById('launchDialog');
@@ -4589,7 +4636,13 @@ function launchProductDialog(index=-1,mode='single'){
  const drawPeer=draw?.peer;
  const hidden=index>=0&&!launchCanvasContains(p)&&!(drawPeer&&launchCanvasContains(drawPeer));
  launchDialog(`<form data-launch-product-form onsubmit="launchProductSubmit(event,${index},'${mode}')"><div class="launchTabs"><button type="button" class="btn ${mode==='single'?'':'light'}" onclick="launchProductDialog(${index},'single')">單筆</button>${index<0?`<button type="button" class="btn ${mode==='multi'?'':'light'}" onclick="launchProductDialog(-1,'multi')">多筆</button>`:''}</div>${index<0?launchProductPlacementFields():''}${mode==='multi'?`<textarea class="launchMultiProducts" name="multiProducts" aria-label="多筆商品" rows="10" placeholder="名稱、角色、原價、尺寸、網址&#10;むにゅぐるみ或樂天可先填共用品名，再貼商品網址（樂天每行一個）" required></textarea><p class="launchMultiHelp" data-launch-multi-status role="status" aria-live="polite" style="margin:12px 0;white-space:pre-wrap" hidden></p>`:`<div class="launchProductFields">${launchIsPrizeGroup()?`<input type="hidden" name="kind" value="${esc(p.kind||'')}">`:`<label class="launchProductCompactField"><span>種　　類</span><select name="kind" aria-label="種類" data-kind-value="${esc(p.kind||'')}" onchange="launchChooseKind(this)">${launchKindOptions(p.kind||'')}</select><small data-kind-status></small></label>`}<label class="launchProductCompactField"><span>角　　色</span><input name="role" placeholder="角色" oninput="launchSuggestFormKind(this.form)" aria-label="角色" value="${esc(p.role||'')}"></label><label class="launchProductCompactField launchProductNameField"><span>名　　稱</span><input name="name" placeholder="名稱" oninput="launchSuggestFormKind(this.form)" aria-label="名稱" value="${esc(p.name||'')}" required><button class="launchProductNameClear" type="button" aria-label="清空名稱" title="清空名稱" onpointerdown="event.preventDefault()" onclick="const input=this.previousElementSibling;input.value='';input.focus();input.dispatchEvent(new Event('input',{bubbles:true}));">×</button></label>${draw?`<input type="hidden" name="format" value="${esc(launchProductSpec(p).format||(draw.type==='single'?'單抽':'抱盒'))}">${launchDrawEditorFields(p,draw)}`:`<label class="launchProductCompactField launchProductMoney"><span>原　　價</span><input name="original" placeholder="原價" aria-label="原價" value="${esc(launchOriginalInputValue(p.original))}"></label><label class="launchProductCompactField launchProductMoney"><span>售　　價</span><input name="price" placeholder="售價" aria-label="售價" value="${esc(p.price??'')}"></label><label class="launchProductCompactField launchProductCode"><span>貨　　號</span><input name="code" placeholder="貨號" type="text" oninput="launchSuggestFormKind(this.form)" aria-label="貨號" value="${esc(p.code??'')}"></label><label class="launchProductCompactField launchProductFormat"><span>格　　式</span><input name="format" placeholder="格式" oninput="launchSuggestFormKind(this.form)" aria-label="格式" value="${esc(launchProductSpec(p).format)}"></label>`}<label class="launchProductCompactField launchProductSize"><span>尺　　寸</span><input name="size" placeholder="尺寸" oninput="launchSuggestFormKind(this.form)" aria-label="尺寸" value="${esc(launchProductSpec(p).size)}"></label>${draw?'':`${launchProductImagesMarkup(p.images||[])}<label class="launchProductUrl"><span>商品網址</span><input name="url" oninput="launchSuggestFormKind(this.form)" aria-label="商品網址" type="url" value="${esc(p.url||'')}"></label>`}<label class="launchProductJapanese"><span>日 文 名</span><input name="japaneseName" aria-label="日文名" value="${esc(p.japaneseName||'')}" placeholder="由官網抓取，可手動填寫"></label><label class="launchProductNote"><span>備　　註</span><textarea name="note" aria-label="備註" rows="3">${esc(p.note||'')}</textarea></label></div>`}<div class="launchTools launchProductActions">${index>=0?`<button type="button" class="btn light" onclick="launchRemoveProduct(${index})">移除商品</button>${launchCurrent.status==='尚未上架'&&!launchIsPrizeGroup()?`<button type="button" class="btn light launchHideProduct" title="只影響目前畫布，前端仍保留商品與尺寸選項" style="${hidden?'background:#d9544d;color:#fff':''}" aria-pressed="${hidden}" onclick="launchToggleProductHidden(${index},this)">畫布隱藏</button>`:''}`:''}<button type="button" class="btn light launchProductCancel" onclick="launchFinishProductEditor()">取消</button><button class="btn" type="submit">確定</button></div></form>`);
- if(mode==='single'){const root=document.getElementById('launchDialog');const form=root.querySelector('form');if(draw)form.jiwuDrawEdit={group:launchCurrent,itemId:p.id,peerId:draw.peer?.id||'',type:draw.type};launchSuggestFormKind(form);void launchLoadProductKinds(root);launchAutoProductInfo(form,{expandMunyu:index<0});launchLoadPriceHistory();root.querySelector('form').addEventListener('input',event=>{if(event.target.name==='price')launchPaintPriceHistory();else if(['kind','original'].includes(event.target.name))launchLoadPriceHistory();});}
+ if(mode==='single'){
+  const root=document.getElementById('launchDialog'),form=root.querySelector('form');
+  if(index<0){form.dataset.launchNewSingleProduct='';form.jiwuNewProductFields={};}
+  if(draw)form.jiwuDrawEdit={group:launchCurrent,itemId:p.id,peerId:draw.peer?.id||'',type:draw.type};
+  launchAutoProductInfo(form,{expandMunyu:index<0});launchSuggestFormKind(form);void launchLoadProductKinds(root);launchLoadPriceHistory();
+  form.addEventListener('input',event=>{if(event.target.name==='price')launchPaintPriceHistory();else if(['kind','original'].includes(event.target.name))launchLoadPriceHistory();});
+ }
 }
 
 function launchLines(value){return value.replace(/\r/g,'').trim().split('\n').map(x=>x.trim());}
@@ -4711,8 +4764,9 @@ async function launchProductSubmit(e,index,mode,preparedItems=null){
  const ordinaryKind=kind&&kind!=='抽抽';
  const drawForm=mode==='single'?form.jiwuDrawEdit:null;
  const drawEdit=ordinaryKind?null:drawForm;
- let drawPeer=null,drawPeerValues=null,hasDrawPeerValues=false;
- if(drawForm){
+ const editingDraw=index>=0&&drawForm;
+ let drawPeer=null,drawPeerValues=null,hasDrawPeerValues=false,savePeerOnly=false;
+ if(editingDraw){
   index=group?.items.findIndex(item=>item.id===drawForm.itemId)??-1;
   const current=index>=0?launchDrawEditorPair(group,group.items[index]):null;
   if(drawForm.group!==group||!current||current.type!==drawForm.type||(current.peer?.id||'')!==drawForm.peerId){
@@ -4758,9 +4812,9 @@ async function launchProductSubmit(e,index,mode,preparedItems=null){
   }catch(error){if(active())showStatus(error.message+(error.bulkRetry?' 自動續讀多次仍未完成，已保留進度。':''));return;}
   finally{dialog?.removeEventListener('close',cancel);delete form.dataset.multiReading;if(input)input.readOnly=false;if(submit){submit.disabled=false;submit.textContent=originalText;}}
  }
- else if(mode==='single'){const p=drawForm?{...group.items[index],...Object.fromEntries(f)}:Object.fromEntries(f);
+ else if(mode==='single'){const p=editingDraw?{...group.items[index],...Object.fromEntries(f)}:Object.fromEntries(f);
  if(drawForm&&ordinaryKind){
-  if(drawForm.type==='box'){
+  if(editingDraw&&drawForm.type==='box'){
    p.url=String(p.url||'').trim()||group.items[index].url||drawPeer?.url||'';
    if(drawPeer&&Array.isArray(group.items[index].images)&&group.items[index].images.length===drawPeer.images?.length&&group.items[index].images.every((url,i)=>url===drawPeer.images[i])){
     p.images=String(p.images||'').trim()||group.items[index].images.join('、');
@@ -4790,25 +4844,33 @@ async function launchProductSubmit(e,index,mode,preparedItems=null){
    alert('請使用有效的 http/https 圖片網址');
    return;
   }
-  // Each variant keeps its effective URL for product lookup and stock checks.
-  if(drawEdit.type==='single')drawPeerValues.url||=String(p.url||'').trim();
-  else p.url=String(p.url||'').trim()||drawPeerValues.url;
   const entered=launchDrawType(p);
   if(entered&&entered!==drawEdit.type||!entered&&String(p.format||'').trim()){
    alert('請保留這筆商品原本的單抽或抱盒格式。');
    return;
   }
   if(!entered)p.format=drawEdit.type==='single'?'單抽':'抱盒';
-  if(!drawPeer&&hasDrawPeerValues&&group.items.length>=200){
+  if(index<0){
+   const dimensions={size:p.size};launchClearDrawDesignation(dimensions);p.size=dimensions.size;
+  }
+  savePeerOnly=index<0&&hasDrawPeerValues&&!(p.code||p.original||p.price||String(p.url||'').trim()||launchSplitProductImages(p.images).length);
+  const extra=(index<0?1:0)+Number(!drawPeer&&hasDrawPeerValues&&!savePeerOnly);
+  if(extra&&group.items.length+extra>200){
    alert('每團最多 200 項商品，請先減少商品數量。');
    return;
   }
+  if(savePeerOnly){
+   Object.assign(p,drawPeerValues,{format:drawEdit.type==='single'?'抱盒':'單抽',images:drawPeerValues.images.join('、')});
+  }else if(drawEdit.type==='single')drawPeerValues.url||=String(p.url||'').trim();
+  else p.url=String(p.url||'').trim()||drawPeerValues.url;
  }
  p.original=launchOriginalForStorage(p.original);delete p.canvasTarget;delete p.insertPosition;const movePanel=f.has('movePanel')?Number(f.get('movePanel')):null;delete p.movePanel;p.name=p.name.trim();Object.assign(p,launchNormalizeProductSpec(String(p.size||'').trim(),String(p.format||'').trim(),p));p.url=String(p.url||'').trim();p.images=String(p.images||'').trim().split(/[、\s]+/).filter(Boolean);p.scale=index>=0?Number(launchCurrent.items[index].scale)||1:1;p.panel=index>=0?(Number.isInteger(movePanel)&&movePanel>=0&&movePanel<(launchCurrent.panels?.length||1)?movePanel:Number(launchCurrent.items[index].panel)||0):launchPanelIndex;p.visible=index>=0?launchCurrent.items[index].visible!==false:launchIsPrizeGroup()||launchCurrent.items.length<31;p.showCost=index>=0?launchCurrent.items[index].showCost!==false:true;p.id=index>=0?launchCurrent.items[index].id:launchId();if(index>=0&&launchCurrent.items[index].productMasterId){p.productMasterId=launchCurrent.items[index].productMasterId;p.productMasterBase=structuredClone(launchCurrent.items[index].productMasterBase||launchProductMasterFields(launchCurrent.items[index]));}p.availabilityStatus=index>=0?launchCurrent.items[index].availabilityStatus||'':'';p.paused=index>=0?!!launchCurrent.items[index].paused:false;p.stockOut=index>=0?!!launchCurrent.items[index].stockOut:false;p.stockQuantity=index>=0?launchCurrent.items[index].stockQuantity??'':'';p.preorderQuantity=index>=0?launchCurrent.items[index].preorderQuantity??'':'';if(!p.name||(p.url&&!launchSafeURL(p.url))||p.images.some(u=>!launchSafeURL(u))){alert('請確認名稱及 http/https 網址');return;}items=[p];}
- if(index<0&&launchIsPrizeGroup()){
+ const addingToPrizeGroup=index<0&&launchIsPrizeGroup();
+ const addingToLiveCanvas=index<0&&!addingToPrizeGroup&&group.status==='最新開團';
+ if(addingToLiveCanvas||drawForm)launchPushUndo();
+ if(addingToPrizeGroup){
   items.forEach(item=>{item.panel=0;item.visible=true;});
- }else if(index<0&&launchCurrent.status==='最新開團'){
-  launchPushUndo();
+ }else if(addingToLiveCanvas){
   if(f.get('canvasTarget')==='new'){
    if(!Array.isArray(launchCurrent.panels)||!launchCurrent.panels.length)launchCurrent.panels=(launchCurrent.images||[]).map(image=>({image,mainColor:launchCurrent.mainColor}));
    if(!launchCurrent.panels.length)launchCurrent.panels=[{image:'',mainColor:launchCurrent.mainColor||'#617AA6'}];
@@ -4821,18 +4883,9 @@ async function launchProductSubmit(e,index,mode,preparedItems=null){
   items.forEach(item=>{item.panel=launchPanelIndex;item.visible=true;});
  }
  items.forEach(item=>{if(!ordinaryKind&&/單抽|抱盒/.test(launchVariantFormat(item))){item.kind='抽抽';return;}if(!item.kind&&!(mode==='single'&&e.target.querySelector?.('select[name="kind"]')?.dataset.manual==='true')){const catalog=launchProductKindCatalog.length?launchProductKindCatalog:launchProductKinds.map(kind=>({kind}));item.kind=/單抽|抱盒/.test(launchVariantFormat(item))?'抽抽':launchInferProductKind(item,catalog);}});
- if(drawForm)launchPushUndo();
- else if(mode==='single'&&index>=0)launchApplyProductName(previousName,items[0]?.name,launchCurrent.items[index]);
- if(index>=0)launchCurrent.items.splice(index,1,...items);
- else if(f.get('insertPosition')==='front')launchCurrent.items.unshift(...items);
- else launchCurrent.items.push(...items);
- const canvasIds=launchCurrent.panels?.[launchPanelIndex]?.productIds;
- if(index<0&&!launchIsPrizeGroup()&&Array.isArray(canvasIds)){
-  const inserted=items.filter(item=>!canvasIds.includes(item.id)&&(launchCurrent.status==='最新開團'||preparedItems||items.munyuCanvasProductIds?.has(item.id)||items.rakutenCanvasProductIds?.has(item.id))).map(item=>item.id);
-  if(f.get('insertPosition')==='front')canvasIds.unshift(...inserted);else canvasIds.push(...inserted);
- }
- if(drawEdit){
-  const item=items[0];
+ if(!drawForm&&mode==='single'&&index>=0)launchApplyProductName(previousName,items[0]?.name,launchCurrent.items[index]);
+ const item=items[0];
+ if(drawEdit&&!savePeerOnly){
   if(drawEdit.type==='single'&&!drawPeerValues.images.length)drawPeerValues.images=[...item.images];
   if(drawEdit.type==='box'&&!item.images.length)item.images=[...drawPeerValues.images];
   if(drawPeer){
@@ -4842,21 +4895,33 @@ async function launchProductSubmit(e,index,mode,preparedItems=null){
    const peer={
     id:launchId(),name:item.name,role:item.role,kind:'抽抽',format:drawEdit.type==='single'?'抱盒':'單抽',
     panel:item.panel,visible:item.visible,showCost:item.showCost,scale:item.scale,
-    size:'',japaneseName:'',note:'',...drawPeerValues
+    size:index<0?item.size:'',japaneseName:index<0?item.japaneseName:'',note:index<0?item.note:'',...drawPeerValues
    };
-   group.items.splice(index+1,0,peer);
-   for(const panel of group.panels||[]){
-    if(!Array.isArray(panel.productIds))continue;
-    const position=panel.productIds.indexOf(item.id);
-    if(position>=0)panel.productIds.splice(position+1,0,peer.id);
+   if(index<0&&drawEdit.type==='box')items.unshift(peer);
+   else items.push(peer);
+   if(index>=0){
+    for(const panel of group.panels||[]){
+     if(!Array.isArray(panel.productIds))continue;
+     const position=panel.productIds.indexOf(item.id);
+     if(position>=0)panel.productIds.splice(position+1,0,peer.id);
+    }
    }
   }
- }else if(mode==='single'&&String(items[0]?.price??'')!==previousPrice)launchApplyProductPrice(items[0],items[0].price);
+ }
+ if(index>=0)group.items.splice(index,1,...items);
+ else if(f.get('insertPosition')==='front')group.items.unshift(...items);
+ else group.items.push(...items);
+ const canvasIds=group.panels?.[launchPanelIndex]?.productIds;
+ if(index<0&&!addingToPrizeGroup&&Array.isArray(canvasIds)){
+  const inserted=items.filter(item=>!canvasIds.includes(item.id)&&(addingToLiveCanvas||preparedItems||items.munyuCanvasProductIds?.has(item.id)||items.rakutenCanvasProductIds?.has(item.id)||(drawEdit&&item.visible!==false))).map(item=>item.id);
+  if(f.get('insertPosition')==='front')canvasIds.unshift(...inserted);else canvasIds.push(...inserted);
+ }
+ if(!drawEdit&&mode==='single'&&String(item?.price??'')!==previousPrice)launchApplyProductPrice(item,item.price);
  launchSyncDrawImages(group);launchMark();
- const product=mode==='single'?structuredClone(items[0]):null;
+ const product=mode==='single'?structuredClone(item):null;
  const needsSanrioImage=product&&form.jiwuManualImageURL!==product.url&&productInfoSanrioNeedsImage(product);
  const needsInfo=product?.url&&(needsSanrioImage||productInfoMetalboxNeedsImages(product)||['code','size','japaneseName','original'].some(field=>!String(product[field]||'').trim())||(/^https:\/\/www\.pokemoncenter-online\.com\//i.test(product.url)&&launchPokemonSizeFormat(product.format)));
- const info=needsInfo&&form.jiwuReadProductInfo?form.jiwuReadProductInfo():null;
+ const info=!savePeerOnly&&needsInfo&&form.jiwuReadProductInfo?form.jiwuReadProductInfo():null;
  launchFinishProductEditor(true);void launchAutoDomesticShipping();
  const importWarnings=mode==='multi'&&Array.isArray(items.importWarnings)?items.importWarnings:[];
  if(importWarnings.length){const message='商品已新增，以下資料待補：\n'+importWarnings.join('\n');launchNotice(message);launchSaveClick({actionLabel:'新增商品',successMessage:'商品已儲存；有 '+importWarnings.length+' 項資料待確認',preserveScroll:true,render:false,onSuccess:()=>{if(launchCurrent?.id===group.id)launchNotice(message);}});}else launchSaveProductCard();
@@ -13352,6 +13417,9 @@ function launchDirectPriceKey(event,index,input){
 .launchDialog .launchDrawEditVariant label{display:grid;gap:6px;min-width:0}
 .launchDrawEditVariant>:is(.launchDrawEditUrl,.launchProductImages){grid-column:1/-1;min-width:0}
 .launchDialog .launchProductFields .launchDrawEditVariant input{box-sizing:border-box;width:100%!important;min-width:0}
+@media(max-width:600px){
+ .launchDialog [data-launch-new-single-product] .launchProductFields:has(.launchDrawEditFields)>.launchProductSize{grid-area:3 / 1 / auto / -1!important}
+}
 @media(max-width:480px){
  .launchDialog .launchDrawEditVariant{gap:8px;padding:8px}
  .launchDialog .launchProductFields .launchDrawEditVariant input{padding-inline:8px}
