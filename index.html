@@ -4232,17 +4232,22 @@ function launchExpandMultiProducts(rows,start=0,munyuCanvasProductIds=null,rakut
  return products;
 }
 let launchProductKinds=[],launchProductKindCatalog=[];
+function launchTitleHasDollPendant(title){return /吊\s*娃/.test(String(title||''));}
 function launchInferProductKind(item,catalog){
  if(String(item.kind||'').trim())return item.kind;
  if(/單抽|抱盒/.test([item.format,item.size].filter(Boolean).join(' ')))return '抽抽';
  const normalize=value=>String(value||'').normalize('NFKC').toLowerCase().replace(/\s+/g,'').trim();
  const name=normalize(item.name),size=normalize([item.format,item.size].filter(Boolean).join(' ')),kinds=new Set(catalog.map(x=>x.kind).filter(Boolean));
+ const titleHasDollPendant=launchTitleHasDollPendant(item.name);
  if(/單抽|抱盒/.test(size)&&kinds.has('抽抽'))return '抽抽';
  const unique=rows=>{const values=[...new Set(rows.map(x=>x.kind).filter(Boolean))];return values.length===1?values[0]:'';};
  const code=normalize(item.code),url=normalize(item.url).replace(/[?#].*$/,'').replace(/\/$/,'');
  const exact=catalog.filter(x=>(code&&normalize(x.code)===code)||(url&&normalize(x.url).replace(/[?#].*$/,'').replace(/\/$/,'')===url));
  const classifiedExact=exact.filter(row=>row.kind&&!['未分類','未設定'].includes(row.kind));
- if(classifiedExact.length)return unique(classifiedExact);
+ if(classifiedExact.length){
+  const kind=unique(classifiedExact);
+  if(kind||!titleHasDollPendant)return kind;
+ }
  const names=catalog.filter(x=>name.length>=2&&normalize(x.name)===name&&x.kind&&!['未分類','未設定'].includes(x.kind));
  if(names.length){const kind=unique(names);if(kind)return kind;}
  // Specific compound products must be tested before the broad "娃" label.
@@ -4275,12 +4280,13 @@ function launchInferProductKind(item,catalog){
  const wording=String(item.name||'').normalize('NFKC').toLowerCase().replace(/\([^)]*(?:附|含|贈)[^)]*\)/g,'').replace(/(?:附贈|附送|附有|附帶|附吊飾|附收納袋).*$/,'').replace(/\s+/g,'').trim();
  const namedKinds=[];
  for(const [kind,pattern] of rules){
-  if(!kinds.has(kind))continue;
+  if(!titleHasDollPendant&&!kinds.has(kind))continue;
   const matches=[...wording.matchAll(new RegExp(pattern.source,'g'))];
   for(const match of matches)namedKinds.push({kind,end:match.index+match[0].length,length:match[0].length});
  }
  namedKinds.sort((a,b)=>b.end-a.end||b.length-a.length);
  if(namedKinds.length)return namedKinds[0].kind;
+ if(classifiedExact.length)return '';
  // Compare product wording after explicit type rules, so a shared series name
  // cannot make a tote bag inherit the kind of a doll in the same series.
  const comparable=value=>normalize(value).replace(/[\p{P}\p{S}]/gu,'');
@@ -4370,7 +4376,12 @@ function launchKindOptions(current=''){
  const ordered=['吊娃','娃'].filter(kind=>kinds.includes(kind)).concat(kinds.filter(kind=>kind!=='吊娃'&&kind!=='娃'));
  return '<option value="">未設定</option>'+ordered.map(kind=>`<option value="${esc(kind)}" ${kind===current?'selected':''}>${esc(kind)}</option>`).join('')+'<option value="__jiwu_new_kind__">新增種類…</option>';
 }
-function launchKindSelect(p,i){if(launchIsPrizeGroup())return '';return `<select class="launchListKind" data-launch-kind="${i}" aria-label="${esc(launchDisplayName(p))} 種類" data-kind-value="${esc(p.kind||'')}" onchange="launchChooseKind(this,${i})">${launchKindOptions(p.kind||'')}</select>`;}
+function launchKindSelect(p,i){
+ if(launchIsPrizeGroup())return '';
+ const inferFromTitle=launchCurrent?.status==='尚未上架'&&launchTitleHasDollPendant(p.name);
+ const kind=p.kind||(inferFromTitle?launchInferProductKind(p,[]):'');
+ return `<select class="launchListKind" data-launch-kind="${i}" aria-label="${esc(launchDisplayName(p))} 種類" data-kind-value="${esc(kind)}" onchange="launchChooseKind(this,${i})">${launchKindOptions(kind)}</select>`;
+}
 function launchSetProductKind(index,value){
  const item=launchCurrent?.items[index];if(!item)return;
  const kind=String(value||'').trim()||(/單抽|抱盒/.test(launchVariantFormat(item))?'抽抽':'');
