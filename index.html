@@ -4232,13 +4232,24 @@ function launchExpandMultiProducts(rows,start=0,munyuCanvasProductIds=null,rakut
  return products;
 }
 let launchProductKinds=[],launchProductKindCatalog=[];
-function launchTitleHasDollPendant(title){return /吊\s*娃/.test(String(title||''));}
+const launchDollKindRules=[
+ ['吊娃',/吊娃|吊偶|ぬいぐるみマスコット|マスコット|毛絨吊飾|絨毛吊飾/],
+ ['娃',/趴娃|坐姿娃|坐坐娃|抱娃|絨毛玩偶|毛絨玩偶|絨毛娃娃|毛絨娃娃|ぬいぐるみ|娃$/]
+];
+const launchBareDollTitle=/娃(?=$|[\s(\[【])/u;
+function launchProductKindWording(title){
+ return String(title||'').normalize('NFKC').toLowerCase().replace(/\([^)]*(?:附|含|贈)[^)]*\)/g,'').replace(/(?:附贈|附送|附有|附帶|附吊飾|附收納袋).*$/,'').trim();
+}
+function launchTitleHasDollKind(wording){
+ const compact=wording.replace(/\s+/g,'');
+ return launchBareDollTitle.test(wording)||launchDollKindRules.some(([,pattern])=>pattern.test(compact));
+}
 function launchInferProductKind(item,catalog){
  if(String(item.kind||'').trim())return item.kind;
  if(/單抽|抱盒/.test([item.format,item.size].filter(Boolean).join(' ')))return '抽抽';
  const normalize=value=>String(value||'').normalize('NFKC').toLowerCase().replace(/\s+/g,'').trim();
  const name=normalize(item.name),size=normalize([item.format,item.size].filter(Boolean).join(' ')),kinds=new Set(catalog.map(x=>x.kind).filter(Boolean));
- const titleHasDollPendant=launchTitleHasDollPendant(item.name);
+ const wording=launchProductKindWording(item.name),titleHasDollKind=launchTitleHasDollKind(wording);
  if(/單抽|抱盒/.test(size)&&kinds.has('抽抽'))return '抽抽';
  const unique=rows=>{const values=[...new Set(rows.map(x=>x.kind).filter(Boolean))];return values.length===1?values[0]:'';};
  const code=normalize(item.code),url=normalize(item.url).replace(/[?#].*$/,'').replace(/\/$/,'');
@@ -4246,7 +4257,7 @@ function launchInferProductKind(item,catalog){
  const classifiedExact=exact.filter(row=>row.kind&&!['未分類','未設定'].includes(row.kind));
  if(classifiedExact.length){
   const kind=unique(classifiedExact);
-  if(kind||!titleHasDollPendant)return kind;
+  if(kind||!titleHasDollKind)return kind;
  }
  const names=catalog.filter(x=>name.length>=2&&normalize(x.name)===name&&x.kind&&!['未分類','未設定'].includes(x.kind));
  if(names.length){const kind=unique(names);if(kind)return kind;}
@@ -4257,8 +4268,7 @@ function launchInferProductKind(item,catalog){
  ['包袋',/娃包|痛包|托特包|托特袋|提袋|手提袋|手提包|束口袋|抽繩袋|收納小包|收納包|收納袋|背包|肩背包|斜背包|斜挎包|單肩包|單肩袋|購物袋|環保袋|化妝包|盥洗包|旅行包|保冷袋|便當袋|午餐袋|保溫袋|手機包|皮革小包|針織袋|杯套|ぬいぐるみポーチ|ポーチ|トートバッグ|ショルダーバッグ|エコバッグ|巾着|リュック/],
  ['文具',/書籤|书签|しおり|ブックマーカー|ブックマーク|證件套|證件夾|識別證|卡套|卡冊|卡片冊|收納冊|集卡冊|票卡夾|パスケース|カードケース/],
  ['3C',/手機殼|手機掛|手機支架|手機指環|手機氣囊|手機扣環|手機背夾|滑鼠墊|滑鼠|鍵盤|鍵帽|充電|耳機|理線器|集線器|數據線|傳輸線|防塵塞|螢幕擦|螢幕清潔|magsafe|スマホ|スマートフォン|イヤホン|マウスパッド/],
- ['娃徽章',/娃徽章/],['吊娃',/吊娃|吊偶|ぬいぐるみマスコット|マスコット|毛絨吊飾|絨毛吊飾/],
- ['娃',/趴娃|坐姿娃|坐坐娃|抱娃|絨毛玩偶|毛絨玩偶|絨毛娃娃|毛絨娃娃|ぬいぐるみ|娃$/],
+ ['娃徽章',/娃徽章/],...launchDollKindRules,
  ['鑰匙圈',/鑰匙圈|鑰匙扣|钥匙扣|钥匙圈|キーホルダー|キーリング|keyring|keychain/],
  ['立牌',/立牌|アクリルスタンド|アクスタ/],['徽章',/徽章|胸章|吧唧|缶バッジ|缶バッチ|ピンバッジ/],
  ['吊飾',/吊飾|掛飾|挂饰|チャーム/],['公仔',/公仔|模型人偶|フィギュア|ソフビ/],
@@ -4277,15 +4287,16 @@ function launchInferProductKind(item,catalog){
  ];
  // Classify the named object, rather than an earlier character or motif.
  // Ignore included accessories such as a tote bag's optional charm.
- const wording=String(item.name||'').normalize('NFKC').toLowerCase().replace(/\([^)]*(?:附|含|贈)[^)]*\)/g,'').replace(/(?:附贈|附送|附有|附帶|附吊飾|附收納袋).*$/,'').replace(/\s+/g,'').trim();
+ const compactWording=wording.replace(/\s+/g,'');
  const namedKinds=[];
  for(const [kind,pattern] of rules){
-  if(!titleHasDollPendant&&!kinds.has(kind))continue;
-  const matches=[...wording.matchAll(new RegExp(pattern.source,'g'))];
+  if(!titleHasDollKind&&!kinds.has(kind))continue;
+  const matches=[...compactWording.matchAll(new RegExp(pattern.source,'g'))];
   for(const match of matches)namedKinds.push({kind,end:match.index+match[0].length,length:match[0].length});
  }
  namedKinds.sort((a,b)=>b.end-a.end||b.length-a.length);
  if(namedKinds.length)return namedKinds[0].kind;
+ if(launchBareDollTitle.test(wording))return '娃';
  if(classifiedExact.length)return '';
  // Compare product wording after explicit type rules, so a shared series name
  // cannot make a tote bag inherit the kind of a doll in the same series.
@@ -4378,7 +4389,7 @@ function launchKindOptions(current=''){
 }
 function launchKindSelect(p,i){
  if(launchIsPrizeGroup())return '';
- const inferFromTitle=launchCurrent?.status==='尚未上架'&&launchTitleHasDollPendant(p.name);
+ const inferFromTitle=launchCurrent?.status==='尚未上架'&&launchTitleHasDollKind(launchProductKindWording(p.name));
  const kind=p.kind||(inferFromTitle?launchInferProductKind(p,[]):'');
  return `<select class="launchListKind" data-launch-kind="${i}" aria-label="${esc(launchDisplayName(p))} 種類" data-kind-value="${esc(kind)}" onchange="launchChooseKind(this,${i})">${launchKindOptions(kind)}</select>`;
 }
