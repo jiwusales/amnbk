@@ -13220,6 +13220,29 @@ function launchCatalogClothingSizes(item){
  const sizes=launchClothingFormatOptions(item);
  return sizes.length>1?sizes:[];
 }
+function launchCatalogFormatOptions(item){
+ const format=String(item.format??'').trim();
+ const separators=/[、,，;；]/;
+ const explicit=separators.test(format);
+ const options=(explicit?format.split(separators):format.split(/\s+/)).map(option=>option.trim());
+ if(options.length<2||options.some(option=>!option)||new Set(options).size!==options.length)return [];
+ // A space can also be part of a description. The photo list disambiguates it.
+ if(!explicit&&(options.length!==item.images?.length||/單抽|单抽|抱盒|盒裝|盒装|\bBOX\b|(?:^|\s)(?:全)?\d+\s*(?:入|款)(?:$|\s)/i.test(format)))return [];
+ return options;
+}
+function launchCatalogFormatTabs(options,index){
+ return `<div class="launchCatalogSizes launchCatalogFormats" role="group" aria-label="格式">${options.map((option,i)=>`<button type="button" class="launchCatalogVariant" data-launch-format-option="${i}" title="${esc(option)}" aria-pressed="${i===0}" onclick="launchCatalogSwitchFormat(this,${index})">${esc(option)}</button>`).join('')}</div>`;
+}
+function launchCatalogSwitchFormat(button,index){
+ const card=button.closest('.launchCatalogCard'),item=launchCurrent?.items[index];
+ if(!item)return;
+ const tabs=card.querySelectorAll('[data-launch-format-option]');
+ tabs.forEach(tab=>tab.setAttribute('aria-pressed',String(tab===button)));
+ const images=item.images||[];
+ if(images.length===tabs.length&&images.every(launchSafeURL)){
+  launchCatalogPaintVariantImage(card,index,Number(button.dataset.launchFormatOption));
+ }
+}
 const launchCatalogSizeWrites=new Set();
 function launchCatalogSizeOut(item,size){
  if(launchIsPrizeGroup())return !!item.stockOut;
@@ -13279,13 +13302,46 @@ function launchCatalogControls(item,index,editIndex,hidden=false,size=''){
  const stockAction=perSize?`data-launch-size-stock aria-label="${size} 缺貨" aria-pressed="${out}"${launchCatalogSizeWrites.has(launchCatalogSizeWriteKey(launchCurrent,item))?' disabled':''} onclick="launchToggleProductSizeStock(${index},this)"`:`onclick="launchToggleProductStock(${index},this)"`;
  return `<div class="launchCatalogVariantControls" data-launch-catalog-variant="${index}"${hidden?' hidden':''}>${launchCatalogQuantities(item,index)}<div class="inventoryLinks">${launchKindSelect(item,index)}<button class="inventoryChannelButton" type="button" onclick="launchProductDialog(${editIndex})">編輯</button><button class="inventoryChannelButton launchStockToggle ${out?'isShortage':''}" type="button" ${launchIsPrizeGroup()?`aria-pressed="${!!out}"`:""} ${stockAction}>缺貨</button>${launchPauseButton(item,index)}${launchCatalogOtherChannel(item,index)}</div></div>`;
 }
-function launchCatalogProductImage(item,index,single=null,singleIndex=-1){
+function launchCatalogAddImage(event,index){
+ const opener=event.currentTarget,owner=opener.closest('#launchDialog');
+ const group=launchCurrent,item=group?.items[index];
+ if(!owner?.open||!item||launchBusy)return;
+ event.preventDefault();
+ const card=opener.closest('.launchCatalogCard');
+ const saveSeparately=!owner.querySelector('[onclick="launchAllSave()"]')?.getClientRects().length;
+ const dialog=document.createElement('dialog');
+ dialog.className='launchDialog launchCatalogImageDialog';
+ dialog.setAttribute('aria-label','貼上圖片網址');
+ dialog.innerHTML=`<form><h2>貼上圖片網址</h2><p class="launchHelp">${esc(launchDisplayName(item))}</p><label>圖片網址<input name="url" inputmode="url" placeholder="https://" required autofocus></label><div class="dialogActions"><button class="btn light" type="button">取消</button><button class="btn" type="submit">${saveSeparately?'儲存圖片':'套用'}</button></div></form>`;
+ const form=dialog.querySelector('form'),input=form.elements.url;
+ form.querySelector('[type="button"]').addEventListener('click',()=>dialog.close());
+ input.addEventListener('input',()=>input.setCustomValidity(''));
+ form.addEventListener('submit',event=>{
+  event.preventDefault();
+  const value=input.value.trim(),url=/\s/.test(value)?'':launchSafeURL(value);
+  if(!url){input.setCustomValidity('請貼上有效的圖片網址');input.reportValidity();return;}
+  if(!owner.open||!card.isConnected||launchCurrent!==group||group.items[index]!==item||launchSafeURL(item.images?.[0])){
+   input.setCustomValidity('商品資料已更新，請關閉後重新開啟');input.reportValidity();return;
+  }
+  launchPushUndo();
+  item.images=[url,...(item.images||[]).filter(Boolean)];
+  launchMark();
+  dialog.close();
+  launchRenderEditor();
+  launchCatalogPaintVariantImage(card,index);
+  if(saveSeparately)void launchSaveProductCard();
+ });
+ dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+ owner.append(dialog);
+ dialog.showModal();
+}
+function launchCatalogProductImage(item,index,single=null,singleIndex=-1,imageIndex=0){
  const name=esc(launchDisplayName(item));
- const image=launchSafeURL(item.images?.[0]||single?.images?.[0]);
+ const image=launchSafeURL(item.images?.[imageIndex]||single?.images?.[0]);
  const ownURL=launchProductImageURL(item),url=ownURL||(single?launchProductImageURL(single):'');
  const linkIndex=ownURL?index:singleIndex;
  const link=url?`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" class="launchCatalogImage" data-launch-product-link="${linkIndex}" aria-label="開啟 ${name} 商品頁面">`:'<span class="launchCatalogImage">';
- const picture=image?`<img class="inventoryProductImage" src="${launchImage(image)}" alt="${name}" draggable="false" decoding="async" onerror="this.hidden=true">`:'<span class="inventoryNoImage">無圖片</span>';
+ const picture=image?`<img class="inventoryProductImage" src="${launchImage(image)}" alt="${name}" draggable="false" decoding="async" onerror="this.hidden=true">`:`<span class="inventoryNoImage" oncontextmenu="launchCatalogAddImage(event,${index})">無圖片</span>`;
  return link+picture+(url?'</a>':'</span>');
 }
 function launchCatalogSwitchVariant(button,index){
@@ -13294,10 +13350,10 @@ function launchCatalogSwitchVariant(button,index){
  card.querySelectorAll('[data-launch-catalog-variant]').forEach(controls=>{controls.hidden=Number(controls.dataset.launchCatalogVariant)!==index;});
  launchCatalogPaintVariantImage(card,index);
 }
-function launchCatalogPaintVariantImage(card,index){
+function launchCatalogPaintVariantImage(card,index,imageIndex=0){
  const singleIndex=Number(card.dataset.launchSortIndex),item=launchCurrent?.items[index];
  const single=index===singleIndex?null:launchCurrent?.items[singleIndex];
- if(item)card.querySelector('.inventoryImageWrap').innerHTML=launchCatalogProductImage(item,index,single,singleIndex);
+ if(item)card.querySelector('.inventoryImageWrap').innerHTML=launchCatalogProductImage(item,index,single,singleIndex,imageIndex);
 }
 function launchCatalogRows(){
  const group=launchCurrent;queueMicrotask(()=>{void launchLoadCatalogReferences(group);if(launchCurrent===group)launchPaintCatalogSuggestedPrices();});
@@ -13305,10 +13361,11 @@ function launchCatalogRows(){
   const p=group.items[index],peer=group.items[peerIndex];
   const sizes=peer?[]:launchCatalogClothingSizes(p);
   const hasSizes=sizes.length>1;
+  const formats=peer||hasSizes?[]:launchCatalogFormatOptions(p);
   const selected=launchIsProductSelected(p)||!!peer&&launchIsProductSelected(peer);
   const name=esc(launchDisplayName(p));
   const availabilityClass=launchAvailabilityChangeClass(p);
-  return `<article class="launchAllItem inventoryCard launchCatalogCard${peer?' launchCatalogDrawCard':hasSizes?' launchCatalogSizeCard':''}${availabilityClass}" data-launch-sort-index="${index}" data-launch-product-id="${esc(p.id)}" data-launch-catalog-position="${position}" ondragstart="return false" onpointerdown="launchCatalogPointer(event,${position})" ontouchstart="launchCatalogTouch(event,${position})">
+  return `<article class="launchAllItem inventoryCard launchCatalogCard${peer?' launchCatalogDrawCard':hasSizes?' launchCatalogSizeCard':formats.length?' launchCatalogFormatCard':''}${availabilityClass}" data-launch-sort-index="${index}" data-launch-product-id="${esc(p.id)}" data-launch-catalog-position="${position}" ondragstart="return false" onpointerdown="launchCatalogPointer(event,${position})" ontouchstart="launchCatalogTouch(event,${position})">
    ${p.isDraft&&launchCanvasSelectionApplies(p)?`<input class="launchDraftCanvasToggle" type="checkbox" data-launch-product-select="${index}" aria-label="顯示於畫布 ${name}" title="顯示於目前畫布" ${selected?'checked':''} onchange="launchSetProductVisible(${index},this.checked,${peerIndex})">`:`<input hidden data-launch-product-select="${index}" type="checkbox" ${selected?'checked':''}>
    <button class="launchCatalogSelect" type="button" aria-label="選取 ${name}" aria-pressed="${selected}" onclick="launchCatalogSelect(${index},${peerIndex})" onkeydown="launchCatalogSortKey(event,${position})"></button>`}
    ${p.isDraft?'<span class="launchProductDraftBadge">草稿</span>':''}
@@ -13316,7 +13373,7 @@ function launchCatalogRows(){
    <div class="inventoryImageWrap">${launchCatalogProductImage(p,index)}</div>
    <div class="inventoryInfo"><button type="button" class="inventoryName launchCatalogName" onclick="launchProductDialog(${index})">${launchCardNameHtml(launchDisplayName(p))}</button>
     ${launchCatalogPriceRow(p,index,peer?'單抽':'',true)}${peer?launchCatalogPriceRow(peer,peerIndex,'抱盒',false,launchCatalogBoxLabel(p,peer)):''}
-    ${hasSizes?launchCatalogSizeTabs(p,index,sizes):''}
+    ${hasSizes?launchCatalogSizeTabs(p,index,sizes):formats.length?launchCatalogFormatTabs(formats,index):''}
     ${launchCatalogControls(p,index,index,false,hasSizes?sizes[0]:'')}${peer?launchCatalogControls(peer,peerIndex,index,true):''}
    </div>
   </article>`;
@@ -13361,7 +13418,7 @@ function launchCatalogTouch(e,index){
 {
  const seen=new WeakSet(),observedSizes=new Set();let pending=false;
  function updateSizeWrap(tabs){
-  const card=tabs.closest('.launchCatalogSizeCard');
+  const card=tabs.closest('.launchCatalogCard');
   const firstSize=tabs.firstElementChild;
   if(!card||!firstSize)return;
   const extra=Math.max(0,tabs.offsetHeight-firstSize.offsetHeight)+'px';
@@ -13387,7 +13444,7 @@ function launchCatalogTouch(e,index){
    sizeWrapObserver.unobserve(tabs);
    observedSizes.delete(tabs);
   }
-  document.querySelectorAll('.launchCatalogSizeCard .launchCatalogSizes').forEach(tabs=>{
+  document.querySelectorAll('.launchCatalogCard .launchCatalogSizes').forEach(tabs=>{
    if(observedSizes.has(tabs))return;
    observedSizes.add(tabs);
    sizeWrapObserver.observe(tabs);
@@ -13569,6 +13626,8 @@ function launchDirectPriceKey(event,index,input){
 :is(#launchDialog,.launchProductListPage) .launchCatalogCard .inventoryLinks>.launchPauseToggle{grid-column:1/-1;grid-row:2;min-width:20px;width:20px!important;font-size:12px}
 :is(#launchDialog,.launchProductListPage) .launchCatalogCard .inventoryLinks:has(>.launchCatalogOtherChannel)>.launchPauseToggle{grid-column:1/span 3;width:100%!important}
 :is(#launchDialog,.launchProductListPage) .launchCatalogCard .inventoryLinks>.launchCatalogOtherChannel{grid-column:4/span 3;grid-row:2;justify-self:center;width:100%!important;max-width:100%;box-sizing:border-box;display:grid;place-items:center;min-width:0;height:14px;padding:0 2px!important;border:1px solid #aaa;border-radius:999px;background:transparent;color:#555;text-decoration:none;white-space:nowrap;font-size:clamp(5px,calc(12.5cqw - 2px),8px);line-height:12px}
+.launchCatalogImageDialog{width:min(440px,calc(100% - 24px))}
+.launchCatalogImageDialog .dialogActions{margin-top:16px}
 .launchChannelChooser ul{padding-inline-start:1.25em;overflow-wrap:anywhere}
 .launchChannelChooser li+li{margin-top:8px}
 
@@ -13614,11 +13673,12 @@ function launchDirectPriceKey(event,index,input){
 :is(#launchDialog,.launchProductListPage) .launchCatalogCard .launchCatalogVariant{margin:0;padding:1px 2px;border:1px solid transparent;border-radius:4px;background:transparent;color:#666;font:inherit;line-height:12px;white-space:nowrap;cursor:pointer}
 :is(#launchDialog,.launchProductListPage) .launchCatalogCard .launchCatalogVariant[aria-pressed="true"]{color:#6f5846;border-color:#d4c2b1;background:#f5eee7}
 .launchCatalogSizes{display:flex;flex-wrap:wrap;justify-content:center;gap:3px;margin:2px 0;width:100%}
-:is(#launchDialog,.launchProductListPage) .launchAllItem.launchCatalogSizeCard{
+:is(#launchDialog,.launchProductListPage) .launchAllItem:is(.launchCatalogSizeCard,.launchCatalogFormatCard){
  min-height:calc(max(var(--launch-catalog-card-base-height),var(--launch-catalog-card-min-height,150px)) + var(--launch-size-wrap-extra,0px) + 3px);
  padding-bottom:8px!important;
 }
 :is(#launchDialog,.launchProductListPage) .launchCatalogSizes .launchCatalogVariant{min-width:23px;min-height:19px;padding:1px 3px;font-size:10px}
+:is(#launchDialog,.launchProductListPage) .launchCatalogFormats .launchCatalogVariant{max-width:100%;overflow:hidden;text-overflow:ellipsis}
 :is(#launchDialog,.launchProductListPage) .launchCatalogSizes .launchCatalogVariant[data-size-out="true"]{color:#a33e35;text-decoration:line-through}
 :is(#launchDialog,.launchProductListPage) .launchCatalogDrawCard .inventoryPriceDivider{display:none}
 :is(#launchDialog,.launchProductListPage) .launchCatalogDrawCard .inventorySale{width:100%;min-width:0}
