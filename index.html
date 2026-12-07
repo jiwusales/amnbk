@@ -8824,6 +8824,18 @@ const i=inventoryHeaderIndex(names);if(i<0)return '';
 const display=item.display&&item.display[i];
 return preferDisplay&&display!==''&&display!=null?display:(item.values?item.values[i]:'');
 }
+const inventoryCategoryHeaders=['IP分類','IP類別','IP','分類','類別'];
+function inventoryCategoryCell(item,column){
+ return column<0?'':String(item.display?.[column]||item.values?.[column]||'').trim();
+}
+function inventoryIsMermaidIsland(item){
+ const column=inventoryHeaderIndex(inventoryCategoryHeaders);
+ for(let index=inventoryRows.indexOf(item);column>=0&&index>=0;index--){
+  const category=inventoryCategoryCell(inventoryRows[index],column);
+  if(category)return category==='人魚島';
+ }
+ return false;
+}
 function inventoryImageUrl(item){
 if(item.image&&/^https?:\/\//i.test(String(item.image)))return String(item.image).split(/[、\s]+/)[0];
 const i=inventoryHeaderIndex(['圖片','商品圖片','圖片網址','圖片連結','商品圖','照片','photo','image','img']);
@@ -8899,16 +8911,18 @@ function inventoryIsRelisted(item){if(tmallStockBadgeHidden(inventoryProductUrl(
 function inventoryNeedsOtherChannelCheck(item){if(tmallStockBadgeHidden(inventoryProductUrl(item),inventoryValue(item,['備註','備註欄','說明'])))return false;const stock=inventoryCellState(item,['庫存','總庫存','數量']);return stock===0&&!inventoryHasPhysicalStock(item)&&inventoryQty(item,['非現','非現貨','非現庫存'])<=0&&(inventoryAvailabilityState(item)==='unknown'||inventoryAvailabilityState(item)==='no'&&inventoryNoteHasUrl(item));}
 function inventoryIsPinned(item){return !inventoryIsPendingPublish(item)&&(inventoryIsRelisted(item)||inventoryNeedsOtherChannelCheck(item));}
 function inventoryIsShortage(item){const manual=String(inventoryValue(item,['目錄狀態'])||'');if(manual==='下架')return true;if(manual==='上架')return false;return inventoryCellState(item,['庫存','總庫存','數量'])==='x'||/缺貨/.test(String(inventoryValue(item,['庫存狀態','商品狀態','狀態','貨況'])||''));}
-function inventoryMatchesStatus(item){
+function inventoryMatchesStatus(item,mermaid=false){
 const manual=String(inventoryValue(item,['目錄狀態'])||'');if(manual==='下架'&&inventoryStatus==='目錄')return false;if(manual==='上架'&&inventoryStatus==='目錄')return true;
+const marked=mermaid&&inventoryShortagePressed(item,true);
 const stock=inventoryCellState(item,['庫存','總庫存','數量']);
 const store=inventoryCellState(item,['店面','店面庫存','店鋪庫存','店面數量']);
 const hasStock=(typeof stock==='number'&&stock>0)||(typeof store==='number'&&store>0)||inventoryIsRelisted(item);
-const noStock=!inventoryIsShortage(item)&&!(typeof stock==='number'&&stock>0)&&!(typeof store==='number'&&store>0);
-if(inventoryStatus==='目錄')return hasStock||noStock||inventoryNeedsOtherChannelCheck(item);
+const shortage=marked||inventoryIsShortage(item);
+const noStock=!shortage&&!(typeof stock==='number'&&stock>0)&&!(typeof store==='number'&&store>0);
+if(inventoryStatus==='目錄')return marked||hasStock||noStock||inventoryNeedsOtherChannelCheck(item);
 if(inventoryStatus==='有庫存')return hasStock;
 if(inventoryStatus==='無庫存')return noStock;
-if(inventoryStatus==='缺貨')return inventoryIsShortage(item);
+if(inventoryStatus==='缺貨')return shortage;
 return true;
 }
 function inventoryHasPhysicalStock(item){return [inventoryCellState(item,['庫存','總庫存','數量']),inventoryCellState(item,['店面','店面庫存','店面數量'])].some(value=>typeof value==='number'&&value>0);}
@@ -8944,8 +8958,10 @@ function openInventoryEditDialog(row){
 if(inventoryProductSaves.has(Number(row))){inventorySaveNotice('此商品正在背景儲存，請稍候再編輯');return;}
 const item=inventoryRows.find(entry=>Number(entry.row)===Number(row));if(!item)return;
 const val=names=>String(inventoryValue(item,names)??'');
+const stockValue=val(['庫存','總庫存','數量','庫存量','商品庫存']);
+const stockInputValue=stockValue.trim()==='-'&&inventoryIsMermaidIsland(item)?'0':stockValue;
 const label=(desktop,mobile=desktop.replace(/　/g,''))=>`<span class="inventoryDesktopLabel">${desktop}</span><span class="inventoryMobileLabel">${mobile}</span>`;
-document.body.insertAdjacentHTML('beforeend',`<div id="appDialog" class="dialogOverlay"><div class="dialogCard inventoryEditDialog"><form onsubmit="submitInventoryEdit(event,${Number(row)})"><div class="dialogGrid"><div class="inventoryEditTopFields"><label data-edit-field="ip">${label('IP','IP')}<input id="inventoryEditIp" value="${esc(val(['IP','IP分類','IP類別']))}"></label><label data-edit-field="role">${label('角　　色','角色')}<input id="inventoryEditRole" value="${esc(val(['角色']))}"></label><label data-edit-field="kind">${label('種　　類','種類')}<select id="inventoryEditKind" name="kind" aria-label="種類" data-original-value="${esc(val(['種類','類型','商品種類','品項']))}" data-kind-value="${esc(val(['種類','類型','商品種類','品項']))}" onchange="launchChooseKind(this)">${launchKindOptions(val(['種類','類型','商品種類','品項']))}</select></label></div><div class="inventoryNameFields"><label data-edit-field="name">${label('名　　稱','名稱')}<input id="inventoryEditName" value="${esc(val(['名稱','商品名稱','品名','商品']))}" required></label><label data-edit-field="japanesename">${label('原　　名','原名')}<div style="display:flex;gap:10px;align-items:center"><input id="inventoryEditJapaneseName" value="${esc(val(['日文名','日文原名']))}" style="flex:1;min-width:0"><button type="button" class="btn light inventoryDesktopGrab" data-inventory-grab onclick="inventoryGrabJapaneseName(this)">抓抓</button></div></label></div><div class="inventoryPriceFields"><label data-edit-field="code">${label('貨　　號','貨號')}<input id="inventoryEditCode" value="${esc(val(['貨號','商品貨號','條碼','SN']))}"></label><label class="inventoryMobileFormat" data-edit-field="format">${label('格　　式')}<input id="inventoryEditFormat" value="${esc(val(['格式']))}"></label><label data-edit-field="original">${label('原　　價','原價')}<input id="inventoryEditOriginal" inputmode="text" placeholder="數字／R99 人民幣／$99 美元" value="${esc(launchOriginalInputValue(val(['原價','定價','原售價','牌價'])))}"></label><label data-edit-field="price">${label('售　　價','售價')}<input id="inventoryEditPrice" inputmode="decimal" value="${esc(val(['售價','價格','銷售價']))}"></label></div><div class="inventoryEditStockFields"><label data-edit-field="stock">${label('庫　　存','庫存')}<input id="inventoryEditStock" value="${esc(val(['庫存','總庫存','數量','庫存量','商品庫存']))}" placeholder="整數、x 或 ?"></label><label data-edit-field="store">${label('店　　面','店面')}<input id="inventoryEditStore" inputmode="numeric" value="${esc(val(['店面','店面庫存','店鋪庫存','店面數量']))}"></label><label data-edit-field="nonstock">${label('非　　現','非現')}<input id="inventoryEditNonstock" inputmode="numeric" value="${esc(val(['非現','非現貨','非現庫存']))}" placeholder="0"></label></div><label data-edit-field="storebarcode" class="full stackField">${label('店面條碼','店面條碼')}<input id="inventoryEditStoreBarcode" type="text" value="${esc(val(['店面條碼']))}" placeholder="選填，貨號查無商品時使用"></label><label data-edit-field="size" class="full stackField">${label('尺　　寸','尺寸')}<input id="inventoryEditSize" value="${esc(val(['尺寸','大小','商品尺寸']))}"></label><label data-edit-field="image" class="full stackField">${label('圖片網址','圖片')}<input id="inventoryEditImage" type="url" value="${esc(val(['圖片','商品圖片','圖片網址','圖片連結','商品圖','照片']))}"></label><label data-edit-field="url" class="full stackField">${label('網　　址','網址')}<input id="inventoryEditUrl" type="url" value="${esc(val(['商品網址','官網網址','商品連結','官網連結','網址','URL','連結','來源網址']))}"></label><label data-edit-field="note" class="full stackField">${label('備　　註','備註')}<textarea id="inventoryEditNote" rows="3" placeholder="數量優惠可填：優惠：3包150；其他文字或網址可另起一行">${esc(val(['備註','備註欄','說明']))}</textarea></label></div><div class="dialogActions"><button type="button" class="btn orderDelete" style="margin-right:auto" onclick="deleteInventoryProductFromDialog(${Number(row)},this)">${label('刪除商品','刪除')}</button><button type="button" class="btn light inventoryMobileGrab" data-inventory-grab onclick="inventoryGrabJapaneseName(this)">抓抓</button><button type="button" class="btn light" onclick="closeDialog()">取消</button><button class="btn" type="submit">SAVE</button></div></form></div></div>`);
+document.body.insertAdjacentHTML('beforeend',`<div id="appDialog" class="dialogOverlay"><div class="dialogCard inventoryEditDialog"><form onsubmit="submitInventoryEdit(event,${Number(row)})"><div class="dialogGrid"><div class="inventoryEditTopFields"><label data-edit-field="ip">${label('IP','IP')}<input id="inventoryEditIp" value="${esc(val(['IP','IP分類','IP類別']))}"></label><label data-edit-field="role">${label('角　　色','角色')}<input id="inventoryEditRole" value="${esc(val(['角色']))}"></label><label data-edit-field="kind">${label('種　　類','種類')}<select id="inventoryEditKind" name="kind" aria-label="種類" data-original-value="${esc(val(['種類','類型','商品種類','品項']))}" data-kind-value="${esc(val(['種類','類型','商品種類','品項']))}" onchange="launchChooseKind(this)">${launchKindOptions(val(['種類','類型','商品種類','品項']))}</select></label></div><div class="inventoryNameFields"><label data-edit-field="name">${label('名　　稱','名稱')}<input id="inventoryEditName" value="${esc(val(['名稱','商品名稱','品名','商品']))}" required></label><label data-edit-field="japanesename">${label('原　　名','原名')}<div style="display:flex;gap:10px;align-items:center"><input id="inventoryEditJapaneseName" value="${esc(val(['日文名','日文原名']))}" style="flex:1;min-width:0"><button type="button" class="btn light inventoryDesktopGrab" data-inventory-grab onclick="inventoryGrabJapaneseName(this)">抓抓</button></div></label></div><div class="inventoryPriceFields"><label data-edit-field="code">${label('貨　　號','貨號')}<input id="inventoryEditCode" value="${esc(val(['貨號','商品貨號','條碼','SN']))}"></label><label class="inventoryMobileFormat" data-edit-field="format">${label('格　　式')}<input id="inventoryEditFormat" value="${esc(val(['格式']))}"></label><label data-edit-field="original">${label('原　　價','原價')}<input id="inventoryEditOriginal" inputmode="text" placeholder="數字／R99 人民幣／$99 美元" value="${esc(launchOriginalInputValue(val(['原價','定價','原售價','牌價'])))}"></label><label data-edit-field="price">${label('售　　價','售價')}<input id="inventoryEditPrice" inputmode="decimal" value="${esc(val(['售價','價格','銷售價']))}"></label></div><div class="inventoryEditStockFields"><label data-edit-field="stock">${label('庫　　存','庫存')}<input id="inventoryEditStock" value="${esc(stockInputValue)}" placeholder="整數、x 或 ?"></label><label data-edit-field="store">${label('店　　面','店面')}<input id="inventoryEditStore" inputmode="numeric" value="${esc(val(['店面','店面庫存','店鋪庫存','店面數量']))}"></label><label data-edit-field="nonstock">${label('非　　現','非現')}<input id="inventoryEditNonstock" inputmode="numeric" value="${esc(val(['非現','非現貨','非現庫存']))}" placeholder="0"></label></div><label data-edit-field="storebarcode" class="full stackField">${label('店面條碼','店面條碼')}<input id="inventoryEditStoreBarcode" type="text" value="${esc(val(['店面條碼']))}" placeholder="選填，貨號查無商品時使用"></label><label data-edit-field="size" class="full stackField">${label('尺　　寸','尺寸')}<input id="inventoryEditSize" value="${esc(val(['尺寸','大小','商品尺寸']))}"></label><label data-edit-field="image" class="full stackField">${label('圖片網址','圖片')}<input id="inventoryEditImage" type="url" value="${esc(val(['圖片','商品圖片','圖片網址','圖片連結','商品圖','照片']))}"></label><label data-edit-field="url" class="full stackField">${label('網　　址','網址')}<input id="inventoryEditUrl" type="url" value="${esc(val(['商品網址','官網網址','商品連結','官網連結','網址','URL','連結','來源網址']))}"></label><label data-edit-field="note" class="full stackField">${label('備　　註','備註')}<textarea id="inventoryEditNote" rows="3" placeholder="數量優惠可填：優惠：3包150；其他文字或網址可另起一行">${esc(val(['備註','備註欄','說明']))}</textarea></label></div><div class="dialogActions"><button type="button" class="btn orderDelete" style="margin-right:auto" onclick="deleteInventoryProductFromDialog(${Number(row)},this)">${label('刪除商品','刪除')}</button><button type="button" class="btn light inventoryMobileGrab" data-inventory-grab onclick="inventoryGrabJapaneseName(this)">抓抓</button><button type="button" class="btn light" onclick="closeDialog()">取消</button><button class="btn" type="submit">SAVE</button></div></form></div></div>`);
 inventoryBindProductInfo(document.getElementById('inventoryEditUrl').closest('form'),'inventoryEdit');
 inventoryBindPriceHistory(document.getElementById('inventoryEditUrl').closest('form'));
 void launchLoadProductKinds(document.getElementById('appDialog'));
@@ -9057,7 +9073,7 @@ const previous=[],lockedRows=[Number(row)];
 for(const [key,names] of Object.entries(fields)){if(!Object.hasOwn(data,key))continue;let col=inventoryHeaderIndex(names);if(col<0&&key==='japaneseName'){col=inventoryHeaders.length;inventoryHeaders.push('日文名');while(item.values.length<=col)item.values.push('');if(item.display)while(item.display.length<=col)item.display.push('');}if(col<0)continue;previous.push({col,value:item.values[col],display:item.display?.[col]});item.values[col]=data[key];if(item.display)item.display[col]=data[key];}
 closeDialog();prepareInventoryRows();renderInventoryContent();
 const pending=Promise.resolve().then(async()=>{
-try{const result=await api('updateInventoryProduct',data);if(result.roleRename){const ids=new Set(result.roleRename.rows.map(Number)),roleCol=inventoryHeaderIndex(['角色']);if(roleCol>=0)inventoryRows.forEach(peer=>{if(ids.has(Number(peer.row))){peer.values[roleCol]=result.roleRename.to;if(peer.display)peer.display[roleCol]=result.roleRename.to;}});}inventoryLoadedAt=Date.now();}
+try{const result=await api('updateInventoryProduct',data);if(result.shortageCol!==undefined)inventoryApplyShortageResult(item,result);if(result.roleRename){const ids=new Set(result.roleRename.rows.map(Number)),roleCol=inventoryHeaderIndex(['角色']);if(roleCol>=0)inventoryRows.forEach(peer=>{if(ids.has(Number(peer.row))){peer.values[roleCol]=result.roleRename.to;if(peer.display)peer.display[roleCol]=result.roleRename.to;}});}inventoryLoadedAt=Date.now();}
 catch(error){for(const old of previous){item.values[old.col]=old.value;if(item.display)item.display[old.col]=old.display;}inventoryLoadedAt=0;alert('「'+(data.name||inventoryValue(item,['名稱','商品名稱']))+jiwuErrorText(error,'system'));}
 finally{lockedRows.forEach(key=>{if(inventoryProductSaves.get(key)===pending)inventoryProductSaves.delete(key);});prepareInventoryRows();if(!inventoryProductSaves.size)saveInventorySessionCache();renderInventoryContent();inventorySaveNotice(inventoryProductSaves.size?'商品背景儲存中…':'背景儲存作業已結束');}
 });
@@ -9068,7 +9084,8 @@ function beginInventoryPriceEdit(row,button){if(inventoryProductSaves.has(Number
 function beginInventoryStockEdit(row,button){
  if(inventoryProductSaves.has(Number(row))){inventorySaveNotice('此商品正在背景儲存，請稍候再編輯');return;}
  const item=inventoryRows.find(entry=>Number(entry.row)===Number(row));if(!item)return;
- const current=inventoryValue(item,['庫存','總庫存','數量']);
+ const raw=inventoryValue(item,['庫存','總庫存','數量']);
+ const current=String(raw).trim()==='-'&&inventoryIsMermaidIsland(item)?0:raw;
  const input=document.createElement('input');
  input.className='inventoryStockInput';
  input.type='text';
@@ -9108,6 +9125,7 @@ async function saveInventoryStock(item,value,toggleShortage=false){
  if(inventoryProductSaves.has(row)){inventorySaveNotice('此商品正在背景儲存，請稍候再編輯');return false;}
  const task=Promise.resolve().then(async()=>{
   const result=await api('setInventoryStock',toggleShortage?{row,stock:value,toggleShortage:'1'}:{row,stock:value});
+  if(result.shortageCol!==undefined)inventoryApplyShortageResult(item,result);
   const updateCell=(names,raw,display)=>{
    const index=inventoryHeaderIndex(names);
    if(index<0)return;
@@ -9129,19 +9147,46 @@ async function saveInventoryStock(item,value,toggleShortage=false){
 
 const inventoryShortageToggles=new Set();
 function inventoryShortageKey(item){return String(item.itemId??item.row);}
-function inventoryShortagePressed(item){
+function inventoryShortagePressed(item,mermaid=false){
+ if(mermaid)return String(inventoryValue(item,['缺貨設定'],false)).trim().toLowerCase()==='true'||String(inventoryValue(item,['庫存','總庫存','數量'],false)).trim()==='-';
  const listing=inventoryValue(item,['目錄狀態']);
  if(listing==='上架'||listing==='下架')return listing==='下架';
  return inventoryCellState(item,['庫存','總庫存','數量'])==='x';
+}
+function inventoryApplyShortageResult(item,result){
+ const column=result.shortageCol;
+ if(!Number.isInteger(column)||column<0||typeof result.out!=='boolean')throw Error('缺貨狀態未確認，請重新整理庫存');
+ while(inventoryHeaders.length<=column)inventoryHeaders.push('');
+ inventoryHeaders[column]='缺貨設定';
+ item.values[column]=result.out?true:'';
+ if(item.display)item.display[column]=result.out?'TRUE':'';
+}
+async function saveInventoryShortage(item,out){
+ const row=Number(item.row);
+ const task=Promise.resolve().then(async()=>{
+  const result=await api('setInventoryShortage',{row,out:String(out)});
+  inventoryApplyShortageResult(item,result);
+  const stockColumn=inventoryHeaderIndex(['庫存','總庫存','數量']);
+  if(stockColumn>=0&&result.stock!==undefined){
+   item.values[stockColumn]=result.stock;
+   if(item.display)item.display[stockColumn]=String(result.stock??'');
+  }
+  inventoryLoadedAt=Date.now();saveInventorySessionCache();
+ });
+ inventoryProductSaves.set(row,task);
+ try{await task;return true;}
+ catch(error){alert(jiwuErrorText(error,'system'));return false;}
+ finally{inventoryProductSaves.delete(row);}
 }
 async function toggleInventoryShortage(row,button){
  const item=inventoryRows.find(entry=>Number(entry.row)===Number(row));
  if(!item||inventoryIsPendingPublish(item))return;
  if(inventoryProductSaves.has(Number(row))){inventorySaveNotice('此商品正在背景儲存，請稍候再編輯');return;}
- const shortage=!inventoryShortagePressed(item),status=inventoryStatus;
+ const mermaid=inventoryIsMermaidIsland(item);
+ const shortage=!inventoryShortagePressed(item,mermaid),status=inventoryStatus;
  button.disabled=true;
  button.setAttribute('aria-pressed',String(shortage));
- const saved=await saveInventoryStock(item,shortage?'x':'0',true);
+ const saved=mermaid?await saveInventoryShortage(item,shortage):await saveInventoryStock(item,shortage?'x':'0',true);
  if(saved&&inventoryStatus===status)inventoryShortageToggles.add(inventoryShortageKey(item));
  renderInventoryContent();
 }
@@ -9372,9 +9417,9 @@ function renderInventoryContent(){
 inventoryRefreshOrderSaveButton();
 inventoryPaintAvailabilityTime();
 const grid=document.getElementById('inventoryGrid');if(!grid)return;
-const categoryIndex=inventoryHeaderIndex(['IP分類','IP類別','IP','分類','類別']);
+const categoryIndex=inventoryHeaderIndex(inventoryCategoryHeaders);
 let currentCategory='';
-const categoryByRow=inventoryRows.map(item=>{const value=String(categoryIndex>=0?(item.display?.[categoryIndex]||item.values?.[categoryIndex]||''):'').trim();if(value)currentCategory=value;return currentCategory;});
+const categoryByRow=inventoryRows.map(item=>{const value=inventoryCategoryCell(item,categoryIndex);if(value)currentCategory=value;return currentCategory;});
 inventoryCategoryValues=[...new Set(categoryByRow.filter(Boolean))];
 if(inventoryCategory!=='全部'&&!inventoryCategoryValues.includes(inventoryCategory))inventoryCategory='全部';
 const categoryBar=document.getElementById('inventoryCategories');
@@ -9389,8 +9434,9 @@ const cat=categoryByRow[index];
 const name=String(inventoryValue(item,['名稱','商品名稱','品名','商品'])||'');
 const code=String(inventoryValue(item,['貨號','商品貨號','條碼','SN'])||'');
 if(!name.trim()||(inventoryCategory!=='全部'&&cat!==inventoryCategory)||(search&&!String(item._searchText||name+' '+code).includes(search)))return false;
-if(cat==='人魚島')mermaidRows.add(item);
-if(inventoryMatchesStatus(item))return true;
+const mermaid=cat==='人魚島';
+if(mermaid)mermaidRows.add(item);
+if(inventoryMatchesStatus(item,mermaid))return true;
 if(!inventoryShortageToggles.has(inventoryShortageKey(item)))return false;
 temporarilyShown.add(item);
 return true;
@@ -9417,12 +9463,13 @@ const showRole=role!==''&&!/^(?:其他角色|綜合角色|全角色|水族|食�
 const displayName=showRole&&purchaseRoleSuffix(name,role)?String(name).trimEnd()+' '+role:name;
 const original=inventoryValue(item,['原價','定價','原售價','牌價']);
 const sale=inventoryValue(item,['售價','價格','銷售價']);
-const stock=inventoryValue(item,['庫存','總庫存','數量']);
+const rawStock=inventoryValue(item,['庫存','總庫存','數量']);
 const code=inventoryValue(item,['貨號','商品貨號','條碼','SN']);
 const storeRaw=inventoryValue(item,['店面','店面庫存','店鋪庫存','店面數量']);
 const store=String(storeRaw??'').trim()===''?'0':storeRaw;
 const mermaid=mermaidRows.has(item);
-const secondLabel=mermaid?'受注數量':'店面';
+const stock=mermaid&&String(rawStock).trim()==='-'?0:rawStock;
+const secondLabel=mermaid?'受注':'店面';
 const secondEdit=mermaid?'beginInventoryPreorderEdit':'beginInventoryStoreEdit';
 const secondTitle=mermaid?'點擊修改受注數量':'點擊修改店面數量';
 const secondQuantity=mermaid?inventoryPreorderQuantity(item):store;
@@ -9433,15 +9480,16 @@ const isDraft=inventoryIsPendingPublish(item);
 const imageMarkup=inventoryProductImageMarkup(item,name);
 const availability=inventoryAvailabilityState(item);
 const relisted=stockState==='x'&&availability==='yes';
-const unavailable=['x','-'].includes(String(inventoryValue(item,['庫存','總庫存','數量'])??'').trim().toLowerCase())&&!relisted;
+const shortage=inventoryShortagePressed(item,mermaid);
+const unavailable=(mermaid?stockState==='x'||shortage&&!inventoryHasPhysicalStock(item)&&Number(secondQuantity)<=0:['x','-'].includes(String(rawStock??'').trim().toLowerCase()))&&!relisted;
 const needsOtherChannel=inventoryNeedsOtherChannelCheck(item);
 const borderClass=needsOtherChannel?'needsOtherChannel':relisted?'relisted':(stockState===1?'stockOne':(typeof stockState==='number'&&stockState>1?'stockAvailable':(nonstock>0?'nonstockAvailable':'stockZero')));
 const availabilityMark=typeof stockState==='number'&&stockState>0?'':availability==='yes'?'⭕️':availability==='no'?'❌':availability==='unknown'?'⚠️':'';
 const originalText=inventoryOriginalDisplay(item,original);
 const pricesMarkup=originalText?`<span class="inventoryOriginal">${originalText}</span><span class="inventoryPriceDivider">｜</span><button class="inventorySaleButton" onclick="beginInventoryPriceEdit(${Number(item.row)},this)" title="點擊修改售價">${sale!==''?'$'+money(sale):'—'}</button>`:`<button class="inventorySaleButton" onclick="beginInventoryPriceEdit(${Number(item.row)},this)" title="點擊修改售價">${sale!==''?'$'+money(sale):'—'}</button>`;
 const otherChannelUrl=launchOtherChannelURL(note);
-const shortage=inventoryShortagePressed(item);
-const linkMarkup=`<div class="inventoryLinks inventoryCardActions"><button type="button" class="inventoryChannelButton" onclick="openInventoryEditDialog(${Number(item.row)})">編輯</button>${otherChannelUrl?`<a class="inventoryChannelButton" href="${esc(otherChannelUrl)}" target="_blank" rel="noopener" aria-label="其他通路">其他</a>`:''}<button type="button" class="inventoryChannelButton inventoryShortageButton" aria-label="${esc(name)} 缺貨" aria-pressed="${shortage}" title="${isDraft?'商品上架後可切換缺貨':shortage?'取消缺貨，庫存設為 0':'標記缺貨並從前端隱藏'}" ${isDraft?'disabled':''} onclick="toggleInventoryShortage(${Number(item.row)},this)">缺貨</button></div>`;
+const shortageTitle=isDraft?'商品上架後可切換缺貨':mermaid?(shortage?'取消缺貨標記':'標記缺貨，商品卡仍顯示'):(shortage?'取消缺貨，庫存設為 0':'標記缺貨並從前端隱藏');
+const linkMarkup=`<div class="inventoryLinks inventoryCardActions"><button type="button" class="inventoryChannelButton" onclick="openInventoryEditDialog(${Number(item.row)})">編輯</button>${otherChannelUrl?`<a class="inventoryChannelButton" href="${esc(otherChannelUrl)}" target="_blank" rel="noopener" aria-label="其他通路">其他</a>`:''}<button type="button" class="inventoryChannelButton inventoryShortageButton" aria-label="${esc(name)} 缺貨" aria-pressed="${shortage}" title="${shortageTitle}" ${isDraft?'disabled':''} onclick="toggleInventoryShortage(${Number(item.row)},this)">缺貨</button></div>`;
 const noteMarkup=note&&!/^https?:\/\//i.test(note)?`<div class="inventoryNote" title="${esc(note)}">${esc(note)}</div>`:'';
 return `<article class="inventoryCard ${borderClass} ${unavailable?'isUnavailable':''}" data-row="${Number(item.row)}" data-inventory-draft="${isDraft?'true':'false'}">${isDraft?'<span class="inventoryDraftBadge" title="調整排序後按儲存並上架">草稿</span>':''}${availabilityMark?`<button class="inventoryAvailability" ${inventoryStatusCheckingRows.has(Number(item.row))||inventoryHasPhysicalStock(item)?'disabled':''} title="${inventoryHasPhysicalStock(item)?'已有現貨，不需檢查':inventoryStatusCheckingRows.has(Number(item.row))?'更新中，保留上次貨況':esc(item.inventoryAvailabilityDetail||'點擊更新商品網址狀態')}" onclick="checkInventoryUrl(${Number(item.row)})">${availabilityMark}</button>`:''}${temporarilyShown.has(item)?'':isDraft?`<input class="inventoryOrderInput" type="text" inputmode="numeric" autocomplete="off" min="1" max="${inventoryRankedRows.length+Number(position===undefined)}" step="1" value="${position??''}" aria-label="${esc(name)} 排序" title="可輸入草稿排序，完成後按儲存並上架" onchange="setInventoryOrderPosition(${Number(item.row)},this)" onkeydown="if(event.key==='Enter'&&!event.isComposing&&event.keyCode!==229){event.preventDefault();this.blur();}">`:needsOtherChannel?`<input class="inventoryOrderInput" value="${originalPositions.get(item)}" aria-label="${esc(name)} 原排序" title="待檢查其他通路，保留原排序" disabled>`:inventoryIsPinned(item)?'':`<input class="inventoryOrderInput" type="text" inputmode="numeric" autocomplete="off" min="1" max="${inventoryRankedRows.length}" step="1" value="${position}" aria-label="${esc(name)} 排序" title="輸入排序後按 SAVE 儲存" onchange="setInventoryOrderPosition(${Number(item.row)},this)" onkeydown="if(event.key==='Enter'&&!event.isComposing&&event.keyCode!==229){event.preventDefault();this.blur();}">`}<div class="inventoryImageWrap">${imageMarkup}</div><div class="inventoryInfo"><div class="inventoryName${showRole?' inventoryNameWithRole':''}">${esc(displayName)}</div>${code?`<button type="button" class="inventoryCode inventoryCodeButton" data-code="${esc(code)}" title="點擊複製貨號" aria-label="複製貨號 ${esc(code)}" onclick="event.stopPropagation();copyInventoryCode(this.dataset.code)">${esc(code)}</button>`:'<div class="inventoryCode"></div>'}<div class="inventoryPrices">${pricesMarkup}</div><div class="inventoryStockLine"${mermaid?' data-inventory-preorder':''}><span class="inventoryStockGroup"><button class="inventoryStockButton inventoryStockLabel" onclick="beginInventoryStockEdit(${Number(item.row)},this)" title="點擊修改庫存">庫存</button><button class="inventoryStockButton" onclick="beginInventoryStockEdit(${Number(item.row)},this)" title="點擊修改庫存">${esc(stock==null?'':stock)}</button></span><span aria-hidden="true">｜</span><span class="inventoryStockGroup"><button class="inventoryStockButton inventoryStockLabel" onclick="${secondEdit}(${Number(item.row)},this)" title="${secondTitle}">${secondLabel}</button><button class="inventoryStockButton" onclick="${secondEdit}(${Number(item.row)},this)" title="${secondTitle}"><b>${esc(secondQuantity)}</b></button></span></div>${linkMarkup}${noteMarkup}</div></article>`;
 }).join('');
@@ -12379,7 +12427,7 @@ function backendSyncMutation(action){
 }
 function backendWriteProgressInfo(action,params={}){
  const page=/^purchase/.test(action)?'訂購':/^launch/.test(action)?'開團':/Inventory/.test(action)?'庫存':/Ship/.test(action)?'出貨':/^store|StoreSale/.test(action)?'店面':'線上';
- const labels={mergeShipOrders:'合併出貨',purchaseSplit:'儲存包裹',purchaseSave:'新增訂單',purchaseEdit:'儲存訂單',purchaseDelete:'刪除訂單',purchaseImage:'儲存圖片',purchaseCheck:'儲存點貨',purchaseRestock:'登記補貨',launchSave:'儲存開團',launchMove:'移動開團',launchDelete:'刪除開團',launchReorder:'儲存排序',launchUpload:'上傳圖片',launchImportInventory:'匯入庫存',launchGroupWork:'儲存團務',launchGroupWorkAdd:'新增團務',launchGroupWorkBatchSave:'儲存團務',launchGroupWorkReorder:'儲存排序',launchSetProductHidden:'儲存顯示設定',launchSetInventoryAvailability:'儲存貨況',setInventoryPrice:'儲存售價',setInventoryStock:'儲存庫存',setInventoryStore:'儲存店面數量',setInventoryPreorder:'儲存受注數量',setInventoryImage:'儲存圖片',updateInventoryProduct:'儲存商品',addInventoryProduct:'新增商品',deleteInventoryProduct:'刪除商品',reorderInventory:'儲存排序',checkInventoryAvailability:'更新貨況',addOnlineOrder:'新增訂單',editOnlineOrder:'儲存訂單',deleteOnlineOrder:'刪除訂單',bindOnlineOrderCustomer:'綁定訂單客戶',renameOnlineOrderCustomer:'儲存單筆姓名',renameOnlineCustomer:'儲存顧客名稱',saveOnlinePayment:'儲存付款',setOnlineItemBadge:'儲存標籤',setOnlineStar:'儲存星號',setOnlineFaceToFace:'儲存面交',setOnlineReconciled:'儲存對帳',setOnlineOpened:'儲存開單',createShip:'建立出貨單',setShip:'儲存出貨狀態',setShipPacked:'儲存包貨',deleteShipOrder:'刪除出貨商品',storeScan:'加入購物車',storeCartSet:'儲存購物車',storeCartClear:'清空購物車',storeCheckout:'儲存結帳',updateStoreSaleNote:'儲存備註',updateStoreSalePayment:'儲存付款',addStoreSale:'新增銷售',deleteStoreSale:'刪除銷售'};
+ const labels={mergeShipOrders:'合併出貨',purchaseSplit:'儲存包裹',purchaseSave:'新增訂單',purchaseEdit:'儲存訂單',purchaseDelete:'刪除訂單',purchaseImage:'儲存圖片',purchaseCheck:'儲存點貨',purchaseRestock:'登記補貨',launchSave:'儲存開團',launchMove:'移動開團',launchDelete:'刪除開團',launchReorder:'儲存排序',launchUpload:'上傳圖片',launchImportInventory:'匯入庫存',launchGroupWork:'儲存團務',launchGroupWorkAdd:'新增團務',launchGroupWorkBatchSave:'儲存團務',launchGroupWorkReorder:'儲存排序',launchSetProductHidden:'儲存顯示設定',launchSetInventoryAvailability:'儲存貨況',setInventoryPrice:'儲存售價',setInventoryStock:'儲存庫存',setInventoryShortage:'儲存缺貨設定',setInventoryStore:'儲存店面數量',setInventoryPreorder:'儲存受注數量',setInventoryImage:'儲存圖片',updateInventoryProduct:'儲存商品',addInventoryProduct:'新增商品',deleteInventoryProduct:'刪除商品',reorderInventory:'儲存排序',checkInventoryAvailability:'更新貨況',addOnlineOrder:'新增訂單',editOnlineOrder:'儲存訂單',deleteOnlineOrder:'刪除訂單',bindOnlineOrderCustomer:'綁定訂單客戶',renameOnlineOrderCustomer:'儲存單筆姓名',renameOnlineCustomer:'儲存顧客名稱',saveOnlinePayment:'儲存付款',setOnlineItemBadge:'儲存標籤',setOnlineStar:'儲存星號',setOnlineFaceToFace:'儲存面交',setOnlineReconciled:'儲存對帳',setOnlineOpened:'儲存開單',createShip:'建立出貨單',setShip:'儲存出貨狀態',setShipPacked:'儲存包貨',deleteShipOrder:'刪除出貨商品',storeScan:'加入購物車',storeCartSet:'儲存購物車',storeCartClear:'清空購物車',storeCheckout:'儲存結帳',updateStoreSaleNote:'儲存備註',updateStoreSalePayment:'儲存付款',addStoreSale:'新增銷售',deleteStoreSale:'刪除銷售'};
  const detail=params.name||params.customer||params.newName||params.number||params.group?.name||'';
  return {name:detail?page+'・'+String(detail):page,action:labels[action]||'儲存資料'};
 }
