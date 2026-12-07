@@ -3078,9 +3078,19 @@ function launchApplyProductName(previousName,nextName,sourceItem){
  });
 }
 function launchProductNamePriceKey(item){const text=String(item?.price??'').normalize('NFKC').replace(/[,\s$＄]/g,'');return /^\d+(?:\.\d+)?$/.test(text)?String(Number(text)):text;}
-function launchDraftPriceKey(item){return String(item?.name||'').normalize('NFKC').trim().split(/\s+/)[0]||'';}
+function launchDraftPriceKey(item){return launchProductNameKey(item?.name).replace(/\s+/g,' ');}
 function launchDraftOriginalPriceKey(item){const text=String(item?.original??'').normalize('NFKC').replace(/[,\s¥￥$＄]/g,'').toUpperCase(),match=text.match(/^(R|USD)?(\d+(?:\.\d+)?)(R)?$/);return match?[match[1]==='USD'?'USD':(match[1]||match[3])?'CNY':'JPY',Number(match[2])].join('|'):text;}
-function launchApplyProductPrice(item,value){item.price=value;if(!['尚未上架','最新開團'].includes(launchCurrent?.status))return;const key=launchDraftPriceKey(item),original=launchDraftOriginalPriceKey(item);if(!key)return;launchCurrent.items.forEach(other=>{if(!!other.isDraft===!!item.isDraft&&launchDraftPriceKey(other)===key&&launchDraftOriginalPriceKey(other)===original&&launchDrawType(other)===launchDrawType(item))other.price=value;});}
+function launchApplyProductPrice(item,value){
+ item.price=value;
+ if(!['尚未上架','最新開團'].includes(launchCurrent?.status))return;
+ const name=launchDraftPriceKey(item);
+ if(!name)return;
+ const original=launchDraftOriginalPriceKey(item),kind=launchInferProductKind(item,[]),draw=launchDrawType(item);
+ for(const other of launchCurrent.items){
+  if(other===item||!!other.isDraft!==!!item.isDraft||launchDraftPriceKey(other)!==name)continue;
+  if(launchDraftOriginalPriceKey(other)===original&&launchDrawType(other)===draw&&launchInferProductKind(other,[])===kind)other.price=value;
+ }
+}
 function launchEditCanvasPrice(price){
  const group=launchCurrent,index=Number(price.dataset.launchPriceIndex??price.closest('.launchProduct')?.dataset.launchIndex),item=group?.items[index];if(!item||price.querySelector('input'))return;
  const input=document.createElement('input');input.className='launchCanvasPriceInput';input.type='text';input.inputMode='decimal';input.setAttribute('aria-label','修改 '+launchDisplayName(item)+(price.dataset.launchPriceLabel?' '+price.dataset.launchPriceLabel:'')+' 售價');input.value=String(item.price??'');
