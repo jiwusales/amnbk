@@ -3585,7 +3585,7 @@ function launchPaintPriceHistory(){
  const show=(target,item)=>{if(!target)return;target.parentElement.querySelectorAll(':scope > .launchHistoryPrice').forEach(e=>e.remove());target.querySelectorAll('.launchHistoryPrice').forEach(e=>e.remove());
   if(target.matches('input')&&target.dataset.historyBasePlaceholder!==undefined){target.placeholder=target.dataset.historyBasePlaceholder;target.title=target.dataset.historyBaseTitle||'';delete target.dataset.historyPricePlaceholder;}
   if(String(target.matches('input')?target.value:item?.price??'').trim()!=='')return;
-  const references=launchHistoryState.prices[launchHistoryKey(item)]||[];if(!references.length)return;
+  const historyKey=launchHistoryKey(item),references=launchHistoryState.prices[historyKey]||[];if(!references.length)return;
   if(target.matches('input')){
    target.dataset.historyBasePlaceholder??=target.getAttribute('placeholder')||'售價';
    target.dataset.historyBaseTitle??=target.getAttribute('title')||'';
@@ -3594,8 +3594,22 @@ function launchPaintPriceHistory(){
    target.dataset.historyPricePlaceholder='1';return;
   }
   const hint=document.createElement('span');hint.className='launchHistoryPrice';hint.dataset.html2canvasIgnore='true';hint.textContent='('+money(references[0].price)+')';hint.title=references.slice(0,10).map(r=>`${r.date||''} ${r.group}：${money(r.price)}`).join('\n');hint.setAttribute('aria-label','過往開價 '+money(references[0].price));
-  if(target.closest('.launchProduct')){hint.tabIndex=0;hint.setAttribute('role','button');hint.style.cursor='pointer';hint.setAttribute('aria-label','套用過往開價 '+money(references[0].price));const group=launchCurrent,index=Number(target.closest('.launchProduct').dataset.launchIndex),value=references[0].price;
-   const apply=event=>{event.preventDefault();event.stopPropagation();if(launchCurrent!==group)return;const item=group.items[index],number=launchNumber(value);if(!item||number===null||number<0)return;launchPushUndo();launchApplyProductPrice(item,String(Math.ceil(number)));launchMark();launchSaveProductCard();launchRenderEditor();};
+  if(target.closest('.launchProduct')){
+   hint.tabIndex=0;hint.setAttribute('role','button');hint.style.cursor='pointer';hint.setAttribute('aria-label','套用過往開價 '+money(references[0].price));
+   const groupId=launchCurrent.id,itemId=item.id,value=references[0].price;
+   const apply=event=>{
+    event.preventDefault();event.stopPropagation();
+    const group=launchCurrent,product=group?.id===groupId?group.items.find(candidate=>candidate.id===itemId):null;
+    const number=launchNumber(value);
+    if(!product||launchHistoryKey(product)!==historyKey||String(product.price??'').trim()||number===null||number<=0){
+     launchPaintPriceHistory();return;
+    }
+    launchPushUndo();
+    launchApplyProductPrice(product,String(Math.ceil(number)));
+    launchMark();
+    void launchSaveClick({skipAutoShipping:true,actionLabel:'儲存售價',successMessage:'售價已儲存',preserveScroll:true,render:false});
+    launchRenderEditor();
+   };
    hint.addEventListener('pointerdown',event=>event.preventDefault());hint.addEventListener('click',apply);hint.addEventListener('keydown',event=>{event.stopPropagation();if(event.key==='Enter'||event.key===' ')apply(event);});
   }
   if(target.matches('input')){target.closest('label').appendChild(hint);}else if(target.matches('b')){target.after(hint);hint.parentElement.classList.add('launchHistoryPriceRow');}else target.appendChild(hint);
