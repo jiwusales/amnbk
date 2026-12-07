@@ -13318,24 +13318,39 @@ function launchCatalogAddImage(event,index){
  const form=dialog.querySelector('form'),input=form.elements.url;
  form.querySelector('[type="button"]').addEventListener('click',()=>dialog.close());
  input.addEventListener('input',()=>input.setCustomValidity(''));
- form.addEventListener('submit',event=>{
-  event.preventDefault();
+ const applyImage=saveNow=>{
   const value=input.value.trim(),url=/\s/.test(value)?'':launchSafeURL(value);
   if(!url){input.setCustomValidity('請貼上有效的圖片網址');input.reportValidity();return;}
-  if(!owner.open||!card.isConnected||launchCurrent!==group||group.items[index]!==item||launchSafeURL(item.images?.[0])){
+  const current=launchCurrent,product=current?.items[index];
+  if(!owner.open||!card.isConnected||current?.id!==group.id||current?.status!==group.status||!product||product.id!==item.id||launchSafeURL(product.images?.[0])){
    input.setCustomValidity('商品資料已更新，請關閉後重新開啟');input.reportValidity();return;
   }
   launchPushUndo();
-  item.images=[url,...(item.images||[]).filter(Boolean)];
+  product.images=[url,...(product.images||[]).filter(Boolean)];
   launchMark();
   dialog.close();
   launchRenderEditor();
   launchCatalogPaintVariantImage(card,index);
-  if(saveSeparately)void launchSaveProductCard();
+  if(saveNow)void launchSaveClick({skipAutoShipping:true,actionLabel:'儲存圖片',successMessage:'圖片已儲存',preserveScroll:true,render:false});
+  else if(saveSeparately)void launchSaveProductCard();
+ };
+ form.addEventListener('submit',event=>{
+  event.preventDefault();
+  applyImage(false);
+ });
+ let pressedBackdrop=false;
+ dialog.addEventListener('pointerdown',event=>{pressedBackdrop=event.target===dialog;});
+ dialog.addEventListener('click',event=>{
+  if(!pressedBackdrop||event.target!==dialog)return;
+  pressedBackdrop=false;
+  const box=dialog.getBoundingClientRect();
+  const outside=event.clientX<box.left||event.clientX>box.right||event.clientY<box.top||event.clientY>box.bottom;
+  if(outside&&form.reportValidity())applyImage(true);
  });
  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
  owner.append(dialog);
  dialog.showModal();
+ input.focus({preventScroll:true});
 }
 function launchCatalogProductImage(item,index,single=null,singleIndex=-1,imageIndex=0){
  const name=esc(launchDisplayName(item));
