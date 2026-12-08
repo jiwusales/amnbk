@@ -2806,6 +2806,33 @@ function launchPurchaseReconciliation(group,summary,products,orders,includeUnreq
  const entries=[...rows.values()],needed=entries.reduce((s,x)=>s+x.needed,0),ordered=entries.reduce((s,x)=>s+x.ordered,0),extra=entries.filter(x=>x.ordered>x.needed),short=entries.filter(x=>x.needed>x.ordered);
  return {entries,needed,ordered,extra,short,orderCount};
 }
+function launchChinaPurchaseReconciliation(summary,orders){
+ const norm=value=>String(value??'').normalize('NFKC').toLowerCase().replace(/\s+/g,''),quantities=new Map(),names=new Set();
+ let orderCount=0;
+ for(const order of orders){
+  if(purchaseOrderRegion(order)!=='cn')continue;
+  let counted=false;
+  for(const item of order.items||[]){
+   const name=norm(purchaseProductName(item));if(!name)continue;
+   names.add(name);
+   const quantity=Number(item.quantity);
+   if(launchSummaryCancelled(order.status)||launchSummaryCancelled(item.status)||!Number.isSafeInteger(quantity)||quantity<=0)continue;
+   quantities.set(name,(quantities.get(name)||0)+quantity);counted=true;
+  }
+  if(counted)orderCount++;
+ }
+ const rows=new Map();
+ for(const item of summary.items){
+  if(!(Number(item.quantity)>0))continue;
+  const key=norm(item.name);
+  if(!rows.has(key))rows.set(key,{key,name:item.name,itemKeys:[],needed:0,ordered:quantities.get(key)||0,matchByName:true});
+  const row=rows.get(key);row.itemKeys.push(launchSummaryItemKey(item));row.needed+=Number(item.quantity);
+ }
+ const entries=[...rows.values()];
+ return {entries,needed:entries.reduce((sum,row)=>sum+row.needed,0),ordered:entries.reduce((sum,row)=>sum+row.ordered,0),
+  extra:entries.filter(row=>row.ordered>row.needed),short:entries.filter(row=>row.ordered<row.needed),orderCount,
+  hasMatchingOrders:entries.some(row=>names.has(row.key))};
+}
 function launchPurchaseReconciliationText(result){
  const lines=[`已登記 ${result.orderCount} 筆訂單｜跟團需求 ${result.needed} 件｜已訂購 ${result.ordered} 件`,'',...result.entries.map(x=>`${x.name}：需求 ${x.needed}、已訂 ${x.ordered}${x.ordered>x.needed?'、多 '+(x.ordered-x.needed):x.ordered<x.needed?'、少 '+(x.needed-x.ordered):'、相符'}`),'','多訂品項：',...(result.extra.length?result.extra.map(x=>`${x.name} × ${x.ordered-x.needed}`):['無']),...(result.short.length?['','尚缺品項：',...result.short.map(x=>`${x.name} × ${x.needed-x.ordered}`)]:[])];return lines.join('\n');
 }
@@ -2819,7 +2846,6 @@ async function launchLoadPurchaseReconciliation(dialog,group,state){
  if(!status)return;
  status.title='';
  if(!summary.items.length||launchPurchaseReconciliationNotOpen(group)){status.textContent='';return;}
- if(!products.length){status.textContent='找不到開團品項，無法核對已購數';return;}
  const grid=dialog.querySelector('.launchOrderSummaryGrid');
  if(!state.purchaseOrders){
   status.textContent='正在核對已購數…';
@@ -2831,7 +2857,10 @@ async function launchLoadPurchaseReconciliation(dialog,group,state){
  try{
   const orders=await state.purchaseOrders;
   if(!grid?.isConnected||summary!==state.summary)return;
-  const result=launchPurchaseReconciliation(group,summary,products,orders);
+  const china=launchChinaPurchaseReconciliation(summary,orders);
+  const useChina=products.some(launchIsRMB)||china.hasMatchingOrders;
+  if(!useChina&&!products.length){status.textContent='找不到開團品項，無法核對已購數';return;}
+  const result=useChina?china:launchPurchaseReconciliation(group,summary,products,orders);
   const byKey=new Map(result.entries.flatMap(row=>row.itemKeys.map(key=>[key,row])));
   status.textContent=`已購 ${result.ordered} 件${byKey.size<summary.items.length?'（有品項未配對）':''}`;
   grid.querySelectorAll('[data-sort-key]').forEach(card=>{
@@ -2844,7 +2873,7 @@ async function launchLoadPurchaseReconciliation(dialog,group,state){
    }
    if(!row){label.textContent='已購數未配對';return;}
    const shared=row.itemKeys.length>1,difference=row.ordered-row.needed,amount=document.createElement('strong'),balance=document.createElement('span');
-   amount.textContent=`${shared?'同貨號合計 ':''}已購 ${row.ordered}`;
+   amount.textContent=`${shared?(row.matchByName?'同名合計 ':'同貨號合計 '):''}已購 ${row.ordered}`;
    balance.textContent=`(${difference>=0?'+':''}${difference})`;
    balance.className=difference>0?'isExtra':difference<0?'isShort':'';
    label.replaceChildren(amount,balance);
