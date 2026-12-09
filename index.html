@@ -1698,6 +1698,22 @@ body[data-page="ship"] .page{height:calc(100dvh - 114px)}
 .onlineSummaryBuyers .cargoTag{min-width:36px;min-height:36px;flex:0 0 auto}
 .onlineSummaryBuyers .cargoChoiceRow{padding-left:0;margin-top:4px}
 </style>
+<style id="launch-product-image-cutout-style">
+.launchProductImageActions{display:flex;flex-direction:column;gap:4px;align-items:stretch;min-width:0}
+.launchProductImageActions>.btn{padding:5px 6px;font-size:12px;white-space:nowrap;line-height:1.25;margin:0}
+.launchProductImageActions>.btn:disabled{opacity:.5}
+.launchProductImageActions>.btn[aria-busy="true"]{cursor:wait}
+@media(min-width:601px){.launchProductImageActions{flex-direction:row;gap:4px;align-items:center}}
+.launchProductImageStatus{margin:8px 0 0;font-size:12px;line-height:1.5;color:#666;overflow-wrap:anywhere}
+.launchProductImageStatus[data-error="true"]{color:#b44438}
+.launchProductImageSources{margin-top:10px;padding:10px;border:1px solid #ded8d0;border-radius:9px;background:#faf8f5;min-width:0}
+.launchProductImageSources>p{margin:0 0 8px;font-size:13px}
+.launchProductImageSourceGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(86px,1fr));gap:8px;max-height:240px;overflow:auto}
+.launchProductImageSourceGrid>.launchProductImageSource{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:0;margin:0;padding:6px;font-size:12px}
+.launchProductImageSource>img{display:block;width:100%;height:74px;object-fit:contain;background:#fff;border-radius:5px}
+.launchProductImageSourceActions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.launchProductImageSourceActions>.btn{font-size:12px;padding:6px 8px;margin:0}
+</style>
 </head>
 <body>
 <main id="loginScreen" class="loginScreen">
@@ -4764,6 +4780,143 @@ function launchFinishProductEditor(render=false){
   launchRestoreProductScroll(previous);
  }
 }
+// launch-product-image-cutout:start
+function launchProductImageCutoutStatus(box,message,error=false){
+ let status=box.querySelector('[data-launch-cutout-status]');
+ if(!status){status=document.createElement('p');status.dataset.launchCutoutStatus='';status.className='launchProductImageStatus';status.setAttribute('role','status');status.setAttribute('aria-live','polite');box.append(status);}
+ status.textContent=message;status.dataset.error=error?'true':'false';status.hidden=!message;
+}
+function launchProductImageCutoutPending(form){
+ const pending=form?.jiwuImageCutouts;
+ if(!pending?.size)return false;
+ const job=[...pending][0];
+ if(job?.box?.isConnected)launchProductImageCutoutStatus(job.box,'請先完成或取消去背，再按確定。');
+ return true;
+}
+function launchProductImageCutoutItem(form,box){
+ const read=name=>String(form.elements.namedItem(name)?.value||'').trim();
+ const peer=box.querySelector('input[type="hidden"]')?.name==='drawPeerImages';
+ const draw=form.jiwuDrawEdit;
+ const product=peer&&draw&&typeof launchCurrent!=='undefined'?launchCurrent?.items?.find(item=>item.id===draw.peerId):null;
+ const url=peer?(read('drawPeerUrl')||read('url')):launchProductFormURL(form);
+ return {url,name:read('name'),role:read('role'),format:peer?(product?.format||(draw?.type==='single'?'抱盒':'單抽')):read('format'),code:peer?read('drawPeerCode'):read('code'),original:peer?read('drawPeerOriginal'):read('original'),size:read('size')};
+}
+function launchProductImageCutoutIdentity(form,box){
+ const item=launchProductImageCutoutItem(form,box);
+ const match=form.getAttribute('onsubmit')?.match(/launchProductSubmit\(event,(-?\d+),/);
+ const index=match?Number(match[1]):-1;
+ const peer=box.querySelector('input[type="hidden"]')?.name==='drawPeerImages';
+ const targetId=form.jiwuDrawEdit?.[peer?'peerId':'itemId'];
+ const product=typeof launchCurrent==='undefined'?null:targetId?launchCurrent?.items?.find(item=>item.id===targetId):index>=0?launchCurrent?.items?.[index]:null;
+ return JSON.stringify([item.url,item.role,item.format,item.code,form.dataset.launchDraftId||'',product?.id||'',product?.url||'',product?.format||'',product?.role||'',product?.images||[],form.jiwuDrawEdit?.type||'',form.jiwuDrawEdit?.itemId||'',form.jiwuDrawEdit?.peerId||'']);
+}
+function launchProductImageOriginalSource(value){
+ let url=launchImportBackgroundSource(value),visited=new Set();
+ if(typeof launchImportBackgroundOriginals==='undefined')return url;
+ for(let i=0;i<8;i++){
+  const next=launchImportBackgroundSource(launchImportBackgroundOriginals.get(url));
+  if(!next||next===url||visited.has(next))break;
+  visited.add(url);url=next;
+ }
+ return url;
+}
+function launchProductImageProcessedAsset(value){
+ try{
+  const url=new URL(value),same=url.origin===location.origin;
+  const own=['jiwu-mac-relay.jiwusales.workers.dev','jiwu-api.eu1.netbird.services','127.0.0.1','localhost','192.168.1.106','100.123.199.121'].includes(url.hostname);
+  return (same||own)&&/(?:\/functions\/v1\/jiwu-admin-test)?\/assets\/[a-f0-9-]{36}$/i.test(url.pathname);
+ }catch{return false;}
+}
+function launchProductImageChooseOriginal(job,originals,current){
+ return new Promise(resolve=>{
+  if(!job.active()){resolve('');return;}
+  const panel=document.createElement('div');panel.className='launchProductImageSources';
+  const heading=document.createElement('p');heading.textContent='選擇要去背的原圖';panel.append(heading);
+  const grid=document.createElement('div');grid.className='launchProductImageSourceGrid';panel.append(grid);
+  let settled=false;
+  const finish=url=>{if(settled)return;settled=true;panel.remove();job.cancelChoice=null;resolve(url);};
+  job.cancelChoice=()=>finish('');job.panel=panel;
+  originals.forEach((url,index)=>{
+   const button=document.createElement('button');button.type='button';button.className='btn light launchProductImageSource';button.dataset.launchCutoutSource=url;
+   const image=document.createElement('img');image.src=launchImage(url);image.alt='原圖 '+(index+1);image.loading='lazy';image.decoding='async';image.onerror=()=>{image.hidden=true;};
+   const label=document.createElement('span');label.textContent='原圖 '+(index+1);button.append(image,label);
+   button.onclick=()=>finish(job.active()?url:'');grid.append(button);
+  });
+  const actions=document.createElement('div');actions.className='launchProductImageSourceActions';
+  const existing=document.createElement('button');existing.type='button';existing.className='btn light';existing.dataset.launchCutoutCurrent='';existing.textContent='使用目前圖片';existing.onclick=()=>finish(job.active()?current:'');
+  const cancel=document.createElement('button');cancel.type='button';cancel.className='btn light';cancel.dataset.launchCutoutCancel='';cancel.textContent='取消';cancel.onclick=()=>job.cancel('已取消去背，原圖保留。');
+  actions.append(existing,cancel);panel.append(actions);job.box.append(panel);
+  launchProductImageCutoutStatus(job.box,'選擇原圖，或使用目前圖片去背。');
+ });
+}
+async function launchProductImageCutoutSource(job,current){
+ const original=launchProductImageOriginalSource(current);
+ if(original!==current||!launchProductImageProcessedAsset(current)||!job.item.url)return original||current;
+ launchProductImageCutoutStatus(job.box,'正在讀取官網原圖…');
+ try{
+  const result=await api('launchProductInfo',{item:job.item});
+  if(!job.active())return '';
+  const item=result?.item;
+  if(!item||item.needsFormat)return current;
+  const originals=[...new Set([...(Array.isArray(item.images)?item.images:[]),item.image].map(launchImportBackgroundSource).filter(url=>url&&url!==current&&!launchProductImageProcessedAsset(url)))];
+  if(!originals.length)return current;
+  // An older asset has no reliable angle/source identity. The user selects it.
+  return await launchProductImageChooseOriginal(job,originals,current);
+ }catch{
+  return job.active()?current:'';
+ }
+}
+async function launchProductImageCutout(button){
+ const row=button.closest('.launchProductImageRow'),box=row?.closest('.launchProductImages'),form=box?.closest('form');
+ const input=row?.querySelector('[data-product-image-url]'),inputValue=input?.value.trim()||'',current=launchImportBackgroundSource(inputValue);
+ if(!form||!box||!row||!input)return;
+ if(launchProductImageCutoutPending(form))return;
+ if(!current){launchProductImageCutoutStatus(box,'請先填入有效的圖片網址。',true);return;}
+ const dialog=form.closest('dialog'),identity=launchProductImageCutoutIdentity(form,box),images=JSON.stringify(launchProductImageValues(box));
+ const groupId=typeof launchCurrent==='undefined'?null:launchCurrent?.id;
+ const disabled=[...form.querySelectorAll('button[type="submit"],input[type="submit"],[data-launch-image-cutout]')].map(control=>[control,control.disabled]);
+ const controller=new AbortController();let observer;
+ const job={box,form,row,item:launchProductImageCutoutItem(form,box),canceled:false,done:false,cleaned:false,cancelChoice:null,panel:null};
+ const context=()=>form.isConnected&&row.isConnected&&row.closest('form')===form&&input.isConnected&&input.value.trim()===inputValue&&(!dialog||dialog.open)&&(!dialog||document.getElementById('launchDialog')===dialog)&&(typeof launchCurrent==='undefined'?null:launchCurrent?.id)===groupId&&launchProductImageCutoutIdentity(form,box)===identity&&JSON.stringify(launchProductImageValues(box))===images;
+ job.active=()=>!job.canceled&&!job.done&&context();
+ const cleanup=()=>{
+  if(job.cleaned)return;job.cleaned=true;controller.abort();observer?.disconnect();job.panel?.remove();form.jiwuImageCutouts?.delete(job);
+  for(const [control,previous]of disabled)if(control.isConnected){
+   if(control.matches('[data-launch-image-cutout]'))control.disabled=!launchImportBackgroundSource(control.closest('.launchProductImageRow')?.querySelector('[data-product-image-url]')?.value||'');
+   else control.disabled=previous;
+  }
+  if(button.isConnected){button.textContent='去背';button.removeAttribute('aria-busy');}
+ };
+ job.cancel=message=>{
+  if(job.canceled||job.done)return;job.canceled=true;job.cancelChoice?.();cleanup();
+  if(message&&box.isConnected&&(!dialog||dialog.open))launchProductImageCutoutStatus(box,message);
+ };
+ (form.jiwuImageCutouts??=new Set()).add(job);
+ for(const [control]of disabled)control.disabled=true;
+ button.textContent='去背中…';button.setAttribute('aria-busy','true');
+ dialog?.addEventListener('close',()=>job.cancel(),{signal:controller.signal});
+ const changed=()=>{if(!job.done&&!job.canceled&&!context())job.cancel('圖片或商品資料已變更，已取消這次去背。');};
+ form.addEventListener('input',changed,{capture:true,signal:controller.signal});form.addEventListener('change',changed,{capture:true,signal:controller.signal});
+ observer=new MutationObserver(changed);observer.observe(form,{subtree:true,childList:true});
+ try{
+  const source=await launchProductImageCutoutSource(job,current);
+  if(!source||!job.active())return;
+  launchProductImageCutoutStatus(box,'正在去背，請稍候…');
+  const output=await launchImportBackgroundImage(source,job.active,{force:true});
+  if(!job.active())return;
+  if(!launchImportBackgroundSource(output))throw Error('去背沒有回傳有效圖片');
+  job.done=true;
+  input.value=output;launchProductImageInput(input);
+  launchProductImageCutoutStatus(box,'去背完成，按確定套用。');
+ }catch(error){
+  if(job.active()){
+   const short=typeof window.jiwuShortFailureReason==='function'?window.jiwuShortFailureReason(error):String(error?.message||error||'處理失敗').replace(/https?:\/\/\S+/g,'').slice(0,100);
+   launchProductImageCutoutStatus(box,'去背失敗：'+short+'，已保留原圖。',true);
+  }
+ }finally{job.done=true;cleanup();}
+}
+// launch-product-image-cutout:end
+
 function launchProductImagesMarkup(images=[],fieldName='images',inheritSingle=false){
  images=launchSplitProductImages(images);
  return `<div class="launchProductImages"><span class="launchProductImagesTitle">商品圖片</span><input type="hidden" name="${fieldName}" value="${esc(images.join('、'))}"><div class="launchProductImageRows">${launchProductImageRowsMarkup(images)}</div><div class="launchProductImageTools"><button type="button" class="btn light" onclick="launchProductImageAdd(this)">＋ 新增圖片</button><button type="button" class="btn light" onclick="launchProductImagePaste(this)">批次貼上</button><small>${inheritSingle?'未填圖片網址時使用單抽圖片。':'由上往下排列，拖移調整順序，按確定後套用。'}</small></div></div>`;
@@ -4774,7 +4927,7 @@ function launchProductImageRowsMarkup(images){
 }
 function launchProductImageRow(url,index){
  const safe=launchSafeURL(url);
- return `<div class="launchProductImageRow"><button type="button" class="launchProductImageDragHandle" aria-label="拖移第 ${index+1} 張圖片排序" title="拖移排序，也可用上下方向鍵" onpointerdown="launchProductImageDrag(event)" onkeydown="launchProductImageDragKey(event)">≡</button><div class="launchProductImagePreview"><img src="${safe?launchImage(safe):''}" alt="第 ${index+1} 張商品圖片" ${safe?'':'hidden'} loading="lazy" decoding="async" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span ${safe?'hidden':''}>無預覽</span></div><input type="url" data-product-image-url aria-label="第 ${index+1} 張圖片網址" placeholder="貼上圖片網址" value="${esc(url)}" oninput="launchProductImageInput(this)"><button type="button" class="btn light launchProductImageDelete" aria-label="刪除第 ${index+1} 張圖片" onclick="launchProductImageRemove(this)">刪除</button></div>`;
+ return `<div class="launchProductImageRow"><button type="button" class="launchProductImageDragHandle" aria-label="拖移第 ${index+1} 張圖片排序" title="拖移排序，也可用上下方向鍵" onpointerdown="launchProductImageDrag(event)" onkeydown="launchProductImageDragKey(event)">≡</button><div class="launchProductImagePreview"><img src="${safe?launchImage(safe):''}" alt="第 ${index+1} 張商品圖片" ${safe?'':'hidden'} loading="lazy" decoding="async" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span ${safe?'hidden':''}>無預覽</span></div><input type="url" data-product-image-url aria-label="第 ${index+1} 張圖片網址" placeholder="貼上圖片網址" value="${esc(url)}" oninput="launchProductImageInput(this)"><div class="launchProductImageActions"><button type="button" class="btn light launchProductImageCutout" data-launch-image-cutout aria-label="第 ${index+1} 張圖片去背" onclick="launchProductImageCutout(this)" ${safe?'':'disabled'}>去背</button><button type="button" class="btn light launchProductImageDelete" aria-label="刪除第 ${index+1} 張圖片" onclick="launchProductImageRemove(this)">刪除</button></div></div>`;
 }
 function launchProductImageValues(box){return [...box.querySelectorAll('[data-product-image-url]')].map(input=>input.value.trim());}
 function launchProductImageSync(box){box.querySelector('input[type="hidden"]').value=launchProductImageValues(box).filter(Boolean).join('、');}
@@ -4785,6 +4938,7 @@ function launchProductImageInput(input){
  launchProductImageEdited(input.closest('.launchProductImages'));
  const box=input.closest('.launchProductImages'),row=input.closest('.launchProductImageRow'),img=row.querySelector('img'),placeholder=row.querySelector('.launchProductImagePreview span'),url=launchSafeURL(input.value.trim());
  img.hidden=!url;placeholder.hidden=!!url;if(url)img.src=window.jiwuImageURL?window.jiwuImageURL(url):url;else img.removeAttribute('src');launchProductImageSync(box);
+ const cutout=row.querySelector('[data-launch-image-cutout]');if(cutout)cutout.disabled=!url||!!box.closest('form')?.jiwuImageCutouts?.size;
 }
 function launchProductImageAdd(button){const box=button.closest('.launchProductImages');launchProductImageRender(box,[...launchProductImageValues(box),'']);const input=box.querySelector('.launchProductImageRow:last-child input');input.focus();}
 function launchProductImagePaste(button){
@@ -5107,7 +5261,7 @@ function launchWaitForBulkConnection(dialog,active,delay){
  });
 }
 async function launchProductSubmit(e,index,mode,preparedItems=null){
- e.preventDefault();const form=e.target,group=launchCurrent,f=new FormData(form);
+ e.preventDefault();const form=e.target;if(launchProductImageCutoutPending(form))return;const group=launchCurrent,f=new FormData(form);
  const draftId=form.dataset?.launchDraftId;
  if(draftId){
   index=group?.items.findIndex(item=>item.id===draftId&&item.isDraft)??-1;
@@ -6202,6 +6356,7 @@ const launchImportBackgroundWarning='圖片白底處理未完成：';
 let launchImportBackgroundModule=null;
 let launchImportBackgroundModelTail=Promise.resolve();
 const launchImportBackgroundURLs=new WeakMap();
+const launchImportBackgroundOriginals=new Map();
 
 function launchImportBackgroundSource(value){
   if(typeof value!=='string'||!/^https?:\/\//i.test(value.trim()))return '';
@@ -6416,16 +6571,16 @@ function launchImportBackgroundWhite(canvas,bounds){
   return output.toDataURL('image/png');
 }
 
-async function launchImportBackgroundImage(url,isActive){
+async function launchImportBackgroundImage(url,isActive,options={}){
   const blob=await launchImportBackgroundBlob(url);
   if(!isActive())return '';
   let canvas=await launchImportBackgroundCanvas(blob),bounds=launchImportBackgroundAlpha(canvas,true);
   if(bounds.width<=0||bounds.height<=0)throw Error('圖片沒有可辨識前景');
-  if(bounds.transparentEdge){
+  if(bounds.transparentEdge&&!options.force){
     const cleaned=launchImportBackgroundCleanAlpha(canvas);
     if(!cleaned.removedComponents)return url;
   }else{
-    if(bounds.originalWhite&&!launchImportBackgroundWhiteHasSpeckles(canvas))return url;
+    if(!options.force&&bounds.originalWhite&&!launchImportBackgroundWhiteHasSpeckles(canvas))return url;
     const input=await new Promise((resolve,reject)=>canvas.toBlob(result=>result?resolve(result):reject(Error('圖片無法轉出 PNG')),'image/png'));
     const cutout=await launchImportBackgroundModel(input,isActive);
     if(!isActive())return '';
@@ -6439,6 +6594,8 @@ async function launchImportBackgroundImage(url,isActive){
   if(!isActive())return '';
   const uploaded=await launchPostRequest('launchUpload',{image});
   if(!uploaded?.url||!launchImportBackgroundSource(uploaded.url))throw Error('上傳未回傳圖片網址');
+  launchImportBackgroundOriginals.set(launchImportBackgroundSource(uploaded.url),launchImportBackgroundOriginals.get(url)||url);
+  while(launchImportBackgroundOriginals.size>500)launchImportBackgroundOriginals.delete(launchImportBackgroundOriginals.keys().next().value);
   return uploaded.url;
 }
 
