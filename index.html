@@ -6557,6 +6557,123 @@ function launchImportBackgroundModel(input,isActive){
   return task;
 }
 
+// Recover source-supported product areas only when the model has removed most of the subject.
+function launchImportBackgroundExteriorCandidate(source) {
+  if(source.width<3||source.height<3)return {reliable:false,reason:'圖片尺寸過小'};
+  const ratio = Math.min(1, 800 / Math.max(source.width, source.height));
+  const width = Math.max(1, Math.round(source.width * ratio)), height = Math.max(1, Math.round(source.height * ratio));
+  const sample = document.createElement('canvas'); sample.width = width; sample.height = height;
+  const context = sample.getContext('2d', { willReadFrequently: true });
+  context.drawImage(source, 0, 0, width, height);
+  const data = context.getImageData(0, 0, width, height).data;
+  const count = width * height, residual = new Float32Array(count), sourceEvidence = new Uint8Array(count), borderResiduals = [], backgrounds = [];
+  const median = values => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
+  const band = Math.max(2, Math.round(Math.min(width, height) * .025));
+  for (let y = 0; y < height; y++) {
+    const sides = [0, 1].map(side => [0, 1, 2].map(channel => median(Array.from({ length: band }, (_, x) => data[(y * width + (side ? width - 1 - x : x)) * 4 + channel]))));
+    backgrounds.push(...sides);
+    for (let x = 0; x < width; x++) {
+      const index = y * width + x, weight = x / (width - 1);
+      residual[index] = Math.max(...[0, 1, 2].map(channel => Math.abs(data[index * 4 + channel] - (sides[0][channel] * (1 - weight) + sides[1][channel] * weight))));
+      if (x < band || x >= width - band || y < band || y >= height - band) borderResiduals.push(residual[index]);
+    }
+  }
+  borderResiduals.sort((a, b) => a - b);
+  const borderP99 = borderResiduals[Math.floor(borderResiduals.length * .99)];
+  const backgroundRange = Math.max(...[0, 1, 2].map(channel => Math.max(...backgrounds.map(color => color[channel])) - Math.min(...backgrounds.map(color => color[channel]))));
+  const statistics = { width, height, borderP99, backgroundRange };
+  if (borderP99 > 8 || backgroundRange > 32) return { reliable: false, reason: '外圍背景不夠一致', statistics };
+  const threshold = Math.max(3, Math.min(8, Math.ceil(borderP99 + 2)));
+  const flood = eligible => {
+    const reached = new Uint8Array(count), queue = new Int32Array(count); let end = 0;
+    const offer = index => { if (!reached[index] && eligible(index)) { reached[index] = 1; queue[end++] = index; } };
+    for (let x = 0; x < width; x++) { offer(x); offer((height - 1) * width + x); }
+    for (let y = 0; y < height; y++) { offer(y * width); offer(y * width + width - 1); }
+    for (let cursor = 0; cursor < end; cursor++) {
+      const index = queue[cursor], x = index % width, y = Math.floor(index / width);
+      if (x) offer(index - 1); if (x + 1 < width) offer(index + 1);
+      if (y) offer(index - width); if (y + 1 < height) offer(index + width);
+    }
+    return reached;
+  };
+  const exterior = flood(index => residual[index] <= threshold);
+  let foreground = Uint8Array.from(exterior, value => value ? 0 : 1);
+  // Close small contour gaps before filling their interior; printed artwork is not the object boundary.
+  const radius = Math.max(1, Math.round(Math.min(width, height) * .005));
+  const morph = (input, dilation) => {
+    const output = new Uint8Array(count), stride = width + 1, sums = new Uint32Array((width + 1) * (height + 1));
+    for (let y = 0; y < height; y++) {
+      let row = 0;
+      for (let x = 0; x < width; x++) { row += input[y * width + x]; sums[(y + 1) * stride + x + 1] = sums[y * stride + x + 1] + row; }
+    }
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const left = Math.max(0, x - radius), top = Math.max(0, y - radius), right = Math.min(width, x + radius + 1), bottom = Math.min(height, y + radius + 1);
+      const sum = sums[bottom * stride + right] - sums[top * stride + right] - sums[bottom * stride + left] + sums[top * stride + left];
+      output[y * width + x] = dilation ? Number(sum > 0) : Number(sum === (right - left) * (bottom - top));
+    }
+    return output;
+  };
+  foreground = morph(morph(foreground, true), false);
+  const remainingExterior = flood(index => !foreground[index]);
+  foreground = Uint8Array.from(remainingExterior, value => value ? 0 : 1);
+  // Discard only unsupported background remnants; retain every substantial source-supported component.
+  const labels = new Int32Array(count), queue = new Int32Array(count), components = [null];
+  for (let seed = 0; seed < count; seed++) {
+    if (!foreground[seed] || labels[seed]) continue;
+    const id = components.length; let end = 1, strong = 0, left = width, top = height, right = -1, bottom = -1;
+    labels[seed] = id; queue[0] = seed;
+    for (let cursor = 0; cursor < end; cursor++) {
+      const index = queue[cursor], x = index % width, y = Math.floor(index / width);
+      if (residual[index] >= threshold + 2) strong++;
+      left = Math.min(left, x); right = Math.max(right, x); top = Math.min(top, y); bottom = Math.max(bottom, y);
+      for (let yy = Math.max(0, y - 1); yy <= Math.min(height - 1, y + 1); yy++) for (let xx = Math.max(0, x - 1); xx <= Math.min(width - 1, x + 1); xx++) {
+        const next = yy * width + xx;
+        if (foreground[next] && !labels[next]) { labels[next] = id; queue[end++] = next; }
+      }
+    }
+    components.push({ id, area: end, strong, left, top, width: right - left + 1, height: bottom - top + 1, keep: strong >= Math.max(8, end * .03) && end >= Math.max(8, count * .00005) });
+  }
+  let protectedPixels = 0, evidence = 0, evidenceKept = 0, edgePixels = 0;
+  for (let index = 0; index < count; index++) {
+    if (!components[labels[index]]?.keep) foreground[index] = 0;
+    if (foreground[index]) {
+      protectedPixels++;
+      const x = index % width, y = Math.floor(index / width);
+      if (x < band || x >= width - band || y < band || y >= height - band) edgePixels++;
+    }
+    if (residual[index] >= threshold + 2) { sourceEvidence[index] = 1; evidence++; if (foreground[index]) evidenceKept++; }
+  }
+  const principalComponents = components.slice(1).filter(component => component.keep && component.area >= count * .02);
+  const minimumSourceContrast = Math.min(1, ...principalComponents.map(component => component.strong / component.area));
+  Object.assign(statistics, { threshold, radius, protectedPixels, protectedFraction: protectedPixels / count, edgePixels, evidence, evidenceRetained: evidenceKept / Math.max(1, evidence), minimumSourceContrast, components: components.slice(1) });
+  if (protectedPixels < count * .005 || protectedPixels > count * .85 || edgePixels || evidence < count * .002 || statistics.evidenceRetained < .97 || minimumSourceContrast < .5) return { reliable: false, reason: '無法確認完整商品外輪廓', foreground, sourceEvidence, statistics };
+  const canvas = document.createElement('canvas'); canvas.width = source.width; canvas.height = source.height;
+  const output = canvas.getContext('2d', { willReadFrequently: true }); output.drawImage(source, 0, 0);
+  const image = output.getImageData(0, 0, canvas.width, canvas.height);
+  for (let y = 0; y < canvas.height; y++) for (let x = 0; x < canvas.width; x++) {
+    const sx = Math.min(width - 1, Math.floor((x + .5) * width / canvas.width)), sy = Math.min(height - 1, Math.floor((y + .5) * height / canvas.height));
+    if (!foreground[sy * width + sx]) image.data[(y * canvas.width + x) * 4 + 3] = 0;
+  }
+  output.putImageData(image, 0, 0);
+  return { reliable: true, canvas, foreground, sourceEvidence, statistics };
+}
+
+// Compare the full source-supported body, not output bounds or colorful artwork alone.
+function launchImportBackgroundSubjectRetention(candidate, cutout) {
+  if (!candidate?.foreground || !candidate?.sourceEvidence) return { measurable: false, severeLoss: false };
+  const { width, height } = candidate.statistics, sample = document.createElement('canvas'); sample.width = width; sample.height = height;
+  const context = sample.getContext('2d', { willReadFrequently: true }); context.drawImage(cutout, 0, 0, width, height);
+  const pixels = context.getImageData(0, 0, width, height).data;
+  let expected = 0, kept = 0, evidence = 0, evidenceKept = 0;
+  for (let index = 0; index < candidate.foreground.length; index++) {
+    const opaque = pixels[index * 4 + 3] >= 160;
+    if (candidate.foreground[index]) { expected++; if (opaque) kept++; }
+    if (candidate.sourceEvidence[index]) { evidence++; if (opaque) evidenceKept++; }
+  }
+  const bodyRetained = kept / Math.max(1, expected), sourceEvidenceRetained = evidenceKept / Math.max(1, evidence);
+  return { measurable: true, candidateReliable: candidate.reliable, bodyRetained, sourceEvidenceRetained, expected, kept, evidence, evidenceKept, severeLoss: bodyRetained < .7 && sourceEvidenceRetained < .7 };
+}
+
 function launchImportBackgroundWhite(canvas,bounds){
   if(bounds.width<=0||bounds.height<=0)throw Error('圖片沒有可辨識前景');
   const output=document.createElement('canvas');
@@ -6581,11 +6698,18 @@ async function launchImportBackgroundImage(url,isActive,options={}){
     if(!cleaned.removedComponents)return url;
   }else{
     if(!options.force&&bounds.originalWhite&&!launchImportBackgroundWhiteHasSpeckles(canvas))return url;
+    const sourceCanvas=canvas;
     const input=await new Promise((resolve,reject)=>canvas.toBlob(result=>result?resolve(result):reject(Error('圖片無法轉出 PNG')),'image/png'));
     const cutout=await launchImportBackgroundModel(input,isActive);
     if(!isActive())return '';
     if(!cutout)throw Error('去背沒有回傳圖片');
     canvas=await launchImportBackgroundCanvas(cutout);
+    const protection=launchImportBackgroundExteriorCandidate(sourceCanvas);
+    const retention=launchImportBackgroundSubjectRetention(protection,canvas);
+    if(retention.severeLoss){
+      if(!protection.reliable)throw Error('去背結果可能誤刪商品本體');
+      canvas=protection.canvas;
+    }
     launchImportBackgroundCleanAlpha(canvas);
   }
   bounds=launchImportBackgroundAlpha(canvas);
