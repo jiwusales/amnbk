@@ -6288,7 +6288,7 @@ function launchURLImportHasLineFriendsCard(item){
   return collection.origin==='https://linefriendssquare.jp'&&listed&&!!launchLineFriendsProductImportURL(product.href);
  }catch{return false;}
 }
-function launchURLImportNeedsDetails(item){return !!item&&typeof item==='object'&&!!String(item.url||'').trim()&&!launchURLImportIsPokemonAnnouncement(item.url)&&item.confidence!=='munyu-variant'&&!(item.confidence==='rakuten-product'&&launchRakutenDetailURL(item.url))&&!launchURLImportHasLineFriendsCard(item)&&!(item.confidence==='line-friends-product'&&launchLineFriendsProductImportURL(item.url))&&!((item.confidence==='shopify'&&productInfoIsBibisamaURL(item.url))||(item.confidence==='nintendo'&&productInfoIsNintendoURL(item.url)))&&(['size','code','format','original'].some(key=>item[key]==null||String(item[key]).trim()==='')||launchURLImportNeedsLargeImages(item)||(item.sourceKind==='public-product'&&!launchURLImportImageURLs(item).length));}
+function launchURLImportNeedsDetails(item){return !!item&&typeof item==='object'&&!!String(item.url||'').trim()&&!launchURLImportIsPokemonAnnouncement(item.url)&&item.confidence!=='munyu-variant'&&!(item.confidence==='rakuten-product'&&launchRakutenDetailURL(item.url))&&!launchURLImportHasLineFriendsCard(item)&&!(item.confidence==='line-friends-product'&&launchLineFriendsProductImportURL(item.url))&&!((item.confidence==='shopify'&&productInfoIsBibisamaURL(item.url))||(item.confidence==='nintendo'&&productInfoIsNintendoURL(item.url)))&&(['size','code','format','original'].some(key=>!(key==='format'&&item.variantCount===1)&&(item[key]==null||String(item[key]).trim()===''))||launchURLImportNeedsLargeImages(item)||(item.sourceKind==='public-product'&&!launchURLImportImageURLs(item).length));}
 function launchReuseURLImportCachedItems(data,session){
  const current=(session.items||[]).filter(item=>launchURLImportDetailURL(item.url)),byKey=new Map(current.map(item=>[launchURLImportItemKey(item),item])),byURL=new Map(),counts=new Map();
  for(const item of current){const url=launchURLImportDetailURL(item.url);if(!byURL.has(url))byURL.set(url,[]);byURL.get(url).push(item);}
@@ -6344,7 +6344,7 @@ async function launchEnrichURLImportDetails(data,session,onProgress=()=>{},check
     const ambiguous=generic&&(itemsPerURL.get(url)>1||detail.needsFormat);
     for(const item of targets){
      if(ambiguous){
-      if(item.variantKey&&!missing(item.format)){delete item.needsFormat;continue;}
+      if(item.variantKey&&(item.variantCount===1||!missing(item.format))){delete item.needsFormat;continue;}
       if(missing(item.format))item.needsFormat=true;
       remember(label(item)+'：請確認商品規格後再補對應資料');
       continue;
@@ -6801,8 +6801,8 @@ function launchImportBackgroundExteriorCandidate(source) {
   return { reliable: true, canvas, foreground, sourceEvidence, statistics };
 }
 
-function launchImportBackgroundRectangularCandidate(source, candidate) {
- if(candidate?.reliable||!candidate?.foreground||!candidate?.statistics)return candidate;
+function launchImportBackgroundRectangularCandidate(source, candidate, options={}) {
+ if((candidate?.reliable&&!options.smooth)||!candidate?.foreground||!candidate?.statistics)return candidate;
  const s=candidate.statistics,{width,height}=s,count=width*height;
  const principal=(s.components||[]).filter(part=>part.keep&&part.area>=count*.02);
  if(principal.length!==1||principal[0].area<count*.1||s.borderP99>8||s.backgroundRange>32)return candidate;
@@ -6834,7 +6834,7 @@ function launchImportBackgroundRectangularCandidate(source, candidate) {
   if(mask[index]){const x=index%width,y=Math.floor(index/width);if(x<band||x>=width-band||y<band||y>=height-band)mainEdge++;}
   if(candidate.sourceEvidence?.[index]){evidenceTotal++;if(mask[index])mainEvidence++;}
  }
- if(s.edgePixels>0&&contrast>=.5&&!mainEdge&&s.protectedPixels-end<=Math.max(128,count*.00025)&&mainEvidence/Math.max(1,evidenceTotal)>=.97){
+ if(!options.smooth&&s.edgePixels>0&&contrast>=.5&&!mainEdge&&s.protectedPixels-end<=Math.max(128,count*.00025)&&mainEvidence/Math.max(1,evidenceTotal)>=.97){
   return {...candidate,reliable:true,canvas:materialize(mask),foreground:mask,edgeNoiseRecovery:true,statistics:{...s,protectedPixels:end,protectedFraction:end/count,edgePixels:0,evidenceRetained:mainEvidence/Math.max(1,evidenceTotal),components:s.components.map(part=>({...part,keep:part.id===target.id}))}};
  }
  const points=[];
@@ -6873,12 +6873,21 @@ function launchImportBackgroundRectangularCandidate(source, candidate) {
  diagnostics.edgePixels=edgePixels;diagnostics.evidenceRetained=evidenceKept/Math.max(1,evidence);
  if(edgePixels||protectedPixels>count*.85||diagnostics.evidenceRetained<.97)return {...candidate,rectangularDiagnostics:diagnostics};
  const canvas=document.createElement('canvas');canvas.width=source.width;canvas.height=source.height;
- const output=canvas.getContext('2d',{willReadFrequently:true});output.drawImage(source,0,0);const image=output.getImageData(0,0,canvas.width,canvas.height);
- for(let y=0;y<canvas.height;y++)for(let x=0;x<canvas.width;x++){
-  const sx=Math.min(width-1,Math.floor((x+.5)*width/canvas.width)),sy=Math.min(height-1,Math.floor((y+.5)*height/canvas.height));
-  if(!foreground[sy*width+sx])image.data[(y*canvas.width+x)*4+3]=0;
+ const output=canvas.getContext('2d',{willReadFrequently:true});
+ if(options.smooth){
+  // Render the source-supported contour directly at full resolution. Clipping
+  // antialiases the edge without exposing RGB-zero transparent pixels as a halo.
+  output.save();output.scale(source.width/width,source.height/height);output.beginPath();
+  hull.forEach((point,index)=>index?output.lineTo(point.x,point.y):output.moveTo(point.x,point.y));output.closePath();output.clip();
+  output.setTransform(1,0,0,1,0,0);output.drawImage(source,0,0);output.restore();
+ }else{
+  output.drawImage(source,0,0);const image=output.getImageData(0,0,canvas.width,canvas.height);
+  for(let y=0;y<canvas.height;y++)for(let x=0;x<canvas.width;x++){
+   const sx=Math.min(width-1,Math.floor((x+.5)*width/canvas.width)),sy=Math.min(height-1,Math.floor((y+.5)*height/canvas.height));
+   if(!foreground[sy*width+sx])image.data[(y*canvas.width+x)*4+3]=0;
+  }
+  output.putImageData(image,0,0);
  }
- output.putImageData(image,0,0);
  return {...candidate,reliable:true,canvas,foreground,statistics:{...s,protectedPixels,protectedFraction:protectedPixels/count,edgePixels,evidenceRetained:diagnostics.evidenceRetained},rectangularRecovery:true,rectangularDiagnostics:diagnostics};
 }
 
@@ -6932,7 +6941,7 @@ async function launchImportBackgroundImage(url,isActive,options={}){
     const retention=launchImportBackgroundSubjectRetention(protection,canvas);
     if(retention.severeLoss){
       if(!protection.reliable)throw Error('去背結果可能誤刪商品本體');
-      canvas=protection.canvas;
+      canvas=launchImportBackgroundRectangularCandidate(sourceCanvas,protection,{smooth:true}).canvas;
     }
     launchImportBackgroundCleanAlpha(canvas);
   }
