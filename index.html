@@ -6247,6 +6247,93 @@ async function launchImportBackgroundCanvas(blob){
   }finally{URL.revokeObjectURL(uri);}
 }
 
+// Only alpha is changed here. RGB is never used to erase a white product.
+function launchImportBackgroundCleanPixels(data,width,height){
+  const size=width*height,labels=new Int32Array(size),queue=new Int32Array(size),parts=[null];
+  let largest=null;
+  for(let seed=0;seed<size;seed++){
+    if(labels[seed]||data[seed*4+3]<=8)continue;
+    const part={id:parts.length,area:0,strong:0,mass:0,left:width,right:-1,top:height,bottom:-1};
+    let end=1;queue[0]=seed;labels[seed]=part.id;
+    for(let cursor=0;cursor<end;cursor++){
+      const pixel=queue[cursor],x=pixel%width,y=Math.floor(pixel/width),alpha=data[pixel*4+3];
+      part.area++;part.mass+=alpha;if(alpha>=160)part.strong++;
+      part.left=Math.min(part.left,x);part.right=Math.max(part.right,x);
+      part.top=Math.min(part.top,y);part.bottom=Math.max(part.bottom,y);
+      for(let yy=Math.max(0,y-1);yy<=Math.min(height-1,y+1);yy++)for(let xx=Math.max(0,x-1);xx<=Math.min(width-1,x+1);xx++){
+        const next=yy*width+xx;
+        if(labels[next]||data[next*4+3]<=8)continue;
+        labels[next]=part.id;queue[end++]=next;
+      }
+    }
+    parts.push(part);if(!largest||part.area>largest.area)largest=part;
+  }
+  if(!largest)return {removedComponents:0,removedPixels:0,keptPixels:0,components:0};
+  const anchors=new Uint8Array(parts.length),shortSide=Math.min(width,height);
+  const anchorArea=Math.max(24,Math.min(1024,Math.round(largest.area*.001)));
+  for(const part of parts.slice(1)){
+    const w=part.right-part.left+1,h=part.bottom-part.top+1,long=Math.max(w,h),thin=long/Math.min(w,h);
+    const substantial=part.area>=anchorArea&&(part.strong>=Math.max(8,part.area*.25)||part.area>=largest.area*.08);
+    const solidDetail=part.area>=Math.max(16,Math.round(largest.area*.00015))&&part.strong>=part.area*.7&&long>=Math.max(4,shortSide*.006);
+    const fineCord=thin>=5&&long>=Math.max(8,shortSide*.008);
+    if(part===largest||substantial||solidDetail||fineCord)anchors[part.id]=1;
+  }
+  // Distance to any protected component, including separate products and cords.
+  const margin=Math.max(3,Math.round(shortSide*.01)),far=margin+1,distance=new Uint16Array(size);
+  for(let p=0;p<size;p++)distance[p]=anchors[labels[p]]?0:far;
+  for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+    const p=y*width+x;let d=distance[p];
+    if(x)d=Math.min(d,distance[p-1]+1);
+    if(y){d=Math.min(d,distance[p-width]+1);if(x)d=Math.min(d,distance[p-width-1]+1);if(x+1<width)d=Math.min(d,distance[p-width+1]+1);}
+    distance[p]=d;
+  }
+  for(let y=height-1;y>=0;y--)for(let x=width-1;x>=0;x--){
+    const p=y*width+x;let d=distance[p];
+    if(x+1<width)d=Math.min(d,distance[p+1]+1);
+    if(y+1<height){d=Math.min(d,distance[p+width]+1);if(x)d=Math.min(d,distance[p+width-1]+1);if(x+1<width)d=Math.min(d,distance[p+width+1]+1);}
+    distance[p]=d;
+  }
+  const nearest=new Uint16Array(parts.length);nearest.fill(far);
+  for(let p=0;p<size;p++)if(labels[p])nearest[labels[p]]=Math.min(nearest[labels[p]],distance[p]);
+  const remove=new Uint8Array(parts.length);let removedComponents=0,removedPixels=0,keptPixels=0;
+  for(const part of parts.slice(1)){
+    const tiny=part.area<=Math.max(4,Math.round(size*.000012));
+    const weak=part.mass/part.area<140&&part.strong<part.area*.2&&part.area<=Math.max(12,Math.min(96,Math.round(size*.00003)));
+    if(!anchors[part.id]&&nearest[part.id]>margin&&(tiny||weak)){
+      remove[part.id]=1;removedComponents++;removedPixels+=part.area;
+    }else keptPixels+=part.area;
+  }
+  for(let p=0;p<size;p++)if(remove[labels[p]]||data[p*4+3]<=8)data[p*4+3]=0;
+  return {removedComponents,removedPixels,keptPixels,components:parts.length-1};
+}
+
+function launchImportBackgroundCleanAlpha(canvas){
+  const context=canvas.getContext('2d',{willReadFrequently:true});
+  if(!context)throw Error('瀏覽器無法清理圖片背景');
+  const image=context.getImageData(0,0,canvas.width,canvas.height);
+  const result=launchImportBackgroundCleanPixels(image.data,canvas.width,canvas.height);
+  context.putImageData(image,0,0);
+  if(!result.keptPixels)throw Error('圖片沒有可辨識前景');
+  if(result.keptPixels<Math.max(12,Math.round(canvas.width*canvas.height*.00005)))throw Error('無法確認完整商品主體');
+  return result;
+}
+
+function launchImportBackgroundWhiteHasSpeckles(canvas){
+  const ratio=Math.min(1,400/Math.max(canvas.width,canvas.height)),sample=document.createElement('canvas');
+  sample.width=Math.max(1,Math.round(canvas.width*ratio));sample.height=Math.max(1,Math.round(canvas.height*ratio));
+  const context=sample.getContext('2d',{willReadFrequently:true});
+  if(!context)return true;
+  context.drawImage(canvas,0,0,sample.width,sample.height);
+  const image=context.getImageData(0,0,sample.width,sample.height);
+  for(let p=0;p<image.data.length;p+=4){
+    const minimum=Math.min(image.data[p],image.data[p+1],image.data[p+2]);
+    image.data[p+3]=minimum>=248?0:Math.min(255,(248-minimum)*12+32);
+  }
+  // Contrast is only a quality check: it never edits the source RGB or alpha.
+  const result=launchImportBackgroundCleanPixels(image.data,sample.width,sample.height);
+  return result.removedComponents>=3||result.removedPixels>=Math.max(12,Math.round(sample.width*sample.height*.00015));
+}
+
 function launchImportBackgroundOriginalWhite(data,width,height){
   const columns=Math.min(112,width),rows=Math.min(112,height);
   if(columns<3||rows<3)return false;
@@ -6309,7 +6396,7 @@ function launchImportBackgroundModel(input,isActive){
       .catch(error=>{launchImportBackgroundModule=null;throw error;});
     const {removeBackground}=await launchImportBackgroundModule;
     if(!isActive())return null;
-    return removeBackground(input,{model:'small',output:{format:'image/png',quality:1}});
+    return removeBackground(input,{model:'isnet_fp16',output:{format:'image/png',quality:1}});
   });
   launchImportBackgroundModelTail=task.catch(()=>{});
   return task;
@@ -6334,12 +6421,18 @@ async function launchImportBackgroundImage(url,isActive){
   if(!isActive())return '';
   let canvas=await launchImportBackgroundCanvas(blob),bounds=launchImportBackgroundAlpha(canvas,true);
   if(bounds.width<=0||bounds.height<=0)throw Error('圖片沒有可辨識前景');
-  if(bounds.originalWhite||bounds.transparentEdge)return url;
-  const input=await new Promise((resolve,reject)=>canvas.toBlob(result=>result?resolve(result):reject(Error('圖片無法轉出 PNG')),'image/png'));
-  const cutout=await launchImportBackgroundModel(input,isActive);
-  if(!isActive())return '';
-  if(!cutout)throw Error('去背沒有回傳圖片');
-  canvas=await launchImportBackgroundCanvas(cutout);
+  if(bounds.transparentEdge){
+    const cleaned=launchImportBackgroundCleanAlpha(canvas);
+    if(!cleaned.removedComponents)return url;
+  }else{
+    if(bounds.originalWhite&&!launchImportBackgroundWhiteHasSpeckles(canvas))return url;
+    const input=await new Promise((resolve,reject)=>canvas.toBlob(result=>result?resolve(result):reject(Error('圖片無法轉出 PNG')),'image/png'));
+    const cutout=await launchImportBackgroundModel(input,isActive);
+    if(!isActive())return '';
+    if(!cutout)throw Error('去背沒有回傳圖片');
+    canvas=await launchImportBackgroundCanvas(cutout);
+    launchImportBackgroundCleanAlpha(canvas);
+  }
   bounds=launchImportBackgroundAlpha(canvas);
   if(!bounds.transparent)throw Error('去背沒有產生透明區域');
   const image=launchImportBackgroundWhite(canvas,bounds);
