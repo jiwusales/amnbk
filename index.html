@@ -4034,7 +4034,7 @@ function jiwuMainBodySize(value){
 }
 function launchNormalizeDotstSize(url,value){if(/ø/i.test(value)||!/^https:\/\/(?:www\.)?dot-st\.com\//i.test(String(url||'')))return value;const mainBody=jiwuMainBodySize(value);if(mainBody)return mainBody;const text=String(value||'');if(!/たて|よこ/.test(text))return value;const parts=[...text.matchAll(/(?:\(本体\)|（本体）)?(?:たて|よこ)\s*(\d+(?:\.\d+)?)/g)];return parts.length>=2?parts.map(part=>String(Number((Number(part[1])*10).toFixed(3)))).join('x'):value;}
 function launchPokemonSizeFormat(value){const text=String(value||'').normalize('NFKC').trim().toUpperCase().replace(/^(?:サイズ|SIZE)\s*[:：]?\s*/,'').replace(/(?:號|号|碼|码|サイズ)$/,'').trim();return /^[ML]$/.test(text)?text:'';}
-function launchGrabNeedsData(item){const empty=value=>value==null||String(value).trim()==='';return productInfoMetalboxNeedsImages(item)||(/^https:\/\/www\.pokemoncenter-online\.com\//i.test(String(item.url||''))&&!!launchPokemonSizeFormat(item.format))||empty(item.japaneseName)||empty(item.code)||empty(item.original)||empty(item.size)||!Array.isArray(item.images)||!item.images.some(image=>!empty(image));}
+function launchGrabNeedsData(item){const empty=value=>value==null||String(value).trim()==='';return productInfoMetalboxNeedsImages(item)||(/^https:\/\/www\.pokemoncenter-online\.com\//i.test(String(item.url||''))&&!!launchPokemonSizeFormat(item.format))||empty(item.japaneseName)||(!launchApparelHasField(item,'code')&&empty(item.code))||(!launchApparelHasField(item,'original')&&empty(item.original))||empty(item.size)||!Array.isArray(item.images)||!item.images.some(image=>!empty(image));}
 function launchGrab(){return launchRun(async()=>{
  const pending=launchCurrent.items.filter(launchGrabNeedsData),targets=pending.filter(item=>String(item.url||'').trim()),noURL=pending.length-targets.length;
  if(!targets.length){launchMessage=pending.length?'缺資料的商品尚未填商品網址，請先補上網址':'商品資料已完整，無需抓取';return;}
@@ -4201,7 +4201,7 @@ function launchMultiProductFromInfo(row,info,nameOverride=''){
  const name=String(nameOverride||info.name||(!tmall&&info.japaneseName)||'').trim();
  if(!name||launchSafeURL(name))throw Error('未讀取到商品名稱，請填寫名稱後重試');
  if(!tmall&&info.needsFormat)throw Error('此商品有多種格式，請先填寫單抽或抱盒');
- return {...row,name,role:String(info.role||''),roleIsAtomic:true,amount:String(info.original||''),size:String(info.size||''),format:tmall?'':String(info.format||''),url:info.url||'',japaneseName:tmall?'':String(info.japaneseName||''),code:String(info.code||''),kind:String(info.kind||''),images:(Array.isArray(info.images)?info.images:String(info.image||'').split(/[、\s]+/)).filter(url=>launchSafeURL(url)).slice(0,1)};
+ return {...row,name,role:String(info.role||''),roleIsAtomic:true,amount:String(info.original||''),size:String(info.size||''),format:tmall?'':String(info.format||''),url:info.url||'',japaneseName:tmall?'':String(info.japaneseName||''),code:String(info.code||''),kind:String(info.kind||''),...(info.apparelOptions?{apparelOptions:launchApparelMetadata(info)}:{}),images:(Array.isArray(info.images)?info.images:String(info.image||'').split(/[、\s]+/)).filter(url=>launchSafeURL(url)).slice(0,1)};
 }
 async function launchReadMultiProducts(value,start=0,onProgress=()=>{},resume=new Map(),isActive=()=>true){
  const rows=launchParseMultiProducts(value,{munyuNameOnPreviousLine:true,rakutenNameOnPreviousLine:true});
@@ -4293,7 +4293,15 @@ async function launchReadMultiProducts(value,start=0,onProgress=()=>{},resume=ne
  Object.defineProperties(products,{importWarnings:{value:[...warnings]},munyuCanvasProductIds:{value:munyuCanvasProductIds},rakutenCanvasProductIds:{value:rakutenCanvasProductIds}});
  return products;
 }
-function launchNormalizeProductSpec(size,format,item={}){const spec=jiwuSplitProductSpec(size,format);return {format:spec.format,size:(productInfoIsBibisamaSockURL(item.url)||productInfoIsNintendoSock(item))?productInfoNormalizeEnteredSize(spec.size,item.url,item):launchFormatProductSize(spec.size,item)};}
+function launchApparelMetadata(item){const value=item?.apparelOptions;return value&&Array.isArray(value.variants)&&value.variants.length?structuredClone(value):null;}
+function launchApparelMetadataMerge(next,previous){
+ const value=launchApparelMetadata({apparelOptions:next});if(!value)return null;
+ const prices=new Map((previous?.variants||[]).map(variant=>[String(variant.variantId),variant.price]));
+ value.variants=value.variants.map(variant=>prices.get(String(variant.variantId))?{...variant,price:prices.get(String(variant.variantId))}:variant);return value;
+}
+function launchApparelHasField(item,field){const variants=item?.apparelOptions?.variants;return Array.isArray(variants)&&variants.length&&variants.every(variant=>String(variant[field==='code'?'sku':'original']||variant[field]||'').trim());}
+function launchApparelURLKey(value){try{const url=new URL(value),handle=url.pathname.match(/\/products\/([^/]+)/)?.[1];return handle?url.origin+'/products/'+handle:url.origin+url.pathname;}catch{return '';}}
+function launchNormalizeProductSpec(size,format,item={}){if(item.apparelOptions)return {format:String(format??'').trim(),size:String(size??'').trim()};const spec=jiwuSplitProductSpec(size,format);return {format:spec.format,size:(productInfoIsBibisamaSockURL(item.url)||productInfoIsNintendoSock(item))?productInfoNormalizeEnteredSize(spec.size,item.url,item):launchFormatProductSize(spec.size,item)};}
 // Compact physical measurements only; preserve unsupported specifications for the existing formatter.
 function jiwuCompactProductSize(value,item={}){
  const original=String(value??'').trim();if(!original)return '';
@@ -4369,7 +4377,7 @@ function launchExpandMultiProducts(rows,start=0,munyuCanvasProductIds=null,rakut
   // Scraped roles are complete names; only manual shorthand expands on spaces.
   const roles=role?(row.roleIsAtomic?[role]:role.split(/\s+/u)):[''];
   for(const value of roles){
-   const product={id:launchId(),name,role:value,url,images:row.images?[...row.images]:[],code:row.code||'',japaneseName:row.japaneseName||'',kind:row.kind||'',original:amount,price:'',...launchNormalizeProductSpec(String(row.size||'').trim(),row.format||'',row),note:'',stockQuantity:'',panel:launchPanelIndex,visible:row.munyuCanvasProduct===true||row.rakutenCanvasProduct===true||start+products.length<31,showCost:true,scale:1};
+   const product={id:launchId(),name,role:value,url,images:row.images?[...row.images]:[],code:row.code||'',japaneseName:row.japaneseName||'',kind:row.kind||'',original:amount,price:'',...launchNormalizeProductSpec(String(row.size||'').trim(),row.format||'',row),note:'',stockQuantity:'',panel:launchPanelIndex,visible:row.munyuCanvasProduct===true||row.rakutenCanvasProduct===true||start+products.length<31,showCost:true,scale:1,...(row.apparelOptions?{apparelOptions:launchApparelMetadata(row)}:{})};
    products.push(product);
    if(row.munyuCanvasProduct)munyuCanvasProductIds?.add(product.id);
    if(row.rakutenCanvasProduct)rakutenCanvasProductIds?.add(product.id);
@@ -4590,7 +4598,7 @@ function productInfoNormalizeEnteredSize(value,url,item={}){
 function productInfoAutomaticFields(item,keys){return productInfoIsTmallURL(item?.url)?keys.filter(key=>!['japaneseName','format'].includes(key)):keys;}
 function launchProductInfoMissingFields(item){
  const fields=productInfoIsTmallURL(item.url)?['code','original']:['code','size','japaneseName','original'];
- return fields.filter(field=>!String(item[field]??'').trim());
+ return fields.filter(field=>!(['code','original'].includes(field)&&launchApparelHasField(item,field))&&!String(item[field]??'').trim());
 }
 function productInfoSyncJapanesePlaceholder(form,url){const input=form?.querySelector('[name=japaneseName],#inventoryEditJapaneseName,#inventoryAddJapaneseName');if(!input)return;if(input.dataset.productInfoPlaceholder===undefined)input.dataset.productInfoPlaceholder=input.getAttribute('placeholder')||'';input.placeholder=productInfoIsTmallURL(url)?'選填，可手動填寫':input.dataset.productInfoPlaceholder;}
 function productInfoSanrioNeedsImage(item){
@@ -4652,6 +4660,7 @@ function launchAutoProductInfo(form,{expandMunyu=false}={}){
  };
  const read=(fromSubmit=false)=>{
   const item={url:launchProductFormURL(form),...Object.fromEntries(['original','code','format','size','japaneseName','role'].map(key=>[key,String(form.elements.namedItem(key)?.value||'').trim()]))};
+  if(form.jiwuApparelOptions&&launchApparelURLKey(form.jiwuApparelSourceURL)===launchApparelURLKey(item.url))item.apparelOptions=launchApparelMetadata({apparelOptions:form.jiwuApparelOptions});
   const key=JSON.stringify(item);
   if(productInfoIsNaganoAnnouncementURL(item.url)||item.url===unsupportedURL||fromSubmit&&reportedFailure===lookupKey())return null;
   item.original=launchOriginalForStorage(item.original);
@@ -4680,6 +4689,7 @@ function launchAutoProductInfo(form,{expandMunyu=false}={}){
   const url=launchProductFormURL(form),tmall=productInfoIsTmallURL(url),abema=/^https:\/\/contents-abema\.com\/chiikawa-christmas-market\/goods\/md\d+\/?(?:[?#]|$)/i.test(url),code=form.elements.namedItem('code'),size=form.elements.namedItem('size'),format=form.elements.namedItem('format'),original=form.elements.namedItem('original'),japaneseName=form.elements.namedItem('japaneseName'),current=++ticket;
   productInfoSyncJapanesePlaceholder(form,url);
   if(size)size.value=productInfoNormalizeEnteredSize(launchNormalizeDotstSize(url,size.value),url,productInfoFormItem(form));
+  if(form.jiwuApparelOptions&&launchApparelURLKey(form.jiwuApparelSourceURL)===launchApparelURLKey(url)&&!needsImage(url)&&!launchProductInfoMissingFields({apparelOptions:form.jiwuApparelOptions,code:code?.value,original:original?.value,size:size?.value,japaneseName:japaneseName?.value,url}).length)return;
   if(!/^https?:\/\//i.test(url)||(!String(code?.value||'').trim()&&!size))return;
   if(tmall&&!launchProductInfoMissingFields({url,code:code?.value,original:original?.value}).length){form.querySelector('[data-auto-product-info]')?.remove();return;}
   if(!needsImage(url)&&!productInfoMetalboxNeedsImages({url,images:form.elements.namedItem('images')?.value||''})&&String(code?.value||'').trim()&&String(size?.value||'').trim()&&(tmall||String(japaneseName?.value||'').trim())&&String(original?.value||'').trim()&&!(/^https:\/\/www\.pokemoncenter-online\.com\//i.test(url)&&launchPokemonSizeFormat(format?.value)))return;
@@ -4694,6 +4704,7 @@ function launchAutoProductInfo(form,{expandMunyu=false}={}){
   const pending=request.then(async data=>{
    if(!stillCurrent())return;
    const generic=data.item?.sourceKind==='public-product';
+   if(data.item?.apparelOptions){form.jiwuApparelOptions=launchApparelMetadataMerge(data.item.apparelOptions,form.jiwuApparelOptions);form.jiwuApparelSourceURL=url;}
    for(const [field,control] of [['code',code],['original',original],['format',format],['size',size],['japaneseName',japaneseName]]){
     const value=field==='original'?productInfoLaunchOriginal(data.item):data.item?.[field];
     if(control&&!(tmall&&['japaneseName','format'].includes(field))&&!(field==='format'&&formatTouched)&&(!String(control.value||'').trim()||(field==='japaneseName'&&abema&&/^[（(]\s*税込\s*[）)]$/.test(String(control.value||'').trim()))||(data.item?.selectedFormat&&['code','size'].includes(field)&&String(control.value||'')===requestedValues[field]))&&value)control.value=field==='original'?launchOriginalInputValue(value):value;
@@ -5260,6 +5271,7 @@ function launchProductDialog(index=-1,mode='single'){
    form.dataset.launchNewSingleProduct='';
    form.jiwuNewProductFields=index<0?{}:{group:launchCurrent,item:p};
   }
+  if(p.apparelOptions){form.jiwuApparelOptions=launchApparelMetadata(p);form.jiwuApparelSourceURL=p.url;}
   if(draw)form.jiwuDrawEdit={group:launchCurrent,itemId:p.id,peerId:draw.peer?.id||'',type:draw.type};
   else if(form.jiwuNewProductFields&&p.kind==='抽抽')launchSwitchNewProductFields(form,'抽抽');
   launchAutoProductInfo(form,{expandMunyu:index<0});launchSuggestFormKind(form);void launchLoadProductKinds(root);launchLoadPriceHistory();
@@ -5360,6 +5372,7 @@ async function launchCompleteProductInfo(groupId,submitted,pending,fillImage=fal
    }
   }
   let changed=false,imagesChanged=false;
+  if(data.item.apparelOptions){const options=launchApparelMetadataMerge(data.item.apparelOptions,item.apparelOptions);if(JSON.stringify(options)!==JSON.stringify(item.apparelOptions)){item.apparelOptions=options;changed=true;}}
   for(const field of productInfoAutomaticFields(item,['code','original','format','size','japaneseName'])){
    const current=String(item[field]??''),before=String(submitted[field]??'');
    const value=field==='original'?productInfoLaunchOriginal(data.item):data.item[field];
@@ -5463,6 +5476,8 @@ async function launchProductSubmit(e,index,mode,preparedItems=null){
   finally{dialog?.removeEventListener('close',cancel);delete form.dataset.multiReading;if(input)input.readOnly=false;if(submit){submit.disabled=false;submit.textContent=originalText;}}
  }
  else if(mode==='single'){const p=editingDraw?{...group.items[index],...Object.fromEntries(f)}:Object.fromEntries(f);
+ const apparel=form.jiwuApparelOptions||group.items[index]?.apparelOptions,apparelURL=form.jiwuApparelSourceURL||group.items[index]?.url;
+ if(apparel&&launchApparelURLKey(apparelURL)===launchApparelURLKey(p.url))p.apparelOptions=launchApparelMetadata({apparelOptions:apparel});
  if(drawForm&&ordinaryKind){
   if(editingDraw&&drawForm.type==='box'){
    p.url=String(p.url||'').trim()||group.items[index].url||drawPeer?.url||'';
@@ -5755,7 +5770,7 @@ function launchChooseOtherChannel(index){
  document.body.append(dialog);
  dialog.showModal();
 }
-function launchOriginalPriceLabel(item){const raw=String(item?.original??'').trim();if(!raw)return '—';const usd=launchUSDOriginal(raw);if(usd)return '$'+usd;if(launchIsRMB(item))return raw;if(/^[¥￥]/.test(raw))return raw.replace(/^[¥￥]\s*/,'¥');return /^[\d,]+(?:\.\d+)?$/.test(raw)?'¥'+raw:raw;}
+function launchOriginalPriceLabel(item){const values=(item?.apparelOptions?.variants||[]).map(v=>Number(v.original)).filter(v=>Number.isFinite(v)&&v>0);if(!String(item?.original??'').trim()&&values.length)return '¥'+Math.min(...values)+(Math.min(...values)===Math.max(...values)?'':'～'+Math.max(...values));const raw=String(item?.original??'').trim();if(!raw)return '—';const usd=launchUSDOriginal(raw);if(usd)return '$'+usd;if(launchIsRMB(item))return raw;if(/^[¥￥]/.test(raw))return raw.replace(/^[¥￥]\s*/,'¥');return /^[\d,]+(?:\.\d+)?$/.test(raw)?'¥'+raw:raw;}
 function launchListNamePrice(p,i){
  const content=`${launchKindSelect(p,i)}${launchProductOrderInput(p,i)}<button class="launchAllEdit" type="button" onclick="launchProductDialog(${i})"><span class="launchAllProductName">${esc(launchDisplayName(p))}</span></button><span class="launchListPrices"><span class="launchListOriginal" aria-label="原價">${esc(launchOriginalPriceLabel(p))}${launchUsdReferenceMarkup(p.original)}</span><span class="launchListPrice" aria-label="售價">$${esc(String(p.price??'').replace(/^\$/,''))}</span></span>`;
  if(launchCurrent.status!=='最新開團')return `<div class="launchListNamePrice">${content}</div>`;
@@ -6288,7 +6303,7 @@ function launchURLImportHasLineFriendsCard(item){
   return collection.origin==='https://linefriendssquare.jp'&&listed&&!!launchLineFriendsProductImportURL(product.href);
  }catch{return false;}
 }
-function launchURLImportNeedsDetails(item){return !!item&&typeof item==='object'&&!!String(item.url||'').trim()&&!launchURLImportIsPokemonAnnouncement(item.url)&&item.confidence!=='munyu-variant'&&!(item.confidence==='rakuten-product'&&launchRakutenDetailURL(item.url))&&!launchURLImportHasLineFriendsCard(item)&&!(item.confidence==='line-friends-product'&&launchLineFriendsProductImportURL(item.url))&&!((item.confidence==='shopify'&&productInfoIsBibisamaURL(item.url))||(item.confidence==='nintendo'&&productInfoIsNintendoURL(item.url)))&&(['size','code','format','original'].some(key=>!(key==='format'&&item.variantCount===1)&&(item[key]==null||String(item[key]).trim()===''))||launchURLImportNeedsLargeImages(item)||(item.sourceKind==='public-product'&&!launchURLImportImageURLs(item).length));}
+function launchURLImportNeedsDetails(item){return !!item&&typeof item==='object'&&!!String(item.url||'').trim()&&!launchURLImportIsPokemonAnnouncement(item.url)&&item.confidence!=='munyu-variant'&&!(item.confidence==='rakuten-product'&&launchRakutenDetailURL(item.url))&&!launchURLImportHasLineFriendsCard(item)&&!(item.confidence==='line-friends-product'&&launchLineFriendsProductImportURL(item.url))&&!((item.confidence==='shopify'&&productInfoIsBibisamaURL(item.url))||(item.confidence==='nintendo'&&productInfoIsNintendoURL(item.url)))&&(['size','code','format','original'].some(key=>!(key==='format'&&item.variantCount===1)&&!(['code','original'].includes(key)&&launchApparelHasField(item,key))&&(item[key]==null||String(item[key]).trim()===''))||launchURLImportNeedsLargeImages(item)||(item.sourceKind==='public-product'&&!launchURLImportImageURLs(item).length));}
 function launchReuseURLImportCachedItems(data,session){
  const current=(session.items||[]).filter(item=>launchURLImportDetailURL(item.url)),byKey=new Map(current.map(item=>[launchURLImportItemKey(item),item])),byURL=new Map(),counts=new Map();
  for(const item of current){const url=launchURLImportDetailURL(item.url);if(!byURL.has(url))byURL.set(url,[]);byURL.get(url).push(item);}
