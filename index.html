@@ -1706,13 +1706,7 @@ body[data-page="ship"] .page{height:calc(100dvh - 114px)}
 @media(min-width:601px){.launchProductImageActions{flex-direction:row;gap:4px;align-items:center}}
 .launchProductImageStatus{margin:8px 0 0;font-size:12px;line-height:1.5;color:#666;overflow-wrap:anywhere}
 .launchProductImageStatus[data-error="true"]{color:#b44438}
-.launchProductImageSources{margin-top:10px;padding:10px;border:1px solid #ded8d0;border-radius:9px;background:#faf8f5;min-width:0}
-.launchProductImageSources>p{margin:0 0 8px;font-size:13px}
-.launchProductImageSourceGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(86px,1fr));gap:8px;max-height:240px;overflow:auto}
-.launchProductImageSourceGrid>.launchProductImageSource{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:0;margin:0;padding:6px;font-size:12px}
-.launchProductImageSource>img{display:block;width:100%;height:74px;object-fit:contain;background:#fff;border-radius:5px}
-.launchProductImageSourceActions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
-.launchProductImageSourceActions>.btn{font-size:12px;padding:6px 8px;margin:0}
+.launchProductImages>[data-launch-cutout-cancel]{margin-top:6px;padding:5px 9px;font-size:12px}
 </style>
 </head>
 <body>
@@ -4263,7 +4257,7 @@ async function launchReadMultiProducts(value,start=0,onProgress=()=>{},resume=ne
     }
     entry.detailsReady=true;
     if(!entry.imagesReady){
-     await launchValidateURLImportImages(data,data.munyuPreviewImages?{}:null,(done,total,phase)=>onProgress(done,total,phase==='白底'?'白底圖片':'圖片'),isActive);
+     await launchValidateURLImportImages(data,data.munyuPreviewImages?{}:null,(done,total,phase)=>onProgress(done,total,'圖片'),isActive);
      checkActive();
      entry.imagesReady=true;
     }
@@ -4286,10 +4280,7 @@ async function launchReadMultiProducts(value,start=0,onProgress=()=>{},resume=ne
  }
  const munyuCanvasProductIds=new Set(),rakutenCanvasProductIds=new Set();
  const products=launchExpandMultiProducts(expanded,start,munyuCanvasProductIds,rakutenCanvasProductIds);
- const previews=new Map([...resume.values()].flatMap(entry=>Object.entries(entry.data?.munyuPreviewImages||{})));
- const missingImages=await launchHostMunyuImages(products,previews,isActive,(done,total)=>onProgress(done,total,'圖片備份'));
  checkActive();
- if(missingImages)warnings.add(`有 ${missingImages} 張むにゅぐるみ商品圖暫時無法備份，已保留原圖網址。`);
  Object.defineProperties(products,{importWarnings:{value:[...warnings]},munyuCanvasProductIds:{value:munyuCanvasProductIds},rakutenCanvasProductIds:{value:rakutenCanvasProductIds}});
  return products;
 }
@@ -4612,15 +4603,9 @@ function productInfoPublicImages(item){
  return [...new Set(urls.map(launchSafeURL).filter(Boolean))];
 }
 async function productInfoPrepareImages(item,images,owner,onProgress,isActive){
- if(!images.length||!isActive())return {images:[],warning:''};
- const source={name:item?.name||item?.japaneseName,images:[...images]};
- const data={items:[source]};
- await launchPrepareURLImportBackgrounds(data,owner,onProgress,isActive);
- if(!isActive())return {images:[],warning:''};
- const failure=data.warnings?.[0];
- const reason=failure?.match(/（([^（）]*)，可再次讀取重試）$/)?.[1];
- return {images:source.images,warning:failure?'白底處理未完成，已保留原圖'+(reason?'（'+reason+'）':''):''};
+ return {images:isActive()?[...images]:[],warning:''};
 }
+
 function productInfoLaunchOriginal(item){
  const parsed=String(item?.sourceOriginal??'').trim();
  if(item?.sourceKind==='public-product'&&item.currency==='USD'&&/^\d+(?:\.\d+)?$/.test(parsed))return item.original||launchOriginalForStorage('USD'+parsed);
@@ -4720,7 +4705,7 @@ function launchAutoProductInfo(form,{expandMunyu=false}={}){
     const official=special&&!form.jiwuManualImageURL?(!abema&&Array.isArray(data.item?.images)?data.item.images:[data.item?.image]).map(launchSafeURL).filter(Boolean):[];
     const sanrio=productInfoSanrioNeedsImage({url,images:imagesControl?.value});
     const candidates=metalbox.length?metalbox:official.length?official:generic?productInfoPublicImages(data.item):sanrio?[launchSafeURL(data.item?.image)].filter(Boolean):[];
-    const prepared=await productInfoPrepareImages(data.item,candidates,form,()=>{message.textContent='正在處理商品圖片白底…';},canFillImage);
+    const prepared=await productInfoPrepareImages(data.item,candidates,form,()=>{message.textContent='正在讀取商品圖片…';},canFillImage);
     if(!stillCurrent())return;
     if(prepared.images.length&&canFillImage()){
      launchProductImageRender(imagesBox,prepared.images);
@@ -4792,6 +4777,7 @@ function launchFinishProductEditor(render=false){
  }
 }
 // launch-product-image-cutout:start
+// Manual image editing: keep official image URLs until an uploaded result is returned.
 function launchProductImageCutoutStatus(box,message,error=false){
  let status=box.querySelector('[data-launch-cutout-status]');
  if(!status){status=document.createElement('p');status.dataset.launchCutoutStatus='';status.className='launchProductImageStatus';status.setAttribute('role','status');status.setAttribute('aria-live','polite');box.append(status);}
@@ -4810,7 +4796,7 @@ function launchProductImageCutoutItem(form,box){
  const draw=form.jiwuDrawEdit;
  const product=peer&&draw&&typeof launchCurrent!=='undefined'?launchCurrent?.items?.find(item=>item.id===draw.peerId):null;
  const url=peer?(read('drawPeerUrl')||read('url')):launchProductFormURL(form);
- return {url,name:read('name'),role:read('role'),format:peer?(product?.format||(draw?.type==='single'?'抱盒':'單抽')):read('format'),code:peer?read('drawPeerCode'):read('code'),original:peer?read('drawPeerOriginal'):read('original'),size:read('size')};
+ return {url,role:read('role'),format:peer?(product?.format||(draw?.type==='single'?'抱盒':'單抽')):read('format'),code:peer?read('drawPeerCode'):read('code')};
 }
 function launchProductImageCutoutIdentity(form,box){
  const item=launchProductImageCutoutItem(form,box);
@@ -4821,253 +4807,85 @@ function launchProductImageCutoutIdentity(form,box){
  const product=typeof launchCurrent==='undefined'?null:targetId?launchCurrent?.items?.find(item=>item.id===targetId):index>=0?launchCurrent?.items?.[index]:null;
  return JSON.stringify([item.url,item.role,item.format,item.code,form.dataset.launchDraftId||'',product?.id||'',product?.url||'',product?.format||'',product?.role||'',product?.images||[],form.jiwuDrawEdit?.type||'',form.jiwuDrawEdit?.itemId||'',form.jiwuDrawEdit?.peerId||'']);
 }
-function launchProductImageOriginalSource(value){
- let url=launchImportBackgroundSource(value),visited=new Set();
- if(typeof launchImportBackgroundOriginals==='undefined')return url;
- for(let i=0;i<8;i++){
-  const next=launchImportBackgroundSource(launchImportBackgroundOriginals.get(url));
-  if(!next||next===url||visited.has(next))break;
-  visited.add(url);url=next;
- }
- return url;
+function launchProductImageToolSource(value){
+ try{const url=new URL(String(value||'').trim());return /^https?:$/.test(url.protocol)&&!url.username&&!url.password?url.href:'';}catch{return '';}
 }
-function launchProductImageProcessedAsset(value){
+async function launchProductImageToolData(url){
  try{
-  const url=new URL(value),same=url.origin===location.origin;
-  const own=['jiwu-mac-relay.jiwusales.workers.dev','jiwu-api.eu1.netbird.services','127.0.0.1','localhost','192.168.1.106','100.123.199.121'].includes(url.hostname);
-  return (same||own)&&/(?:\/functions\/v1\/jiwu-admin-test)?\/assets\/[a-f0-9-]{36}$/i.test(url.pathname);
- }catch{return false;}
+  const response=await fetch(url,{mode:'cors',credentials:'omit',signal:typeof AbortSignal.timeout==='function'?AbortSignal.timeout(15000):undefined});
+  if(!response.ok)throw Error('HTTP '+response.status);
+  const blob=await response.blob();
+  if(!blob.size||!blob.type.startsWith('image/'))throw Error('網址未回傳圖片');
+  const dataUrl=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error('圖片讀取失敗'));reader.readAsDataURL(blob);});
+  return {dataUrl};
+ }catch{return launchFetchExportImage(url);}
 }
-function cutoutMatchSample(canvas, limit = 192) {
-  const ratio = Math.min(1, limit / Math.max(canvas.width, canvas.height));
-  const sample = document.createElement('canvas');
-  sample.width = Math.max(1, Math.round(canvas.width * ratio));
-  sample.height = Math.max(1, Math.round(canvas.height * ratio));
-  const context = sample.getContext('2d', {willReadFrequently: true});
-  context.drawImage(canvas, 0, 0, sample.width, sample.height);
-  return {width: sample.width, height: sample.height, data: context.getImageData(0, 0, sample.width, sample.height).data};
-}
-
-function cutoutMatchPixel(data, offset) {
-  if (data[offset + 3] < 250) return null;
-  const r = data[offset], g = data[offset + 1], b = data[offset + 2];
-  const maximum = Math.max(r, g, b), minimum = Math.min(r, g, b), chroma = maximum - minimum;
-  if (chroma >= 40 && chroma / Math.max(1, maximum) >= .22) {
-    let hue = maximum === r ? ((g - b) / chroma + 6) % 6 : maximum === g ? (b - r) / chroma + 2 : (r - g) / chroma + 4;
-    return {bin: Math.floor(hue * 2), weight: Math.min(1, chroma / 80)};
-  }
-  if (maximum < 100 && chroma < 24) return {bin: 12, weight: Math.min(1, (120 - maximum) / 80)};
-  return null;
-}
-
-function cutoutMatchFeatures(sample, allowed) {
-  const points = [], histogram = new Float64Array(13);
-  let mass = 0, cx = 0, cy = 0, left = sample.width, top = sample.height, right = -1, bottom = -1;
-  for (let y = 0; y < sample.height; y++) for (let x = 0; x < sample.width; x++) {
-    const offset = (y * sample.width + x) * 4;
-    const feature = cutoutMatchPixel(sample.data, offset);
-    if (!feature || allowed && !allowed.has(feature.bin)) continue;
-    const {weight, bin} = feature;
-    points.push({x, y, r: sample.data[offset], g: sample.data[offset + 1], b: sample.data[offset + 2], weight});
-    histogram[bin] += weight; mass += weight; cx += x * weight; cy += y * weight;
-    left = Math.min(left, x); right = Math.max(right, x); top = Math.min(top, y); bottom = Math.max(bottom, y);
-  }
-  cx /= mass || 1; cy /= mass || 1;
-  let variance = 0;
-  for (const point of points) variance += point.weight * ((point.x - cx) ** 2 + (point.y - cy) ** 2);
-  return {points, histogram, mass, cx, cy, radius: Math.sqrt(variance / (mass || 1)), left, right, top, bottom};
-}
-
-function cutoutMatchThin(points, limit = 400) {
-  if (points.length <= limit) return points;
-  return Array.from({length: limit}, (_, index) => points[Math.floor((index + .5) * points.length / limit)]);
-}
-
-function cutoutMatchDistance(sample, x, y, point) {
-  const xx = Math.round(x), yy = Math.round(y);
-  let best = 255;
-  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-    if (xx + dx < 0 || xx + dx >= sample.width || yy + dy < 0 || yy + dy >= sample.height) continue;
-    const offset = ((yy + dy) * sample.width + xx + dx) * 4;
-    const value = Math.max(Math.abs(sample.data[offset] - point.r), Math.abs(sample.data[offset + 1] - point.g), Math.abs(sample.data[offset + 2] - point.b));
-    best = Math.min(best, value);
-  }
-  return best;
-}
-
-function cutoutMatchAlignment(target, source, targetPoints, sourcePoints, transform, reverse = false) {
-  let total = 0, support = 0, cost = 0;
-  const points = reverse ? sourcePoints : targetPoints;
-  const sample = reverse ? target : source;
-  for (const point of points) {
-    const x = reverse ? point.x * transform.scale + transform.x : (point.x - transform.x) / transform.scale;
-    const y = reverse ? point.y * transform.scale + transform.y : (point.y - transform.y) / transform.scale;
-    const distance = cutoutMatchDistance(sample, x, y, point);
-    total += point.weight;
-    if (distance <= 32) support += point.weight;
-    cost += Math.min(1, distance / 64) * point.weight;
-  }
-  return {coverage: support / (total || 1), cost: cost / (total || 1)};
-}
-
-function cutoutMatchCandidate(target, source, targetFeatures, allowed) {
-  const features = cutoutMatchFeatures(source, allowed);
-  if (features.points.length < 40 || features.radius < 8) return {score: 0, reason: 'insufficient-source-artwork'};
-  const targetPoints = cutoutMatchThin(targetFeatures.points), sourcePoints = cutoutMatchThin(features.points);
-  const initialScale = targetFeatures.radius / features.radius;
-  let best = {scale: initialScale, x: targetFeatures.cx - features.cx * initialScale, y: targetFeatures.cy - features.cy * initialScale, cost: Infinity};
-  for (const [scaleStep, shiftStep] of [[.08, 4], [.025, 1.5], [.008, .5]]) {
-    const center = best;
-    for (let ds = -2; ds <= 2; ds++) for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) {
-      const transform = {scale: center.scale * (1 + ds * scaleStep), x: center.x + dx * shiftStep, y: center.y + dy * shiftStep};
-      const forward = cutoutMatchAlignment(target, source, targetPoints, sourcePoints, transform);
-      const backward = cutoutMatchAlignment(target, source, targetPoints, sourcePoints, transform, true);
-      const cost = (forward.cost + backward.cost) / 2;
-      if (cost < best.cost) best = {...transform, cost, forward: forward.coverage, backward: backward.coverage};
-    }
-  }
-  const transformedMass = features.mass * best.scale ** 2;
-  const massRatio = transformedMass / Math.max(1, targetFeatures.mass);
-  return {...best, massRatio, score: Math.min(best.forward || 0, best.backward || 0), points: features.points.length};
-}
-
-function cutoutMatchOriginal(processedCanvas, candidates) {
-  const target = cutoutMatchSample(processedCanvas), features = cutoutMatchFeatures(target);
-  if (features.points.length < 80 || features.radius < 10 || features.right - features.left < 25 || features.bottom - features.top < 25) {
-    return {matched: false, reason: 'insufficient-surviving-artwork', rankings: []};
-  }
-  const allowed = new Set();
-  for (let bin = 0; bin < 13; bin++) if (features.histogram[bin] >= features.mass * .015) {
-    allowed.add(bin);
-    if (bin < 12) { allowed.add((bin + 1) % 12); allowed.add((bin + 11) % 12); }
-  }
-  const rankings = candidates.map(candidate => ({url: candidate.url, ...cutoutMatchCandidate(target, cutoutMatchSample(candidate.canvas), features, allowed)})).sort((a, b) => b.score - a.score);
-  const best = rankings[0], second = rankings[1];
-  const confident = best && best.score >= .9 && best.cost <= .12 && best.massRatio >= .7 && best.massRatio <= 1.4;
-  const unique = !second || best.score - second.score >= .08;
-  return {matched: Boolean(confident && unique), url: confident && unique ? best.url : '', reason: !confident ? 'no-verified-source' : !unique ? 'ambiguous-gallery' : 'matched-source-artwork', rankings};
-}
-
-async function launchProductImageCutoutSource(job, current) {
-  if (!job.active()) return '';
-  const remembered = launchProductImageOriginalSource(current);
-  if (!launchProductImageProcessedAsset(current)) return remembered || current;
-  launchProductImageCutoutStatus(job.box, '正在找回原圖…');
-
-  // Permanent provenance is authoritative and survives a browser refresh.
-  // Older installations may not expose this action yet; then use other evidence.
-  let probe = current;
-  const visited = new Set();
-  for (let depth = 0; depth < 8; depth++) {
-    visited.add(probe);
-    let provenance;
-    try { provenance = await api('launchAssetSource', {url: probe}); }
-    catch (_) {
-      // A missing action on an older backend can still use memory/the gallery.
-      if (probe === current) break;
-      throw Error('無法讀取原圖來源，已保留目前圖片');
-    }
-    if (!job.active()) return '';
-    const source = launchImportBackgroundSource(provenance?.sourceUrl);
-    if (!provenance?.found || !source) {
-      // Provenance may terminate at an ordinary original-file upload, which
-      // legitimately has no source URL of its own. Do not fall back to current.
-      if (probe !== current) return probe;
-      break;
-    }
-    if (visited.has(source)) throw Error('原圖來源連結重複，已保留目前圖片');
-    if (!launchProductImageProcessedAsset(source)) return source;
-    probe = source;
-    if (depth === 7) throw Error('原圖來源連結過多，已保留目前圖片');
-  }
-  if (!job.active()) return '';
-  if (remembered && remembered !== current) return remembered;
-  if (!job.item.url) throw Error('找不到這張圖片的原圖，已保留目前圖片');
-
-  const result = await api('launchProductInfo', {item: job.item});
-  if (!job.active()) return '';
-  const item = result?.item;
-  if (!item || item.needsFormat) throw Error('無法確認同款原圖，已保留目前圖片');
-  const normalizeCode = value => String(value || '').normalize('NFKC').trim().toUpperCase();
-  const requestedCode = normalizeCode(job.item.code), returnedCode = normalizeCode(item.code);
-  if (requestedCode && returnedCode && requestedCode !== returnedCode) throw Error('原圖款式與商品不符，已保留目前圖片');
-  const originals = [...new Set([...(Array.isArray(item.images) ? item.images : []), item.image]
-    .map(launchImportBackgroundSource)
-    .filter(url => url && url !== current && !launchProductImageProcessedAsset(url)))];
-  if (!originals.length) throw Error('找不到這張圖片的原圖，已保留目前圖片');
-  // The parser guarantees this gallery belongs to the one resolved variant and
-  // keeps the official product-photo order ahead of variant-only design sheets.
-  // This deliberately restores the variant's official representative photo;
-  // permanent provenance above remains the exact-original/angle recovery path.
-  if (item.singleVariant === true && requestedCode && returnedCode === requestedCode) return originals[0];
-  // A sole image without that parser guarantee is not identity evidence.
-  if (originals.length > 24) throw Error('原圖候選過多，無法確認同款圖片');
-  const processed = await launchImportBackgroundCanvas(await launchImportBackgroundBlob(current));
-  if (!job.active()) return '';
-  const candidates = [];
-  for (const url of originals) {
-    if (!job.active()) return '';
-    try {
-      const canvas = await launchImportBackgroundCanvas(await launchImportBackgroundBlob(url));
-      if (!job.active()) return '';
-      candidates.push({url, canvas});
-    } catch (_) { throw Error('原圖候選未能完整讀取，已保留目前圖片'); }
-  }
-  if (!job.active()) return '';
-  const match = cutoutMatchOriginal(processed, candidates);
-  if (!job.active()) return '';
-  if (!match.matched) throw Error(match.reason === 'ambiguous-gallery' ? '原圖比對結果不明確，已保留目前圖片' : '無法確認這張圖片的原圖，已保留目前圖片');
-  return match.url;
-}
-
-async function launchProductImageCutout(button){
- const row=button.closest('.launchProductImageRow'),box=row?.closest('.launchProductImages'),form=box?.closest('form');
- const input=row?.querySelector('[data-product-image-url]'),inputValue=input?.value.trim()||'',current=launchImportBackgroundSource(inputValue);
- if(!form||!box||!row||!input)return;
- if(launchProductImageCutoutPending(form))return;
- if(!current){launchProductImageCutoutStatus(box,'請先填入有效的圖片網址。',true);return;}
+function launchProductImageCutout(button){
+ const form=button.closest('form'),box=button.closest('.launchProductImages'),row=button.closest('.launchProductImageRow');
+ const input=row?.querySelector('[data-product-image-url]'),inputValue=input?.value.trim()||'',sourceUrl=launchProductImageToolSource(inputValue);
+ if(!form||!box||!row||!input||launchProductImageCutoutPending(form))return;
+ if(!sourceUrl){launchProductImageCutoutStatus(box,'請先填入有效的圖片網址。',true);return;}
+ const tool=new URL('https://jiwusales.github.io/imgh/remove.html');
+ const requestId=typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,'0')).join('');
+ tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin}).toString();
+ // Open synchronously from the click so browsers permit the editor window.
+ const editor=window.open(tool.href,'_blank');
+ if(!editor){launchProductImageCutoutStatus(box,'請允許彈出視窗後，再按去背。',true);return;}
  const dialog=form.closest('dialog'),identity=launchProductImageCutoutIdentity(form,box),images=JSON.stringify(launchProductImageValues(box));
  const groupId=typeof launchCurrent==='undefined'?null:launchCurrent?.id;
  const disabled=[...form.querySelectorAll('button[type="submit"],input[type="submit"],[data-launch-image-cutout]')].map(control=>[control,control.disabled]);
- const controller=new AbortController();let observer;
- const job={box,form,row,item:launchProductImageCutoutItem(form,box),canceled:false,done:false,cleaned:false,cancelChoice:null,panel:null};
+ const controller=new AbortController();let observer,timer,sourceTask;
+ const cancel=document.createElement('button');cancel.type='button';cancel.className='btn light';cancel.textContent='取消去背';cancel.dataset.launchCutoutCancel='';
+ const job={box,form,row,done:false,canceled:false};
  const context=()=>form.isConnected&&row.isConnected&&row.closest('form')===form&&input.isConnected&&input.value.trim()===inputValue&&(!dialog||dialog.open)&&(!dialog||document.getElementById('launchDialog')===dialog)&&(typeof launchCurrent==='undefined'?null:launchCurrent?.id)===groupId&&launchProductImageCutoutIdentity(form,box)===identity&&JSON.stringify(launchProductImageValues(box))===images;
- job.active=()=>!job.canceled&&!job.done&&context();
  const cleanup=()=>{
-  if(job.cleaned)return;job.cleaned=true;controller.abort();observer?.disconnect();job.panel?.remove();form.jiwuImageCutouts?.delete(job);
-  for(const [control,previous]of disabled)if(control.isConnected){
-   if(control.matches('[data-launch-image-cutout]'))control.disabled=!launchImportBackgroundSource(control.closest('.launchProductImageRow')?.querySelector('[data-product-image-url]')?.value||'');
-   else control.disabled=previous;
-  }
+  controller.abort();observer?.disconnect();clearInterval(timer);cancel.remove();form.jiwuImageCutouts?.delete(job);
+  for(const [control,previous]of disabled)if(control.isConnected)control.disabled=control.matches('[data-launch-image-cutout]')?!launchProductImageToolSource(control.closest('.launchProductImageRow')?.querySelector('[data-product-image-url]')?.value):previous;
   if(button.isConnected){button.textContent='去背';button.removeAttribute('aria-busy');}
  };
- job.cancel=message=>{
-  if(job.canceled||job.done)return;job.canceled=true;job.cancelChoice?.();cleanup();
-  if(message&&box.isConnected&&(!dialog||dialog.open))launchProductImageCutoutStatus(box,message);
+ job.cancel=(message='已取消去背，保留原圖。',error=false)=>{
+  if(job.done||job.canceled)return;job.canceled=true;cleanup();
+  if(message&&box.isConnected&&(!dialog||dialog.open))launchProductImageCutoutStatus(box,message,error);
  };
+ const active=()=>!job.done&&!job.canceled&&context();
+ const changed=()=>{if(!job.done&&!job.canceled&&!context())job.cancel('圖片或商品資料已變更，已取消這次回填。');};
  (form.jiwuImageCutouts??=new Set()).add(job);
  for(const [control]of disabled)control.disabled=true;
- button.textContent='去背中…';button.setAttribute('aria-busy','true');
- dialog?.addEventListener('close',()=>job.cancel(),{signal:controller.signal});
- const changed=()=>{if(!job.done&&!job.canceled&&!context())job.cancel('圖片或商品資料已變更，已取消這次去背。');};
+ button.textContent='工具箱編輯中…';button.setAttribute('aria-busy','true');
+ launchProductImageCutoutStatus(box,'請在吉物工具箱完成去背並上傳圖庫，圖片網址會自動回填。');
+ cancel.addEventListener('click',()=>job.cancel());box.append(cancel);
+ dialog?.addEventListener('close',()=>job.cancel(''),{signal:controller.signal});
  form.addEventListener('input',changed,{capture:true,signal:controller.signal});form.addEventListener('change',changed,{capture:true,signal:controller.signal});
  observer=new MutationObserver(changed);observer.observe(form,{subtree:true,childList:true});
- try{
-  const source=await launchProductImageCutoutSource(job,current);
-  if(!source||!job.active())return;
-  launchProductImageCutoutStatus(box,'正在去背，請稍候…');
-  const output=await launchImportBackgroundImage(source,job.active,{force:true});
-  if(!job.active())return;
-  if(!launchImportBackgroundSource(output))throw Error('去背沒有回傳有效圖片');
-  job.done=true;
-  input.value=output;launchProductImageInput(input);
-  launchProductImageCutoutStatus(box,'去背完成，按確定套用。');
- }catch(error){
-  if(job.active()){
-   const short=typeof window.jiwuShortFailureReason==='function'?window.jiwuShortFailureReason(error):String(error?.message||error||'處理失敗').replace(/https?:\/\/\S+/g,'').slice(0,100);
-   launchProductImageCutoutStatus(box,'去背失敗：'+short+'，已保留原圖。',true);
+ timer=setInterval(()=>{changed();if(!job.done&&!job.canceled&&editor.closed)job.cancel('已關閉工具箱，保留原圖。');},700);
+ window.addEventListener('message',async event=>{
+  const data=event.data;
+  if(event.origin!==tool.origin||event.source!==editor||!data||data.requestId!==requestId)return;
+  if(!active()){changed();return;}
+  if(data.type==='jiwu-image-edit-ready'){
+   try{
+    sourceTask??=launchProductImageToolData(sourceUrl);
+    const source=await sourceTask;
+    if(!active())return;
+    if(typeof source?.dataUrl!=='string'||!source.dataUrl.startsWith('data:image/'))throw Error('圖片讀取失敗');
+    editor.postMessage({type:'jiwu-image-edit-source',requestId,sourceUrl,dataUrl:source.dataUrl},tool.origin);
+   }catch(error){
+    if(active()){
+     editor.postMessage({type:'jiwu-image-edit-error',requestId,message:'圖片讀取失敗，請回後台重新按去背。'},tool.origin);
+     job.cancel('圖片讀取失敗，已保留原圖，請重新按去背。',true);
+    }
+   }
+  }else if(data.type==='jiwu-image-edit-result'){
+   const output=launchProductImageToolSource(data.url);
+   if(!output){job.cancel('工具箱未回傳有效圖片網址，已保留原圖。',true);return;}
+   job.done=true;cleanup();
+   input.value=output;launchProductImageInput(input);
+   launchProductImageCutoutStatus(box,'去背圖片已回填，按確定套用。');
+   editor.postMessage({type:'jiwu-image-edit-ack',requestId,url:output},tool.origin);
+  }else if(data.type==='jiwu-image-edit-error'){
+   job.cancel('工具箱無法載入圖片，已保留原圖，請重新按去背。',true);
   }
- }finally{job.done=true;cleanup();}
+ },{signal:controller.signal});
 }
 // launch-product-image-cutout:end
 
@@ -5361,7 +5179,7 @@ async function launchCompleteProductInfo(groupId,submitted,pending,fillImage=fal
    const metalbox=productInfoIsMetalboxURL(item.url)?productInfoMetalboxImages(data.item):[];
    const official=metalbox.length?metalbox:generic?productInfoPublicImages(data.item):productInfoSanrioNeedsImage(item)?[launchSafeURL(data.item.image)].filter(Boolean):[];
    if(official.length){
-    const prepared=await productInfoPrepareImages(data.item,official,group,()=>launchMoveProgress(progressId,submitted.name,'讀取中','','正在處理商品圖片白底…'),canFillImage);
+    const prepared=await productInfoPrepareImages(data.item,official,group,()=>launchMoveProgress(progressId,submitted.name,'讀取中','','正在讀取商品圖片…'),canFillImage);
     preparedImages=prepared.images;
     imageWarning=prepared.warning;
     await launchSaveTail;
@@ -6417,70 +6235,6 @@ function launchMunyuImageProductPage(item,value){
   return product.origin+'/itemdetail?ItemID='+itemID;
  }catch{return '';}
 }
-async function launchHostMunyuImages(items,previews,active,progress){
- const photos=new Map(),pages=new Map(),hosted=new Map();
- const validImage=value=>typeof value==='string'&&value.length<=48000&&/^data:image\/(?:jpeg|webp);base64,[a-z0-9+/]+={0,2}$/i.test(value);
- for(const item of items)for(const photo of item.images||[]){
-  const page=launchMunyuImageProductPage(item,photo);
-  if(!page||photos.has(photo))continue;
-  const preview=previews?.get(photo);
-  if(validImage(preview))photos.set(photo,preview);
-  else{
-   photos.set(photo,'');
-   if(!pages.has(page))pages.set(page,[]);
-   pages.get(page).push(photo);
-  }
- }
- if(!photos.size)return 0;
- progress(0,photos.size);
- const reads=[...pages];let nextPage=0;
- await Promise.all(Array.from({length:Math.min(2,reads.length)},async()=>{
-  while(active()&&nextPage<reads.length){
-   const [url,missing]=reads[nextPage++];
-   try{
-    const result=await api('launchAnnouncementPreview',{url,expandMunyuVariants:true});
-    const official=new Set((result.items||[]).flatMap(item=>(item.images||[]).filter(photo=>launchMunyuImageProductPage(item,photo)===url)));
-    for(const photo of missing){
-     const preview=result.munyuPreviewImages?.[photo];
-     if(official.has(photo)&&validImage(preview))photos.set(photo,preview);
-    }
-   }catch{/* The item can still be imported with its original image URL. */}
-  }
- }));
- let done=0;
- for(const [source,image] of photos){
-  if(!active())break;
-  if(image)try{
-   const result=await launchPostRequest('launchUpload',{image,host:'image-library'});
-   const url=new URL(result.url);
-   if(url.origin==='https://raw.githubusercontent.com'&&/^\/jiwusales\/imgh\/main\/images\/jwimg\d+\.(?:jpg|webp)$/i.test(url.pathname))hosted.set(source,url.href);
-  }catch{/* Keep the exact source link when the backup is unavailable. */}
-  if(active())progress(++done,photos.size);
- }
- if(!active())return 0;
- for(const item of items){
-  const replace=photo=>hosted.has(photo)&&launchMunyuImageProductPage(item,photo)?hosted.get(photo):photo;
-  if(Array.isArray(item.images))item.images=item.images.map(replace);
-  if(Object.hasOwn(item,'image'))item.image=replace(item.image);
- }
- return photos.size-hosted.size;
-}
-async function launchHostMunyuSelection(items,session,form){
- const active=()=>launchURLImportActive(session)&&form.isConnected&&session.dialog.querySelector('form')===form;
- if(!items.some(item=>item.images?.some(photo=>launchMunyuImageProductPage(item,photo))))return active();
- const button=form.querySelector('[data-url-import-confirm]'),label=button?.textContent;
- session.savingMunyuImages=true;form.inert=true;form.setAttribute('aria-busy','true');
- try{
-  const missing=await launchHostMunyuImages(items,session.munyuPreviewImages,active,(done,total)=>{
-   if(button)button.textContent=`備份商品圖片 ${done} / ${total}…`;
-  });
-  if(missing&&active())launchCompletionToast(`有 ${missing} 張むにゅぐるみ商品圖暫時無法備份，已保留原圖網址。`,true);
-  return active();
- }finally{
-  session.savingMunyuImages=false;form.inert=false;form.removeAttribute('aria-busy');
-  if(button?.isConnected)button.textContent=label;
- }
-}
 function launchURLImportDisplayImageURL(url){return window.jiwuImageURL?window.jiwuImageURL(url):url;}
 function launchURLImportOfficialMunyuImage(item,value){
  return ['munyu-variant','card'].includes(item.confidence)&&!!launchMunyuImageProductPage(item,value);
@@ -6509,521 +6263,7 @@ function launchProbeURLImportImage(url,timeout=6000,thumbnail=''){
   try{image.src=thumbnail||launchURLImportDisplayImageURL(url);if(image.complete&&image.naturalWidth>0&&image.naturalHeight>0)finish(true);}catch{finish(false);}
  });
 }
-// launch-url-import-backgrounds:start
-const launchImportBackgroundWarning='圖片白底處理未完成：';
-let launchImportBackgroundModule=null;
-let launchImportBackgroundModelTail=Promise.resolve();
-const launchImportBackgroundURLs=new WeakMap();
-const launchImportBackgroundOriginals=new Map();
 
-function launchImportBackgroundSource(value){
-  if(typeof value!=='string'||!/^https?:\/\//i.test(value.trim()))return '';
-  try{
-    const url=new URL(value.trim());
-    if(url.username||url.password)return '';
-    url.hash='';
-    return url.href;
-  }catch(_){return '';}
-}
-
-async function launchImportBackgroundBlob(url){
-  try{
-    const response=await fetch(url,{mode:'cors',credentials:'omit',signal:typeof AbortSignal.timeout==='function'?AbortSignal.timeout(15000):undefined});
-    if(!response.ok)throw Error('HTTP '+response.status);
-    const blob=await response.blob();
-    if(!blob.size||blob.type&&!blob.type.startsWith('image/'))throw Error('網址未回傳圖片');
-    return blob;
-  }catch(_){
-    const proxy=await launchFetchExportImage(url);
-    if(!proxy?.dataUrl?.startsWith('data:image/'))throw Error('圖片代理未回傳圖片');
-    return (await fetch(proxy.dataUrl)).blob();
-  }
-}
-
-async function launchImportBackgroundCanvas(blob){
-  const uri=URL.createObjectURL(blob);
-  try{
-    const image=await new Promise((resolve,reject)=>{
-      const node=new Image();
-      node.onload=()=>resolve(node);
-      node.onerror=()=>reject(Error('圖片格式無法讀取'));
-      node.src=uri;
-    });
-    const ratio=Math.min(1,1600/Math.max(image.naturalWidth,image.naturalHeight));
-    const canvas=document.createElement('canvas');
-    canvas.width=Math.max(1,Math.round(image.naturalWidth*ratio));
-    canvas.height=Math.max(1,Math.round(image.naturalHeight*ratio));
-    const context=canvas.getContext('2d',{willReadFrequently:true});
-    if(!context)throw Error('瀏覽器無法處理圖片');
-    context.drawImage(image,0,0,canvas.width,canvas.height);
-    return canvas;
-  }finally{URL.revokeObjectURL(uri);}
-}
-
-// Only alpha is changed here. RGB is never used to erase a white product.
-function launchImportBackgroundCleanPixels(data,width,height){
-  const size=width*height,labels=new Int32Array(size),queue=new Int32Array(size),parts=[null];
-  let largest=null;
-  for(let seed=0;seed<size;seed++){
-    if(labels[seed]||data[seed*4+3]<=8)continue;
-    const part={id:parts.length,area:0,strong:0,mass:0,left:width,right:-1,top:height,bottom:-1};
-    let end=1;queue[0]=seed;labels[seed]=part.id;
-    for(let cursor=0;cursor<end;cursor++){
-      const pixel=queue[cursor],x=pixel%width,y=Math.floor(pixel/width),alpha=data[pixel*4+3];
-      part.area++;part.mass+=alpha;if(alpha>=160)part.strong++;
-      part.left=Math.min(part.left,x);part.right=Math.max(part.right,x);
-      part.top=Math.min(part.top,y);part.bottom=Math.max(part.bottom,y);
-      for(let yy=Math.max(0,y-1);yy<=Math.min(height-1,y+1);yy++)for(let xx=Math.max(0,x-1);xx<=Math.min(width-1,x+1);xx++){
-        const next=yy*width+xx;
-        if(labels[next]||data[next*4+3]<=8)continue;
-        labels[next]=part.id;queue[end++]=next;
-      }
-    }
-    parts.push(part);if(!largest||part.area>largest.area)largest=part;
-  }
-  if(!largest)return {removedComponents:0,removedPixels:0,keptPixels:0,components:0};
-  const anchors=new Uint8Array(parts.length),shortSide=Math.min(width,height);
-  const anchorArea=Math.max(24,Math.min(1024,Math.round(largest.area*.001)));
-  for(const part of parts.slice(1)){
-    const w=part.right-part.left+1,h=part.bottom-part.top+1,long=Math.max(w,h),thin=long/Math.min(w,h);
-    const substantial=part.area>=anchorArea&&(part.strong>=Math.max(8,part.area*.25)||part.area>=largest.area*.08);
-    const solidDetail=part.area>=Math.max(16,Math.round(largest.area*.00015))&&part.strong>=part.area*.7&&long>=Math.max(4,shortSide*.006);
-    const fineCord=thin>=5&&long>=Math.max(8,shortSide*.008);
-    if(part===largest||substantial||solidDetail||fineCord)anchors[part.id]=1;
-  }
-  // Distance to any protected component, including separate products and cords.
-  const margin=Math.max(3,Math.round(shortSide*.01)),far=margin+1,distance=new Uint16Array(size);
-  for(let p=0;p<size;p++)distance[p]=anchors[labels[p]]?0:far;
-  for(let y=0;y<height;y++)for(let x=0;x<width;x++){
-    const p=y*width+x;let d=distance[p];
-    if(x)d=Math.min(d,distance[p-1]+1);
-    if(y){d=Math.min(d,distance[p-width]+1);if(x)d=Math.min(d,distance[p-width-1]+1);if(x+1<width)d=Math.min(d,distance[p-width+1]+1);}
-    distance[p]=d;
-  }
-  for(let y=height-1;y>=0;y--)for(let x=width-1;x>=0;x--){
-    const p=y*width+x;let d=distance[p];
-    if(x+1<width)d=Math.min(d,distance[p+1]+1);
-    if(y+1<height){d=Math.min(d,distance[p+width]+1);if(x)d=Math.min(d,distance[p+width-1]+1);if(x+1<width)d=Math.min(d,distance[p+width+1]+1);}
-    distance[p]=d;
-  }
-  const nearest=new Uint16Array(parts.length);nearest.fill(far);
-  for(let p=0;p<size;p++)if(labels[p])nearest[labels[p]]=Math.min(nearest[labels[p]],distance[p]);
-  const remove=new Uint8Array(parts.length);let removedComponents=0,removedPixels=0,keptPixels=0;
-  for(const part of parts.slice(1)){
-    const tiny=part.area<=Math.max(4,Math.round(size*.000012));
-    const weak=part.mass/part.area<140&&part.strong<part.area*.2&&part.area<=Math.max(12,Math.min(96,Math.round(size*.00003)));
-    if(!anchors[part.id]&&nearest[part.id]>margin&&(tiny||weak)){
-      remove[part.id]=1;removedComponents++;removedPixels+=part.area;
-    }else keptPixels+=part.area;
-  }
-  for(let p=0;p<size;p++)if(remove[labels[p]]||data[p*4+3]<=8)data[p*4+3]=0;
-  return {removedComponents,removedPixels,keptPixels,components:parts.length-1};
-}
-
-function launchImportBackgroundCleanAlpha(canvas){
-  const context=canvas.getContext('2d',{willReadFrequently:true});
-  if(!context)throw Error('瀏覽器無法清理圖片背景');
-  const image=context.getImageData(0,0,canvas.width,canvas.height);
-  const result=launchImportBackgroundCleanPixels(image.data,canvas.width,canvas.height);
-  context.putImageData(image,0,0);
-  if(!result.keptPixels)throw Error('圖片沒有可辨識前景');
-  if(result.keptPixels<Math.max(12,Math.round(canvas.width*canvas.height*.00005)))throw Error('無法確認完整商品主體');
-  return result;
-}
-
-function launchImportBackgroundWhiteHasSpeckles(canvas){
-  const ratio=Math.min(1,400/Math.max(canvas.width,canvas.height)),sample=document.createElement('canvas');
-  sample.width=Math.max(1,Math.round(canvas.width*ratio));sample.height=Math.max(1,Math.round(canvas.height*ratio));
-  const context=sample.getContext('2d',{willReadFrequently:true});
-  if(!context)return true;
-  context.drawImage(canvas,0,0,sample.width,sample.height);
-  const image=context.getImageData(0,0,sample.width,sample.height);
-  for(let p=0;p<image.data.length;p+=4){
-    const minimum=Math.min(image.data[p],image.data[p+1],image.data[p+2]);
-    image.data[p+3]=minimum>=248?0:Math.min(255,(248-minimum)*12+32);
-  }
-  // Contrast is only a quality check: it never edits the source RGB or alpha.
-  const result=launchImportBackgroundCleanPixels(image.data,sample.width,sample.height);
-  return result.removedComponents>=3||result.removedPixels>=Math.max(12,Math.round(sample.width*sample.height*.00015));
-}
-
-function launchImportBackgroundOriginalWhite(data,width,height){
-  const columns=Math.min(112,width),rows=Math.min(112,height);
-  if(columns<3||rows<3)return false;
-  const blanks=new Uint8Array(columns*rows);
-  for(let y=0;y<rows;y++)for(let x=0;x<columns;x++){
-    const imageX=Math.round(x*(width-1)/(columns-1)),imageY=Math.round(y*(height-1)/(rows-1));
-    const offset=(imageY*width+imageX)*4;
-    const minimum=Math.min(data[offset],data[offset+1],data[offset+2]);
-    const maximum=Math.max(data[offset],data[offset+1],data[offset+2]);
-    if(minimum>=250&&maximum-minimum<=5)blanks[y*columns+x]=1;
-  }
-  for(let seed=0;seed<columns;seed++){
-    if(!blanks[seed])continue;
-    const component=[seed];blanks[seed]=0;
-    let top=0,bottom=0,left=0,right=0;
-    for(let cursor=0;cursor<component.length;cursor++){
-      const index=component[cursor],x=index%columns,y=Math.floor(index/columns);
-      if(!y)top++;
-      if(y===rows-1)bottom++;
-      if(!x)left++;
-      if(x===columns-1)right++;
-      const neighbours=[x?index-1:-1,x<columns-1?index+1:-1,index-columns,index+columns];
-      for(const next of neighbours){
-        if(!blanks[next])continue;
-        blanks[next]=0;component.push(next);
-      }
-    }
-    if(component.length>=columns*rows*.25&&Math.min(top,bottom)>=columns*.85&&Math.min(left,right)>=rows*.85)return true;
-  }
-  return false;
-}
-
-function launchImportBackgroundAlpha(canvas,checkWhite=false){
-  const {width,height}=canvas;
-  const data=canvas.getContext('2d').getImageData(0,0,width,height).data;
-  const band=Math.max(1,Math.ceil(Math.min(width,height)*.03));
-  let border=0,clearBorder=0,left=width,right=-1,top=height,bottom=-1,transparent=0,opaque=true;
-  for(let y=0;y<height;y++)for(let x=0;x<width;x++){
-    const alpha=data[(y*width+x)*4+3];
-    if(alpha<255)opaque=false;
-    if(alpha<=16)transparent++;
-    else{
-      left=Math.min(left,x);right=Math.max(right,x);
-      top=Math.min(top,y);bottom=Math.max(bottom,y);
-    }
-    if(x<band||x>=width-band||y<band||y>=height-band){
-      border++;
-      if(alpha<=16)clearBorder++;
-    }
-  }
-  return {left,top,width:right-left+1,height:bottom-top+1,transparent,
-    transparentEdge:clearBorder>=Math.ceil(border*.75),
-    originalWhite:checkWhite&&opaque&&launchImportBackgroundOriginalWhite(data,width,height)};
-}
-
-function launchImportBackgroundModel(input,isActive){
-  const task=launchImportBackgroundModelTail.then(async()=>{
-    if(!isActive())return null;
-    launchImportBackgroundModule??=import('https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.7.0/+esm')
-      .catch(error=>{launchImportBackgroundModule=null;throw error;});
-    const {removeBackground}=await launchImportBackgroundModule;
-    if(!isActive())return null;
-    return removeBackground(input,{model:'isnet_fp16',output:{format:'image/png',quality:1}});
-  });
-  launchImportBackgroundModelTail=task.catch(()=>{});
-  return task;
-}
-
-// Recover source-supported product areas only when the model has removed most of the subject.
-function launchImportBackgroundExteriorCandidate(source) {
-  if(source.width<3||source.height<3)return {reliable:false,reason:'圖片尺寸過小'};
-  const ratio = Math.min(1, 800 / Math.max(source.width, source.height));
-  const width = Math.max(1, Math.round(source.width * ratio)), height = Math.max(1, Math.round(source.height * ratio));
-  const sample = document.createElement('canvas'); sample.width = width; sample.height = height;
-  const context = sample.getContext('2d', { willReadFrequently: true });
-  context.drawImage(source, 0, 0, width, height);
-  const data = context.getImageData(0, 0, width, height).data;
-  const count = width * height, residual = new Float32Array(count), sourceEvidence = new Uint8Array(count), borderResiduals = [], backgrounds = [];
-  const median = values => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
-  const band = Math.max(2, Math.round(Math.min(width, height) * .025));
-  for (let y = 0; y < height; y++) {
-    const sides = [0, 1].map(side => [0, 1, 2].map(channel => median(Array.from({ length: band }, (_, x) => data[(y * width + (side ? width - 1 - x : x)) * 4 + channel]))));
-    backgrounds.push(...sides);
-    for (let x = 0; x < width; x++) {
-      const index = y * width + x, weight = x / (width - 1);
-      residual[index] = Math.max(...[0, 1, 2].map(channel => Math.abs(data[index * 4 + channel] - (sides[0][channel] * (1 - weight) + sides[1][channel] * weight))));
-      if (x < band || x >= width - band || y < band || y >= height - band) borderResiduals.push(residual[index]);
-    }
-  }
-  borderResiduals.sort((a, b) => a - b);
-  const borderP99 = borderResiduals[Math.floor(borderResiduals.length * .99)];
-  const backgroundRange = Math.max(...[0, 1, 2].map(channel => Math.max(...backgrounds.map(color => color[channel])) - Math.min(...backgrounds.map(color => color[channel]))));
-  const statistics = { width, height, borderP99, backgroundRange };
-  if (borderP99 > 8 || backgroundRange > 32) return { reliable: false, reason: '外圍背景不夠一致', statistics };
-  const threshold = Math.max(3, Math.min(8, Math.ceil(borderP99 + 2)));
-  const flood = eligible => {
-    const reached = new Uint8Array(count), queue = new Int32Array(count); let end = 0;
-    const offer = index => { if (!reached[index] && eligible(index)) { reached[index] = 1; queue[end++] = index; } };
-    for (let x = 0; x < width; x++) { offer(x); offer((height - 1) * width + x); }
-    for (let y = 0; y < height; y++) { offer(y * width); offer(y * width + width - 1); }
-    for (let cursor = 0; cursor < end; cursor++) {
-      const index = queue[cursor], x = index % width, y = Math.floor(index / width);
-      if (x) offer(index - 1); if (x + 1 < width) offer(index + 1);
-      if (y) offer(index - width); if (y + 1 < height) offer(index + width);
-    }
-    return reached;
-  };
-  const exterior = flood(index => residual[index] <= threshold);
-  let foreground = Uint8Array.from(exterior, value => value ? 0 : 1);
-  // Close small contour gaps before filling their interior; printed artwork is not the object boundary.
-  const radius = Math.max(1, Math.round(Math.min(width, height) * .005));
-  const morph = (input, dilation) => {
-    const output = new Uint8Array(count), stride = width + 1, sums = new Uint32Array((width + 1) * (height + 1));
-    for (let y = 0; y < height; y++) {
-      let row = 0;
-      for (let x = 0; x < width; x++) { row += input[y * width + x]; sums[(y + 1) * stride + x + 1] = sums[y * stride + x + 1] + row; }
-    }
-    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-      const left = Math.max(0, x - radius), top = Math.max(0, y - radius), right = Math.min(width, x + radius + 1), bottom = Math.min(height, y + radius + 1);
-      const sum = sums[bottom * stride + right] - sums[top * stride + right] - sums[bottom * stride + left] + sums[top * stride + left];
-      output[y * width + x] = dilation ? Number(sum > 0) : Number(sum === (right - left) * (bottom - top));
-    }
-    return output;
-  };
-  foreground = morph(morph(foreground, true), false);
-  const remainingExterior = flood(index => !foreground[index]);
-  foreground = Uint8Array.from(remainingExterior, value => value ? 0 : 1);
-  // Discard only unsupported background remnants; retain every substantial source-supported component.
-  const labels = new Int32Array(count), queue = new Int32Array(count), components = [null];
-  for (let seed = 0; seed < count; seed++) {
-    if (!foreground[seed] || labels[seed]) continue;
-    const id = components.length; let end = 1, strong = 0, left = width, top = height, right = -1, bottom = -1;
-    labels[seed] = id; queue[0] = seed;
-    for (let cursor = 0; cursor < end; cursor++) {
-      const index = queue[cursor], x = index % width, y = Math.floor(index / width);
-      if (residual[index] >= threshold + 2) strong++;
-      left = Math.min(left, x); right = Math.max(right, x); top = Math.min(top, y); bottom = Math.max(bottom, y);
-      for (let yy = Math.max(0, y - 1); yy <= Math.min(height - 1, y + 1); yy++) for (let xx = Math.max(0, x - 1); xx <= Math.min(width - 1, x + 1); xx++) {
-        const next = yy * width + xx;
-        if (foreground[next] && !labels[next]) { labels[next] = id; queue[end++] = next; }
-      }
-    }
-    components.push({ id, area: end, strong, left, top, width: right - left + 1, height: bottom - top + 1, keep: strong >= Math.max(8, end * .03) && end >= Math.max(8, count * .00005) });
-  }
-  let protectedPixels = 0, evidence = 0, evidenceKept = 0, edgePixels = 0;
-  for (let index = 0; index < count; index++) {
-    if (!components[labels[index]]?.keep) foreground[index] = 0;
-    if (foreground[index]) {
-      protectedPixels++;
-      const x = index % width, y = Math.floor(index / width);
-      if (x < band || x >= width - band || y < band || y >= height - band) edgePixels++;
-    }
-    if (residual[index] >= threshold + 2) { sourceEvidence[index] = 1; evidence++; if (foreground[index]) evidenceKept++; }
-  }
-  const principalComponents = components.slice(1).filter(component => component.keep && component.area >= count * .02);
-  const minimumSourceContrast = Math.min(1, ...principalComponents.map(component => component.strong / component.area));
-  Object.assign(statistics, { threshold, radius, protectedPixels, protectedFraction: protectedPixels / count, edgePixels, evidence, evidenceRetained: evidenceKept / Math.max(1, evidence), minimumSourceContrast, components: components.slice(1) });
-  if (protectedPixels < count * .005 || protectedPixels > count * .85 || edgePixels || evidence < count * .002 || statistics.evidenceRetained < .97 || minimumSourceContrast < .5) return { reliable: false, reason: '無法確認完整商品外輪廓', foreground, sourceEvidence, statistics };
-  const canvas = document.createElement('canvas'); canvas.width = source.width; canvas.height = source.height;
-  const output = canvas.getContext('2d', { willReadFrequently: true }); output.drawImage(source, 0, 0);
-  const image = output.getImageData(0, 0, canvas.width, canvas.height);
-  for (let y = 0; y < canvas.height; y++) for (let x = 0; x < canvas.width; x++) {
-    const sx = Math.min(width - 1, Math.floor((x + .5) * width / canvas.width)), sy = Math.min(height - 1, Math.floor((y + .5) * height / canvas.height));
-    if (!foreground[sy * width + sx]) image.data[(y * canvas.width + x) * 4 + 3] = 0;
-  }
-  output.putImageData(image, 0, 0);
-  return { reliable: true, canvas, foreground, sourceEvidence, statistics };
-}
-
-function launchImportBackgroundRectangularCandidate(source, candidate, options={}) {
- if((candidate?.reliable&&!options.smooth)||!candidate?.foreground||!candidate?.statistics)return candidate;
- const s=candidate.statistics,{width,height}=s,count=width*height;
- const principal=(s.components||[]).filter(part=>part.keep&&part.area>=count*.02);
- if(principal.length!==1||principal[0].area<count*.1||s.borderP99>8||s.backgroundRange>32)return candidate;
- const target=principal[0],mask=new Uint8Array(count),queue=new Int32Array(count);
- let seed=-1;
- for(let y=target.top;y<target.top+target.height&&seed<0;y++)for(let x=target.left;x<target.left+target.width;x++)if(candidate.foreground[y*width+x]){seed=y*width+x;break;}
- if(seed<0)return candidate;
- let end=1;queue[0]=seed;mask[seed]=1;
- for(let cursor=0;cursor<end;cursor++){
-  const index=queue[cursor],x=index%width,y=Math.floor(index/width);
-  for(let yy=Math.max(0,y-1);yy<=Math.min(height-1,y+1);yy++)for(let xx=Math.max(0,x-1);xx<=Math.min(width-1,x+1);xx++){
-   const next=yy*width+xx;if(candidate.foreground[next]&&!mask[next]){mask[next]=1;queue[end++]=next;}
-  }
- }
- const contrast=target.strong/end,band=Math.max(2,Math.round(Math.min(width,height)*.025));
- if(contrast<.15)return candidate;
- const materialize=foreground=>{
-  const canvas=document.createElement('canvas');canvas.width=source.width;canvas.height=source.height;
-  const output=canvas.getContext('2d',{willReadFrequently:true});output.drawImage(source,0,0);const image=output.getImageData(0,0,canvas.width,canvas.height);
-  for(let y=0;y<canvas.height;y++)for(let x=0;x<canvas.width;x++){
-   const sx=Math.min(width-1,Math.floor((x+.5)*width/canvas.width)),sy=Math.min(height-1,Math.floor((y+.5)*height/canvas.height));
-   if(!foreground[sy*width+sx])image.data[(y*canvas.width+x)*4+3]=0;
-  }
-  output.putImageData(image,0,0);return canvas;
- };
- // An otherwise strong contour must not be rejected for a tiny disconnected edge speck.
- let mainEdge=0,mainEvidence=0,evidenceTotal=0;
- for(let index=0;index<count;index++){
-  if(mask[index]){const x=index%width,y=Math.floor(index/width);if(x<band||x>=width-band||y<band||y>=height-band)mainEdge++;}
-  if(candidate.sourceEvidence?.[index]){evidenceTotal++;if(mask[index])mainEvidence++;}
- }
- if(!options.smooth&&s.edgePixels>0&&contrast>=.5&&!mainEdge&&s.protectedPixels-end<=Math.max(128,count*.00025)&&mainEvidence/Math.max(1,evidenceTotal)>=.97){
-  return {...candidate,reliable:true,canvas:materialize(mask),foreground:mask,edgeNoiseRecovery:true,statistics:{...s,protectedPixels:end,protectedFraction:end/count,edgePixels:0,evidenceRetained:mainEvidence/Math.max(1,evidenceTotal),components:s.components.map(part=>({...part,keep:part.id===target.id}))}};
- }
- const points=[];
- for(let y=0;y<height;y++){
-  let left=width,right=-1;for(let x=0;x<width;x++)if(mask[y*width+x]){left=Math.min(left,x);right=x;}
-  if(right>=0)points.push({x:left,y},{x:left,y:y+1},{x:right+1,y},{x:right+1,y:y+1});
- }
- points.sort((a,b)=>a.x-b.x||a.y-b.y);
- const cross=(o,a,b)=>(a.x-o.x)*(b.y-o.y)-(a.y-o.y)*(b.x-o.x),lower=[],upper=[];
- for(const point of points){while(lower.length>=2&&cross(lower.at(-2),lower.at(-1),point)<=0)lower.pop();lower.push(point);}
- for(const point of points.slice().reverse()){while(upper.length>=2&&cross(upper.at(-2),upper.at(-1),point)<=0)upper.pop();upper.push(point);}
- const hull=lower.slice(0,-1).concat(upper.slice(0,-1));if(hull.length<4)return candidate;
- let area=0,perimeter=0,supported=0,samples=0;
- const supportRadius=Math.max(3,Math.round(Math.min(width,height)*.015));
- for(let i=0;i<hull.length;i++){
-  const a=hull[i],b=hull[(i+1)%hull.length];area+=a.x*b.y-b.x*a.y;
-  const length=Math.hypot(b.x-a.x,b.y-a.y);perimeter+=length;
-  for(let step=0;step<Math.ceil(length);step++){
-   const t=(step+.5)/Math.ceil(length),x=Math.floor(a.x+(b.x-a.x)*t),y=Math.floor(a.y+(b.y-a.y)*t);let hit=false;
-   for(let yy=Math.max(0,y-supportRadius);yy<=Math.min(height-1,y+supportRadius)&&!hit;yy++)for(let xx=Math.max(0,x-supportRadius);xx<=Math.min(width-1,x+supportRadius);xx++)if(mask[yy*width+xx]){hit=true;break;}
-   samples++;if(hit)supported++;
-  }
- }
- area=Math.abs(area)/2;
- const inflation=area/end,rectangularity=area/(target.width*target.height),edgeSupport=supported/Math.max(1,samples);
- const diagnostics={principalArea:end,hullArea:area,inflation,rectangularity,edgeSupport,supportRadius,contrast,perimeter,vertices:hull};
- if(inflation>1.06||rectangularity<.94||edgeSupport<.88)return {...candidate,rectangularDiagnostics:diagnostics};
- const sample=document.createElement('canvas');sample.width=width;sample.height=height;
- const context=sample.getContext('2d',{willReadFrequently:true});context.beginPath();hull.forEach((point,index)=>index?context.lineTo(point.x,point.y):context.moveTo(point.x,point.y));context.closePath();context.fill();
- const rgba=context.getImageData(0,0,width,height).data,foreground=new Uint8Array(count);
- let protectedPixels=0,edgePixels=0,evidence=0,evidenceKept=0;
- for(let index=0;index<count;index++){
-  if(rgba[index*4+3]>=128){foreground[index]=1;protectedPixels++;const x=index%width,y=Math.floor(index/width);if(x<band||x>=width-band||y<band||y>=height-band)edgePixels++;}
-  if(candidate.sourceEvidence?.[index]){evidence++;if(foreground[index])evidenceKept++;}
- }
- diagnostics.edgePixels=edgePixels;diagnostics.evidenceRetained=evidenceKept/Math.max(1,evidence);
- if(edgePixels||protectedPixels>count*.85||diagnostics.evidenceRetained<.97)return {...candidate,rectangularDiagnostics:diagnostics};
- const canvas=document.createElement('canvas');canvas.width=source.width;canvas.height=source.height;
- const output=canvas.getContext('2d',{willReadFrequently:true});
- if(options.smooth){
-  // Render the source-supported contour directly at full resolution. Clipping
-  // antialiases the edge without exposing RGB-zero transparent pixels as a halo.
-  output.save();output.scale(source.width/width,source.height/height);output.beginPath();
-  hull.forEach((point,index)=>index?output.lineTo(point.x,point.y):output.moveTo(point.x,point.y));output.closePath();output.clip();
-  output.setTransform(1,0,0,1,0,0);output.drawImage(source,0,0);output.restore();
- }else{
-  output.drawImage(source,0,0);const image=output.getImageData(0,0,canvas.width,canvas.height);
-  for(let y=0;y<canvas.height;y++)for(let x=0;x<canvas.width;x++){
-   const sx=Math.min(width-1,Math.floor((x+.5)*width/canvas.width)),sy=Math.min(height-1,Math.floor((y+.5)*height/canvas.height));
-   if(!foreground[sy*width+sx])image.data[(y*canvas.width+x)*4+3]=0;
-  }
-  output.putImageData(image,0,0);
- }
- return {...candidate,reliable:true,canvas,foreground,statistics:{...s,protectedPixels,protectedFraction:protectedPixels/count,edgePixels,evidenceRetained:diagnostics.evidenceRetained},rectangularRecovery:true,rectangularDiagnostics:diagnostics};
-}
-
-// Compare the full source-supported body, not output bounds or colorful artwork alone.
-function launchImportBackgroundSubjectRetention(candidate, cutout) {
-  if (!candidate?.foreground || !candidate?.sourceEvidence) return { measurable: false, severeLoss: false };
-  const { width, height } = candidate.statistics, sample = document.createElement('canvas'); sample.width = width; sample.height = height;
-  const context = sample.getContext('2d', { willReadFrequently: true }); context.drawImage(cutout, 0, 0, width, height);
-  const pixels = context.getImageData(0, 0, width, height).data;
-  let expected = 0, kept = 0, evidence = 0, evidenceKept = 0;
-  for (let index = 0; index < candidate.foreground.length; index++) {
-    const opaque = pixels[index * 4 + 3] >= 160;
-    if (candidate.foreground[index]) { expected++; if (opaque) kept++; }
-    if (candidate.sourceEvidence[index]) { evidence++; if (opaque) evidenceKept++; }
-  }
-  const bodyRetained = kept / Math.max(1, expected), sourceEvidenceRetained = evidenceKept / Math.max(1, evidence);
-  return { measurable: true, candidateReliable: candidate.reliable, bodyRetained, sourceEvidenceRetained, expected, kept, evidence, evidenceKept, severeLoss: bodyRetained < .7 && sourceEvidenceRetained < .7 };
-}
-
-function launchImportBackgroundWhite(canvas,bounds){
-  if(bounds.width<=0||bounds.height<=0)throw Error('圖片沒有可辨識前景');
-  const output=document.createElement('canvas');
-  output.width=600;output.height=600;
-  const ctx=output.getContext('2d',{alpha:false});
-  if(!ctx)throw Error('瀏覽器無法產生白底圖片');
-  ctx.fillStyle='#fff';ctx.fillRect(0,0,600,600);
-  ctx.imageSmoothingQuality='high';
-  const scale=520/Math.max(bounds.width,bounds.height);
-  const width=bounds.width*scale,height=bounds.height*scale;
-  ctx.drawImage(canvas,bounds.left,bounds.top,bounds.width,bounds.height,(600-width)/2,(600-height)/2,width,height);
-  return output.toDataURL('image/png');
-}
-
-async function launchImportBackgroundImage(url,isActive,options={}){
-  const blob=await launchImportBackgroundBlob(url);
-  if(!isActive())return '';
-  let canvas=await launchImportBackgroundCanvas(blob),bounds=launchImportBackgroundAlpha(canvas,true);
-  if(bounds.width<=0||bounds.height<=0)throw Error('圖片沒有可辨識前景');
-  if(bounds.transparentEdge&&!options.force){
-    const cleaned=launchImportBackgroundCleanAlpha(canvas);
-    if(!cleaned.removedComponents)return url;
-  }else{
-    if(!options.force&&bounds.originalWhite&&!launchImportBackgroundWhiteHasSpeckles(canvas))return url;
-    const sourceCanvas=canvas;
-    const input=await new Promise((resolve,reject)=>canvas.toBlob(result=>result?resolve(result):reject(Error('圖片無法轉出 PNG')),'image/png'));
-    const cutout=await launchImportBackgroundModel(input,isActive);
-    if(!isActive())return '';
-    if(!cutout)throw Error('去背沒有回傳圖片');
-    canvas=await launchImportBackgroundCanvas(cutout);
-    const protection=launchImportBackgroundRectangularCandidate(sourceCanvas,launchImportBackgroundExteriorCandidate(sourceCanvas));
-    const retention=launchImportBackgroundSubjectRetention(protection,canvas);
-    if(retention.severeLoss){
-      if(!protection.reliable)throw Error('去背結果可能誤刪商品本體');
-      canvas=launchImportBackgroundRectangularCandidate(sourceCanvas,protection,{smooth:true}).canvas;
-    }
-    launchImportBackgroundCleanAlpha(canvas);
-  }
-  bounds=launchImportBackgroundAlpha(canvas);
-  if(!bounds.transparent)throw Error('去背沒有產生透明區域');
-  const image=launchImportBackgroundWhite(canvas,bounds);
-  if(!isActive())return '';
-  const sourceUrl=launchImportBackgroundOriginals.get(url)||url;
-  const uploaded=await launchPostRequest('launchUpload',{image,sourceUrl});
-  if(!uploaded?.url||!launchImportBackgroundSource(uploaded.url))throw Error('上傳未回傳圖片網址');
-  launchImportBackgroundOriginals.set(launchImportBackgroundSource(uploaded.url),launchImportBackgroundOriginals.get(url)||url);
-  while(launchImportBackgroundOriginals.size>500)launchImportBackgroundOriginals.delete(launchImportBackgroundOriginals.keys().next().value);
-  return uploaded.url;
-}
-
-async function launchPrepareURLImportBackgrounds(data,session,onProgress,isActive=()=>true){
-  if(!data||typeof data!=='object')return data;
-  const items=Array.isArray(data?.items)?data.items:[];
-  const sources=new Map();
-  for(const item of items){
-    if(!item)continue;
-    const name=String(item.name||item.japaneseName||'商品');
-    const images=Array.isArray(item.images)?item.images:[];
-    for(const value of [...images,item.image]){
-      const url=launchImportBackgroundSource(value);
-      if(!url)continue;
-      if(!sources.has(url))sources.set(url,new Set());
-      sources.get(url).add(name);
-    }
-  }
-  const owner=session||data;
-  let cache=launchImportBackgroundURLs.get(owner);
-  if(!cache){cache=new Map();launchImportBackgroundURLs.set(owner,cache);}
-  const replacements=new Map(),warnings=[];
-  let done=0;
-  onProgress?.(done,sources.size);
-  for(const [url,names] of sources){
-    if(!isActive())return data;
-    try{
-      const result=cache.get(url)||await launchImportBackgroundImage(url,isActive);
-      if(!isActive())return data;
-      if(result){
-        cache.set(url,result);
-        cache.set(launchImportBackgroundSource(result),result);
-        replacements.set(url,result);
-      }
-    }catch(error){
-      if(!isActive())return data;
-      const reason=String(error?.message||error||'處理失敗').replace(/https?:\/\/\S+/gi,'').replace(/\s+/g,' ').trim().slice(0,100);
-      warnings.push(launchImportBackgroundWarning+[...names].join('、')+'（'+(reason||'處理失敗')+'，可再次讀取重試）');
-    }
-    onProgress?.(++done,sources.size);
-  }
-  if(!isActive())return data;
-  const replace=value=>{
-    const source=launchImportBackgroundSource(value),result=replacements.get(source);
-    return result&&result!==source?result:value;
-  };
-  for(const item of items){
-    if(!item)continue;
-    if(Array.isArray(item.images))item.images=[...new Set(item.images.map(replace))];
-    if(item.image)item.image=replace(item.image);
-  }
-  data.warnings=[...(Array.isArray(data.warnings)?data.warnings:[]).filter(value=>!String(value).startsWith(launchImportBackgroundWarning)),...warnings];
-  return data;
-}
-// launch-url-import-backgrounds:end
 
 function launchRememberFailedURLImportImages(session,item,urls,failed){
  if(!session)return;
@@ -7088,7 +6328,6 @@ async function launchValidateURLImportImages(data,session,onProgress=()=>{},isAc
    item.images=urls.filter(url=>keep.has(url));
    if(Object.hasOwn(item,'image')){const url=launchSafeURL(item.image);if(keep.has(url))item.image=url;else delete item.image;}
   }
-  await launchPrepareURLImportBackgrounds(data,session,(done,total)=>onProgress(done,total,'白底'),isActive);
   return data;
  })();
  if(session)session.imageValidation=validation;
@@ -7182,7 +6421,7 @@ async function launchReadImportURLs(event){
    await launchEnrichURLImportDetails(data,session,(done,total)=>{if(launchURLImportActive(session))message.textContent='正在讀取商品詳細資料 '+done+' / '+total+'…';});
   }
   if(!launchURLImportActive(session))return;
-  await launchValidateURLImportImages(data,session,(done,total,phase)=>{if(launchURLImportActive(session))message.textContent=(phase==='白底'?'正在處理白底圖片 ':'正在檢查圖片 ')+done+' / '+total+'…';},undefined,confirmedBefore);
+  await launchValidateURLImportImages(data,session,(done,total,phase)=>{if(launchURLImportActive(session))message.textContent='正在檢查圖片 '+done+' / '+total+'…';},undefined,confirmedBefore);
  }
  for(let index=0;index<pending.length;index++){
   if(!launchURLImportActive(session))return;
@@ -7193,7 +6432,7 @@ async function launchReadImportURLs(event){
    if(!launchURLImportActive(session))return;
    if(launchURLImportSupportsDetails(url))await launchEnrichURLImportDetails(data,session,(done,total)=>{if(launchURLImportActive(session))message.textContent='正在讀取商品詳細資料 '+done+' / '+total+'…';});
    if(!launchURLImportActive(session))return;
-   await launchValidateURLImportImages(data,session,(done,total,phase)=>{if(launchURLImportActive(session))message.textContent=(phase==='白底'?'正在處理白底圖片 ':'正在檢查圖片 ')+done+' / '+total+'…';});
+   await launchValidateURLImportImages(data,session,(done,total,phase)=>{if(launchURLImportActive(session))message.textContent='正在檢查圖片 '+done+' / '+total+'…';});
    if(!launchURLImportActive(session))return;
    if(!Array.isArray(data.items)||!data.items.some(source=>source&&String(source.name||source.japaneseName||'').trim()))throw Error('未辨識到商品，請確認公告或商品詳細頁網址');
    session.readResults.set(url,data);
@@ -7303,14 +6542,13 @@ async function launchConfirmCanvasMunyuImport(event,session,form){
  const error=form.querySelector('[data-url-import-validation]'),{group,panel,canvas}=session.destination;
  if(launchPanelIndex!==panel||group.panels?.[panel]!==canvas){error.textContent='目前畫布已變更，請重新開啟新增';return;}
  const selected=launchURLImportSelectedProducts(session,error);if(!selected)return;
- if(!await launchHostMunyuSelection(selected,session,form)||launchPanelIndex!==panel||group.panels?.[panel]!==canvas)return;
  let items;
  try{items=launchExpandMultiProducts(selected.map(item=>launchMultiProductFromInfo({},item)),group.items.length);for(const item of items)item.visible=true;}
  catch(failure){error.textContent=failure.message;return;}
  return launchProductSubmit({preventDefault:()=>event.preventDefault(),target:form},-1,'multi',items);
 }
 async function launchConfirmURLImport(event){
- event.preventDefault();const session=launchURLImportSession,form=event.currentTarget;if(session?.detailValidation||session?.imageValidation)await Promise.all([session?.detailValidation,session?.imageValidation].filter(Boolean));if(!session||!launchURLImportActive(session)||session.loading||session.autoCreating||session.savingMunyuImages||(!session.newGroup&&!session.selected.size)||!form?.isConnected||session.dialog.querySelector('form')!==form)return;
+ event.preventDefault();const session=launchURLImportSession,form=event.currentTarget;if(session?.detailValidation||session?.imageValidation)await Promise.all([session?.detailValidation,session?.imageValidation].filter(Boolean));if(!session||!launchURLImportActive(session)||session.loading||session.autoCreating||(!session.newGroup&&!session.selected.size)||!form?.isConnected||session.dialog.querySelector('form')!==form)return;
  if(session.canvasProduct)return launchConfirmCanvasMunyuImport(event,session,form);
  await launchAutoImportShipping(session);if(!launchURLImportActive(session)||!form.isConnected||session.dialog.querySelector('form')!==form)return;
  const values=new FormData(form),groupInfo={},error=form.querySelector('[data-url-import-validation]');
@@ -7342,7 +6580,6 @@ async function launchConfirmURLImport(event){
  groupInfo.noFreeShipping=values.has('noFreeShipping');groupInfo.needsSecondPayment=values.has('needsSecondPayment');
  const selected=launchURLImportSelectedProducts(session,error);if(!selected)return;
  if(session.newGroup&&selected.length>200){error.textContent='每團最多 200 項商品，請減少選取數量';return;}
- if(!await launchHostMunyuSelection(selected,session,form))return;
  if(session.newGroup){
   const items=selected.map(source=>({...structuredClone(source),...launchNormalizeProductSpec(source.size,source.format,source),id:launchId(),panel:0,visible:true,stockQuantity:'',preorderQuantity:'',stockOut:false,paused:false,scale:1}));
   const group={id:launchId(),status:'尚未上架',publishToPrize:session.publishToPrize===true,images:[],panels:[{image:'',mainColor:'#617AA6',...(session.publishToPrize?{}:{productIds:items.map(item=>item.id)})}],mainColor:'#617AA6',footer:'',cardColumns:8,revision:'',...groupInfo,items};
@@ -10094,7 +9331,7 @@ function inventoryBindProductInfo(form,prefix){
     if(canFillImage()){
      const rawImage=bibisama&&Array.isArray(data.item?.images)?data.item.images:[data.item?.image];
      const official=rawImage.flatMap(value=>String(value||'').split(/[、\s]+/)).map(launchSafeURL).filter(Boolean);
-     const prepared=await productInfoPrepareImages(data.item,official,form,()=>{message.textContent='正在處理商品圖片白底…';},canFillImage);
+     const prepared=await productInfoPrepareImages(data.item,official,form,()=>{message.textContent='正在讀取商品圖片…';},canFillImage);
      if(!stillCurrent())return;
      if(canFillImage()){preparedImage=prepared.images.join('、');imageWarning=prepared.warning;}
     }
