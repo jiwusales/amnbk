@@ -6763,6 +6763,15 @@ function launchAvailabilityButton(item,index){
  return `<button class="launchAvailability${state.failed&&state.available!==null?' isPending':''}" data-launch-availability="${index}" type="button" title="${esc(title)}" aria-label="${esc(title)}" ${state?.busy||hasStock?'disabled':''} onclick="launchCheckProductAvailability(${index},this)">${mark}</button>`;
 }
 const launchAvailabilityPending=new Map(),launchAvailabilityBatches=new Map();
+const launchAvailabilityCooldowns=new Map();
+function launchAvailabilitySite(item){
+ try{return new URL(launchSafeURL(item.url)).hostname.toLowerCase();}catch{return '';}
+}
+function launchAvailabilityCooldown(item){return launchAvailabilityCooldowns.get(launchAvailabilitySite(item))||0;}
+function launchRecordAvailabilityCooldown(items,seconds){
+ const until=Date.now()+seconds*1000;
+ for(const item of items){const site=launchAvailabilitySite(item);if(site)launchAvailabilityCooldowns.set(site,Math.max(until,launchAvailabilityCooldown(item)));}
+}
 function launchRefreshAvailabilityControls(key){
  launchRefreshProductImageLinks();
  const group=launchCurrent;
@@ -6785,7 +6794,8 @@ function launchAvailabilityProgress(job){
  const seconds=Math.ceil((job.retryAt-Date.now())/1000);
  const label=job.busy?(seconds>0?'官網暫時限制查詢，'+seconds+' 秒後自動重試':'更新中'):
   job.rateLimited?'官網暫時限制查詢，已暫停':'更新完成';
- return label+' '+job.completed+'/'+job.total+(job.failed?'，'+job.failed+' 件待確認':'');
+ const pending=job.failed+(job.rateLimited?job.unfinished.size:0);
+ return label+' '+job.completed+'/'+job.total+(pending?'，'+pending+' 件待確認':'');
 }
 function launchAvailabilityToolbar(includeGrab=false){
  if(launchIsPrizeGroup())return '<div class="launchTools" style="margin:12px 0"><button class="btn light" type="button" onclick="launchOpenTransferProducts()">移到別團</button></div>';
@@ -6816,7 +6826,7 @@ function launchApplyAvailabilityResult(group,item,result,key,previous){
  const lastAvailable=monitor?monitor.lastAvailable:result.lastAvailable;
  const available=known?result.available:typeof lastAvailable==='boolean'?lastAvailable:lastAvailable===null?null:previous.available;
  launchAvailabilityChecks.set(key,{available,failed:!known,detail:result.detail||monitor?.detail||'',
-  retryAfter:result.retryAfter??monitor?.retryAfter,busy:false,checkedAt:Number(monitor?.checkedAt)||Date.now()});
+  retryAfter:known?undefined:launchAvailabilityRetryDelay(result)||launchAvailabilityRetryDelay(monitor)||undefined,busy:false,checkedAt:Number(monitor?.checkedAt)||Date.now()});
  return known;
 }
 function launchFetchProductAvailability(group,item){
@@ -6839,9 +6849,12 @@ function launchFetchProductAvailability(group,item){
 }
 async function launchCheckProductAvailability(index,button){
  const group=launchCurrent,item=group?.items[index];if(launchIsPrizeGroup(group)||!group?.id||!item||launchAvailabilityBatches.get(group.id)?.busy)return;
+ if(launchAvailabilityCooldown(item)>Date.now()){launchCompletionToast('官網暫時限制查詢，請稍後重試');return;}
  const ok=await launchFetchProductAvailability(group,item);
  if(!ok){
   const failure=launchAvailabilityState(group,item),detail=failure.detail||'';
+  const delay=launchAvailabilityRetryDelay(failure);
+  if(delay)launchRecordAvailabilityCooldown([item],delay);
   const message=launchAvailabilityRetryDelay(failure)?'官網暫時限制查詢，請稍後重試':detail.includes('請開啟 Chrome')?'請開啟 Chrome「更新」設定檔與貨況外掛':'本次貨況待確認，可點商品卡或使用「重試待確認」';
   launchCompletionToast(message);
  }
@@ -6849,7 +6862,7 @@ async function launchCheckProductAvailability(index,button){
 function launchAvailabilityRetryDelay(response){
  const seconds=Number(response?.retryAfter);
  if(Number.isFinite(seconds)&&seconds>0)return Math.ceil(seconds);
- return response?.status===429||/\b429\b/.test(response?.detail||response?.message||'')?60:0;
+ return [response?.status,response?.statusCode,response?.code].some(code=>String(code)==='429')||[response?.detail,response?.message,response?.error].some(info=>typeof info==='string'&&/\b429\b/.test(info))?60:0;
 }
 async function launchWaitToRetryAvailability(group,job,seconds){
  if(seconds>300){job.rateLimited=true;return false;}
@@ -6888,27 +6901,32 @@ async function launchBulkProductAvailability(group,items,job){
    for(const result of response.results)counts.set(result?.itemId,(counts.get(result?.itemId)||0)+1);
    for(const result of response.results){
     const candidate=candidates.get(result?.itemId),monitor=result?.availabilityMonitor;
-    if(!candidate||counts.get(result.itemId)!==1||result.ok===false)continue;
+    if(!candidate||counts.get(result.itemId)!==1)continue;
+    const resultDelay=launchAvailabilityRetryDelay(result)||launchAvailabilityRetryDelay(monitor);
+    if(resultDelay)retryDelay=Math.max(retryDelay,resultDelay);
+    if(result.ok===false)continue;
     const {item,key}=candidate;
     if(launchAvailabilityKey(group,item)!==key||!monitor?.channelURLs||!launchAvailabilityMonitorMatches(item,monitor)||
        (typeof result.available!=='boolean'&&result.available!==null))continue;
     const known=launchApplyAvailabilityResult(group,item,result,key,launchAvailabilityState(group,item));
     launchRefreshAvailabilityControls(key);
-    const itemDelay=known?0:launchAvailabilityRetryDelay(result)||launchAvailabilityRetryDelay(monitor);
-    if(itemDelay){retryDelay=Math.max(retryDelay,itemDelay);continue;}
+    if(!known&&resultDelay)continue;
     candidates.delete(item.id);
     launchFinishAvailabilityItem(group,job,item,known);
    }
   }
   if(!retryDelay||!candidates.size)return;
-  for(const id of candidates.keys())job.bulkRateLimits.set(id,(job.bulkRateLimits.get(id)||0)+1);
+  launchRecordAvailabilityCooldown([...candidates.values()].map(({item})=>item),retryDelay);
+  if(attempt===1){job.rateLimited=true;return;}
   if(!await launchWaitToRetryAvailability(group,job,retryDelay))return;
  }
 }
 async function launchUpdateAllAvailability(retryOnly=false){
  const group=launchCurrent;if(!group?.id||launchIsPrizeGroup(group)||launchAvailabilityBatches.get(group.id)?.busy)return;
- const items=retryOnly?launchAvailabilityRetryItems(group):group.items.filter(item=>launchAvailabilitySourceURLs(item).length&&!(Number(item.stockQuantity)>0));
- const job={busy:true,total:items.length,completed:0,failed:0,retryAt:0,unfinished:new Set(items.map(item=>item.id)),bulkRateLimits:new Map()};
+ const previous=launchAvailabilityBatches.get(group.id);
+ const items=(retryOnly||previous?.rateLimited)?launchAvailabilityRetryItems(group):group.items.filter(item=>launchAvailabilitySourceURLs(item).length&&!(Number(item.stockQuantity)>0));
+ if(items.some(item=>launchAvailabilityCooldown(item)>Date.now())){launchCompletionToast('官網暫時限制查詢，請稍後重試待確認');return;}
+ const job={busy:true,total:items.length,completed:0,failed:0,retryAt:0,unfinished:new Set(items.map(item=>item.id))};
  launchAvailabilityBatches.set(group.id,job);
  launchRefreshAvailabilityProgress(group.id);
  try{
@@ -6917,15 +6935,16 @@ async function launchUpdateAllAvailability(retryOnly=false){
    if(job.rateLimited)break;
    if(!job.unfinished.has(item.id))continue;
    let known=false;
-   const attempts=3-(job.bulkRateLimits.get(item.id)||0);
+   const attempts=2;
    for(let attempt=0;attempt<attempts;attempt++){
     known=await launchFetchProductAvailability(group,item);
     const seconds=known?0:launchAvailabilityRetryDelay(launchAvailabilityState(group,item));
     if(!seconds)break;
-    if(attempt===attempts-1){job.rateLimited=true;break;}
+    launchRecordAvailabilityCooldown([item],seconds);
+     if(attempt===attempts-1){job.rateLimited=true;break;}
     if(!await launchWaitToRetryAvailability(group,job,seconds))break;
    }
-   launchFinishAvailabilityItem(group,job,item,known);
+   if(!job.rateLimited)launchFinishAvailabilityItem(group,job,item,known);
   }
  }finally{
   job.busy=false;
