@@ -1699,7 +1699,6 @@ body[data-page="ship"] .page{height:calc(100dvh - 114px)}
 .onlineSummaryBuyers .cargoChoiceRow{padding-left:0;margin-top:4px}
 </style>
 <style id="launch-product-image-cutout-style">
-.launchProductImageContextMenu{position:fixed;inset:auto;z-index:10000;padding:4px;margin:0;min-width:92px;background:#fff;border:1px solid #d8cbbf;border-radius:8px;box-shadow:0 4px 16px #0003}.launchProductImageContextMenu>button{display:block;width:100%;border:0;border-radius:5px;padding:7px 12px;background:#fff;color:#342a23;font:inherit;text-align:left;cursor:pointer}.launchProductImageContextMenu>button:is(:focus-visible,:hover){background:#f0e9e1;outline:none}
 .launchProductImageActions{display:flex;flex-direction:column;gap:4px;align-items:stretch;min-width:0}
 .launchProductImageActions>.btn{padding:5px 6px;font-size:12px;white-space:nowrap;line-height:1.25;margin:0}
 .launchProductImageActions>.btn:disabled{opacity:.5}
@@ -4059,7 +4058,6 @@ function launchGrab(){return launchRun(async()=>{
  launchMessage=results.join('\n');
 });}
 function launchDialog(content){
- launchCloseProductImageContextMenu();
  document.getElementById('launchDialog')?.remove();
  document.body.insertAdjacentHTML('beforeend',`<dialog id="launchDialog" class="launchDialog">${content}</dialog>`);
  const dialog=document.getElementById('launchDialog');
@@ -4906,77 +4904,35 @@ function launchProductImageCutout(button){
  },{signal:controller.signal});
 }
 // launch-product-image-cutout:end
-// Desktop context menu for the actual product image, not the whole card.
-let launchProductImageContextMenu=null;
-function launchCloseProductImageContextMenu(){
- launchProductImageContextMenu?.();
-}
+// Desktop right-click opens the exact product image without an extra menu.
 document.addEventListener('contextmenu',event=>{
  const image=event.target.closest?.('img[data-launch-image-menu]');
  if(!image||image.hidden||!launchCurrent||launchBusy||event.shiftKey||event.pointerType==='touch'||event.pointerType==='pen'||(!event.pointerType&&!matchMedia('(any-pointer: fine)').matches))return;
  const dialog=document.getElementById('launchDialog');
  if(dialog?.open&&!dialog.contains(image))return;
  const row=image.closest('.launchProductImageRow');
- const card=image.closest('[data-launch-product-id]');
- const group=launchCurrent,id=card?.dataset.launchProductId;
- const item=id?group.items.find(p=>String(p.id)===id):null;
- const url=launchProductImageToolSource(row?row.querySelector('[data-product-image-url]')?.value:item?.images?.[0]);
+ const id=image.closest('[data-launch-product-id]')?.dataset.launchProductId;
+ const index=id?launchCurrent.items.findIndex(p=>String(p.id)===id):-1;
+ const url=launchProductImageToolSource(row?row.querySelector('[data-product-image-url]')?.value:launchCurrent.items[index]?.images?.[0]);
  if(!url)return;
  event.preventDefault();
- launchCloseProductImageContextMenu();
- const menu=document.createElement('div'),button=document.createElement('button'),abort=new AbortController();
- const options={signal:abort.signal};
- menu.className='launchProductImageContextMenu';
- menu.setAttribute('role','menu');menu.setAttribute('aria-label','商品圖片');
- button.type='button';button.setAttribute('role','menuitem');button.textContent='去背';
- menu.append(button);
- (dialog?.open?dialog:document.body).append(menu);
- const bounds=image.getBoundingClientRect();
- const rect=menu.getBoundingClientRect();
- const x=event.clientX||bounds.left,y=event.clientY||bounds.bottom;
- menu.style.left=Math.max(4,Math.min(x,document.documentElement.clientWidth-rect.width-4))+'px';
- menu.style.top=Math.max(4,Math.min(y,document.documentElement.clientHeight-rect.height-4))+'px';
- launchProductImageContextMenu=()=>{
-  abort.abort();menu.remove();launchProductImageContextMenu=null;
- };
- button.addEventListener('click',()=>{
-  launchCloseProductImageContextMenu();
-  if(!image.isConnected||launchCurrent!==group||launchBusy)return;
-  if(row){
-   if(launchProductImageToolSource(row.querySelector('[data-product-image-url]')?.value)===url){
-    const cutout=row.querySelector('[data-launch-image-cutout]');if(cutout)launchProductImageCutout(cutout);
-   }
-   return;
-  }
-  const job=launchProductCutoutJob;
-  if(job&&!job.done&&!job.canceled&&launchProductCutoutWindow&&!launchProductCutoutWindow.closed){
-   try{launchProductCutoutWindow.focus();}catch{}
-   return;
-  }
-  const index=group.items.findIndex(p=>String(p.id)===id&&launchProductImageToolSource(p.images?.[0])===url);
-  if(index<0)return;
-  launchProductDialog(index);
-  const form=document.querySelector('#launchDialog[open] [data-launch-product-form]');
-  const images=form?.querySelector('.launchProductImages input[name="images"]')?.closest('.launchProductImages');
-  const match=[...(images?.querySelectorAll('.launchProductImageRow')||[])].find(el=>launchProductImageToolSource(el.querySelector('[data-product-image-url]')?.value)===url);
-  const cutout=match?.querySelector('[data-launch-image-cutout]');
-  if(cutout)launchProductImageCutout(cutout);
- },options);
- document.addEventListener('pointerdown',e=>{if(!menu.contains(e.target))launchCloseProductImageContextMenu();},options);
- document.addEventListener('keydown',e=>{
-  if(e.key!=='Escape'&&e.key!=='Tab')return;
-  if(e.key==='Escape'){e.preventDefault();e.stopPropagation();}
-  launchCloseProductImageContextMenu();
-  if(e.key==='Escape'&&image.isConnected)image.closest('a,button,[tabindex]')?.focus();
- },{...options,capture:true});
- document.addEventListener('scroll',e=>{if(!menu.contains(e.target))launchCloseProductImageContextMenu();},{...options,capture:true,passive:true});
- window.addEventListener('resize',launchCloseProductImageContextMenu,options);
- window.addEventListener('blur',launchCloseProductImageContextMenu,options);
- dialog?.addEventListener('close',launchCloseProductImageContextMenu,options);
- button.focus({preventScroll:true});
+ const job=launchProductCutoutJob;
+ if(job&&!job.done&&!job.canceled&&launchProductCutoutWindow&&!launchProductCutoutWindow.closed){
+  try{launchProductCutoutWindow.focus();}catch{}
+  return;
+ }
+ if(row){
+  const button=row.querySelector('[data-launch-image-cutout]');
+  if(button)launchProductImageCutout(button);
+  return;
+ }
+ launchProductDialog(index);
+ const form=document.querySelector('#launchDialog[open] [data-launch-product-form]');
+ const images=form?.querySelector('.launchProductImages input[name="images"]')?.closest('.launchProductImages');
+ const match=[...(images?.querySelectorAll('.launchProductImageRow')||[])].find(el=>launchProductImageToolSource(el.querySelector('[data-product-image-url]')?.value)===url);
+ const button=match?.querySelector('[data-launch-image-cutout]');
+ if(button)launchProductImageCutout(button);
 });
-
-
 function launchProductImagesMarkup(images=[],fieldName='images',inheritSingle=false){
  images=launchSplitProductImages(images);
  return `<div class="launchProductImages"><span class="launchProductImagesTitle">商品圖片</span><input type="hidden" name="${fieldName}" value="${esc(images.join('、'))}"><div class="launchProductImageRows">${launchProductImageRowsMarkup(images)}</div><div class="launchProductImageTools"><button type="button" class="btn light" onclick="launchProductImageAdd(this)">＋ 新增圖片</button><button type="button" class="btn light" onclick="launchProductImagePaste(this)">批次貼上</button><small>${inheritSingle?'未填圖片網址時使用單抽圖片。':'由上往下排列，拖移調整順序，按確定後套用。'}</small></div></div>`;
