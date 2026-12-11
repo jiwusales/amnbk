@@ -8009,10 +8009,22 @@ function purchaseSharedNameUpdates(orders,blocked=new Set()){
  const norm=value=>String(value||'').normalize('NFKC').replace(/\s+/g,'').trim();
  const site=order=>{try{return new URL(order.orderURL).hostname.replace(/^www\./,'');}catch{return order.channel||'';}};
  const key=(order,item)=>JSON.stringify([site(order),norm(item.originalName)]);
- const mappings=new Map();
+ const mappings=new Map(), officialNames=new Map();
+ function officialKeys(order,item){
+  if(!purchaseChiikawaMarketOrder(order))return [];
+  const variant=purchaseStatisticsVariant(item);
+  const sku=purchaseStatisticsPreorderCode(item,launchSummarySku(item.code));
+  const original=launchNormalizeSummaryProductName(item.originalName||item.japaneseName||'');
+  return [sku&&JSON.stringify(['sku',sku,variant]),original&&JSON.stringify(['title',original,variant])].filter(Boolean);
+ }
  for(const order of orders){if(blocked.has(order.number)||order.status==='砍單'||!site(order))continue;
   for(const item of order.items||[]){if(!norm(item.originalName)||!norm(item.name)||norm(item.name)===norm(item.originalName))continue;
    const k=key(order,item);if(!mappings.has(k))mappings.set(k,[]);mappings.get(k).push(item);
+   if(!launchSummaryCancelled(item.status)&&!/[ぁ-ゖァ-ヺ]/.test(purchaseStatisticsName(item.name)))
+    for(const alias of officialKeys(order,item)){
+     if(!officialNames.has(alias))officialNames.set(alias,[]);
+     officialNames.get(alias).push({...item,code:purchaseStatisticsPreorderCode(item,launchSummarySku(item.code)),name:purchaseStatisticsName(item.name)});
+    }
   }
  }
  const updates=[];
@@ -8021,10 +8033,19 @@ function purchaseSharedNameUpdates(orders,blocked=new Set()){
   (order.items||[]).forEach((item,index)=>{
    if(!norm(item.originalName)||(norm(item.name)&&norm(item.name)!==norm(item.originalName)))return;
    const sku=launchSummarySku(item.code);
-   const matches=(mappings.get(key(order,item))||[]).filter(source=>{
+   let matches=(mappings.get(key(order,item))||[]).filter(source=>{
     const sourceSku=launchSummarySku(source.code);
     return !sourceSku||!sku||sourceSku===sku;
    });
+   if(!matches.length&&!launchSummaryCancelled(item.status)){
+    for(const alias of officialKeys(order,item)){
+     matches=(officialNames.get(alias)||[]).filter(source=>{
+      const target=purchaseStatisticsPreorderCode(item,sku), candidate=purchaseStatisticsPreorderCode(source,launchSummarySku(source.code));
+      return !target||!candidate||target===candidate;
+     });
+     if(matches.length)break;
+    }
+   }
    if(!matches.length||new Set(matches.map(source=>JSON.stringify([source.name,source.role||'']))).size!==1)return;
    const source=matches[0],candidate=Object.fromEntries(['name','role','group','source','url','image'].map(field=>[field,source[field]||'']));
    quantities.push({indexes:[index],quantity:Number(item.quantity)||0,name:source.name,candidate});
@@ -8120,8 +8141,8 @@ async function purchaseReadSummaryCatalogMatches(orders){
   if(!group)continue;
   for(const product of group.items||[]){
    const names=[product.japaneseName,product.originalName].map(launchNormalizeSummaryProductName).filter(Boolean);
-   if(!names.length)continue;
    const code=launchPurchaseSku(product);
+   if(!names.length&&!code)continue;
    const entry={key:JSON.stringify([group.id,launchPurchaseIdentity(product)]),group:launchOrderSummaryGroupKey(group.name),
     groupId:String(group.id),code,name:launchDisplayName(product),image:launchSummaryImageURLs(product.images?.length?product.images:product.image)[0]||''};
    for(const name of new Set(names))index(byName,name,entry);
@@ -8136,11 +8157,14 @@ async function purchaseReadSummaryCatalogMatches(orders){
   const compatible=entry=>(!order.groupId||String(order.groupId)===entry.groupId)&&(!group||group===entry.group);
   const names=[item.originalName,item.japaneseName,item.name].map(launchNormalizeSummaryProductName).filter(Boolean);
   const named=names.flatMap(name=>byName.get(name)||[]).filter(compatible);
-  const coded=(bySku.get(launchPurchaseSku(item))||[]).filter(compatible);
+  const sku=launchPurchaseSku(item);
+  const coded=(bySku.get(sku)||[]).filter(compatible);
+  const baseSku=purchaseStatisticsPreorderCode(item,sku);
+  const preorderCoded=baseSku!==sku?(bySku.get(baseSku)||[]).filter(entry=>compatible(entry)&&(!named.length||named.some(n=>n.key===entry.key))):[];
   const clothing=launchSummaryPurchaseClothing(item,byClothing);
   const sized=(clothing?.entries||[]).filter(compatible);
   const sameSku=sized.filter(entry=>coded.some(candidate=>candidate.key===entry.key));
-  const entries=sameSku.length?sameSku:sized.length?sized:named.length?named:coded;
+  const entries=sameSku.length?sameSku:sized.length?sized:coded.length?coded:named.length?named:preorderCoded;
   const distinct=new Map(entries.map(entry=>[entry.key,entry]));
   if(distinct.size!==1)continue;
   const entry=distinct.values().next().value;
@@ -8151,6 +8175,17 @@ async function purchaseReadSummaryCatalogMatches(orders){
   }else matches.set(item,entry);
  }
  return matches;
+}
+function purchaseStatisticsName(name){
+ return String(name||'').normalize('NFKC').trim().replace(/^(?:[【〖]\s*予約[^】〗]*[】〗]\s*)+/,'').replace(/\s+/g,' ').trim();
+}
+function purchaseStatisticsVariant(item){
+ const format=String(item.format||'').normalize('NFKC').trim();
+ const size=launchSummaryClothingSize(item.size)||String(item.size||'').normalize('NFKC').trim();
+ return [format,size];
+}
+function purchaseStatisticsPreorderCode(item,sku){
+ return purchaseOrderHasPreorderTag(item)&&/^\d{13}-01$/.test(sku)?sku.slice(0,13):sku;
 }
 function purchaseOrderHasPreorderTag(item){
  return [item.originalName,item.name,item.japaneseName]
@@ -8199,6 +8234,34 @@ function purchaseDailyTotals(orders,mergeMonth=false,catalogMatches=null,chinaPa
  const imageKey=chinaRecords?purchaseDisplayImageKey:undefined;
  const imageIndex=purchasePreviousImageIndex(previous,imageKey);
  const days=new Map();
+ // Reconcile preorder and regular rows for statistics only. Preserve distinct
+ // variants and never merge a name-only row into several possible products.
+ const regularByDay=new Map(), preorderByDay=new Map();
+ function preorderSummaryFields(item){
+  const match=catalogMatches?.get(item);
+  const label=purchaseStatisticsName(match?.name||purchaseProductName(item));
+  const variants=purchaseStatisticsVariant(item);
+  return {label,variant:JSON.stringify(variants),
+   alias:JSON.stringify([label.toLowerCase(),...variants]),
+   sku:launchSummarySku(match?.code||item.code)};
+ }
+ if(catalogMatches)for(const order of orders){
+  if(order.status==='砍單'||!purchaseChiikawaMarketOrder(order))continue;
+  if(!regularByDay.has(order.date)){regularByDay.set(order.date,new Map());preorderByDay.set(order.date,new Set());}
+  const regular=regularByDay.get(order.date), preorders=preorderByDay.get(order.date);
+  for(const item of order.items||[]){
+   if(launchSummaryCancelled(item.status))continue;
+   const {label,variant,alias,sku}=preorderSummaryFields(item);
+   if(purchaseOrderHasPreorderTag(item)){
+    if(label)preorders.add('name:'+alias);
+    const base=purchaseStatisticsPreorderCode(item,sku);
+    if(base)preorders.add('sku:'+JSON.stringify([base,variant]));
+   }else if(label&&sku){
+    if(!regular.has(alias))regular.set(alias,new Set());
+    regular.get(alias).add(sku);
+   }
+  }
+ }
  orders.forEach(order=>{
   if(!days.has(order.date))days.set(order.date,{date:order.date,numbers:new Set(),products:new Map()});
   const day=days.get(order.date);day.numbers.add(order.number);
@@ -8208,14 +8271,34 @@ function purchaseDailyTotals(orders,mergeMonth=false,catalogMatches=null,chinaPa
    const code=String(item.code||'').normalize('NFKC').replace(/\s+/g,''),sku=launchSummarySku(code);
    // 無貨號時僅合併名稱、團名、角色、規格與圖片完全相同的商品。
    const unnamedCodeKey=!code&&String(item.name||'').trim()&&String(item.image||'').trim()?JSON.stringify(['named-image',String(item.group||'').trim(),String(item.name).normalize('NFKC').trim(),String(item.role||'').normalize('NFKC').trim(),String(item.format||'').trim(),String(item.size||'').trim(),String(item.image).trim()]):null;
-   const key=chinaPacking?purchasePackingProductKey(item,sku):
+   let combinedKey=null,combinedName='',combinedSku='';
+   if(catalogMatches&&purchaseChiikawaMarketOrder(order)&&!launchSummaryCancelled(item.status)){
+    const {label,variant,alias,sku:displaySku}=preorderSummaryFields(item);
+    const regular=regularByDay.get(order.date)?.get(alias);
+    const preorder=purchaseOrderHasPreorderTag(item);
+    const base=purchaseStatisticsPreorderCode(item,displaySku);
+    const sameRegular=regular?.size===1&&regular.has(base);
+    const matchByName=regular?.size===1&&(!displaySku||sameRegular);
+    const preorderSkuKey=base?'sku:'+JSON.stringify([base,variant]):'';
+    const needsMerge=preorder||preorderByDay.get(order.date)?.has(preorderSkuKey)||preorderByDay.get(order.date)?.has('name:'+alias);
+    if(needsMerge){
+     combinedSku=matchByName?regular.values().next().value:base;
+     if(combinedSku)combinedKey='preorder-stats:'+JSON.stringify([combinedSku,variant]);
+     else if(preorder&&label&&label!=='未找到'&&!regular?.size)combinedKey='preorder-name:'+alias;
+     if(combinedKey)combinedName=label;
+    }
+   }
+   const key=combinedKey||(chinaPacking?purchasePackingProductKey(item,sku):
     match?'catalog:'+match.key:
     mergeMonth?(sku?JSON.stringify([sku,String(item.group||'').trim(),purchaseProductName(item),String(item.role||'').trim()]):unnamedCodeKey||Symbol()):
-    purchaseOrderRegion(order)==='cn'&&order.tracking?'tracking:'+order.tracking+'|'+purchaseProductName(item):sku||unnamedCodeKey||Symbol();
-   if(!day.products.has(key))day.products.set(key,{code:match?.code||code,catalogMatch:!!match,catalogImage:match?.image||'',names:new Set(),quantity:0,total:0,image:'',numbers:new Set(),refs:[]});
+    purchaseOrderRegion(order)==='cn'&&order.tracking?'tracking:'+order.tracking+'|'+purchaseProductName(item):sku||unnamedCodeKey||Symbol());
+   if(!day.products.has(key))day.products.set(key,{code:combinedSku||match?.code||code,catalogMatch:!!match,catalogImage:match?.image||'',names:new Set(),quantity:0,total:0,image:'',numbers:new Set(),refs:[]});
    const product=day.products.get(key);
    product.refs.push({number:order.number,index:itemIndex});
-   if(!chinaPacking||!product.names.size)product.names.add(match?.name||purchaseProductName(item));
+   if(combinedKey){
+    const quality=match?3:(!purchaseOrderHasPreorderTag(item)&&item.name)?2:item.name||item.sharedDisplayName?1:0;
+    if(!product.names.size||quality>(product.nameQuality??-1)){product.names.clear();product.names.add(combinedName||purchaseProductName(item));product.nameQuality=quality;}
+   }else if(!chinaPacking||!product.names.size)product.names.add(match?.name||purchaseProductName(item));
    if(!product.image){
     const image=item.image||(!match&&purchasePreviousImage(item,previous,imageIndex,imageKey));
     const url=chinaPacking?String(image||'').trim():image;
