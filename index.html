@@ -8120,6 +8120,8 @@ function purchaseExactJapaneseName(value){
 function purchaseJapaneseMatchName(item){
  return purchaseExactJapaneseName(item.originalName||item.japaneseName||item.name);
 }
+// Verified Chiikawa title aliases: abbreviated invoice titles and their catalog SKUs.
+const purchaseVerifiedJapaneseAliases=[["Chiikawa Baby おまるマスコット（ちいかわ）","4571609385417","寶寶馬桶 吉伊"],["Chiikawa Baby おまるマスコット（うさぎ）","4571609385431","寶寶馬桶 兔兔"],["まるぷわマスコット（モモンガ）","4571609380306","圓軟小腳 小桃"],["Chiikawa Baby おくるみぬいぐるみ（うさぎ）","4571609374084","寶寶S娃 兔兔"],["てんし♡あくま マスコット（あくまなモモンガ）","4582662984585","惡魔 小桃"],["ぷっくりアクリルマグネット（カブトムシ）","4571609416722","護理師磁鐵 小甲蟲"],["ボンボンドロップシール（からだのいろいろ）","4571609414964","立體圖鑑貼 藍"],["ボンボンドロップシール（ナースなみんな）","4571609414957","立體圖鑑貼 粉"]];
 async function purchaseReadSummaryCatalogMatches(orders,publish=()=>{}){
  const official=orders.filter(order=>purchaseChiikawaMarketOrder(order)&&!launchSummaryCancelled(order.status));
  const needsCatalog=official.filter(order=>order.items.some(item=>!launchSummaryCancelled(item.status)&&(launchPurchaseSku(item)||purchaseJapaneseMatchName(item))));
@@ -8161,6 +8163,8 @@ async function purchaseReadSummaryCatalogMatches(orders,publish=()=>{}){
   }));
  }
  await loadGroups(candidates);
+ const verifiedAliases=new Map(purchaseVerifiedJapaneseAliases.map(([title,code,name])=>[purchaseExactJapaneseName(title),{code,name}]));
+ const verifiedCodes=new Map([...verifiedAliases.values()].map(entry=>[entry.code,entry]));
  const stillMissing=()=>needsCatalog.some(order=>order.items.some(item=>{
   if(launchSummaryCancelled(item.status))return false;
   const sku=launchPurchaseSku(item),name=purchaseJapaneseMatchName(item);
@@ -8196,10 +8200,12 @@ async function purchaseReadSummaryCatalogMatches(orders,publish=()=>{}){
   const compatible=entry=>(!order.groupId||String(order.groupId)===entry.groupId)&&(!group||group===entry.group);
   const sku=launchPurchaseSku(item), jp=purchaseJapaneseMatchName(item);
   const baseSku=purchaseStatisticsPreorderCode(item,sku);
-  const exact=sku?(bySku.get(sku)||[]):(byName.get(jp)||[]);
+  const verified=sku?verifiedCodes.get(sku):verifiedAliases.get(jp);
+  const exactCode=sku||verified?.code||'';
+  const exact=exactCode?(bySku.get(exactCode)||[]):(byName.get(jp)||[]);
   const base=sku&&baseSku!==sku?(bySku.get(baseSku)||[]):[];
   const clothing=launchSummaryPurchaseClothing(item,byClothing);
-  const pool=exact.length?exact:base;
+  const pool=exact.length?exact:base.length?base:verified?[{...verified,key:'verified:'+verified.code}]:[];
   const local=pool.filter(compatible);
   const entries=local.length?local:pool;
   const distinct=new Map(entries.map(entry=>[JSON.stringify([entry.name,entry.code]),entry]));
@@ -8330,7 +8336,7 @@ function purchaseDailyTotals(orders,mergeMonth=false,catalogMatches=null,chinaPa
     }
    }
    const key=combinedKey||(chinaPacking?purchasePackingProductKey(item,sku):
-    match?'catalog:'+match.key:
+    match?(match.code&&purchaseVerifiedJapaneseAliases.some(alias=>alias[1]===match.code)?'verified-stats:'+match.code:'catalog:'+match.key):
     mergeMonth?(sku?JSON.stringify([sku,String(item.group||'').trim(),purchaseProductName(item),String(item.role||'').trim()]):unnamedCodeKey||Symbol()):
     purchaseOrderRegion(order)==='cn'&&order.tracking?'tracking:'+order.tracking+'|'+purchaseProductName(item):sku||unnamedCodeKey||Symbol());
    if(!day.products.has(key))day.products.set(key,{code:combinedSku||match?.code||code,catalogMatch:!!match,catalogImage:match?.image||'',names:new Set(),quantity:0,total:0,image:'',numbers:new Set(),refs:[]});
