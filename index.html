@@ -4200,7 +4200,7 @@ function launchMultiProductFromInfo(row,info,nameOverride=''){
  const name=String(nameOverride||info.name||(!tmall&&info.japaneseName)||'').trim();
  if(!name||launchSafeURL(name))throw Error('未讀取到商品名稱，請填寫名稱後重試');
  if(!tmall&&info.needsFormat)throw Error('此商品有多種格式，請先填寫單抽或抱盒');
- return {...row,name,role:String(info.role||''),roleIsAtomic:true,amount:String(info.original||''),size:String(info.size||''),format:tmall?'':String(info.format||''),url:info.url||'',japaneseName:tmall?'':String(info.japaneseName||''),code:String(info.code||''),kind:String(info.kind||''),...(info.apparelOptions?{apparelOptions:launchApparelMetadata(info)}:{}),images:(Array.isArray(info.images)?info.images:String(info.image||'').split(/[、\s]+/)).filter(url=>launchSafeURL(url)).slice(0,1)};
+ return {...row,name,role:String(info.role||''),roleIsAtomic:true,amount:String(launchTalkingApparelURL(info.url||row.url)?productInfoLaunchOriginal({...info,url:info.url||row.url})||'':info.original||''),size:String(info.size||''),format:tmall?'':String(info.format||''),url:info.url||'',japaneseName:tmall?'':String(info.japaneseName||''),code:String(info.code||''),kind:String(info.kind||''),...(info.apparelOptions?{apparelOptions:launchApparelMetadata(info)}:{}),images:(Array.isArray(info.images)?info.images:String(info.image||'').split(/[、\s]+/)).filter(url=>launchSafeURL(url)).slice(0,1)};
 }
 async function launchReadMultiProducts(value,start=0,onProgress=()=>{},resume=new Map(),isActive=()=>true){
  const rows=launchParseMultiProducts(value,{munyuNameOnPreviousLine:true,rakutenNameOnPreviousLine:true});
@@ -4292,7 +4292,23 @@ async function launchReadMultiProducts(value,start=0,onProgress=()=>{},resume=ne
 function launchApparelMetadata(item){const value=item?.apparelOptions;return value&&Array.isArray(value.variants)&&value.variants.length?structuredClone(value):null;}
 
 function launchApparelCleanDimensions(value){
- return String(value??'').normalize('NFKC').replace(/(^|[／/;；\n])\s*(?:[2-9]XL|X{1,5}L|X{1,4}S|[SML])\s*[:：]\s*/gi,'$1').split(/[／/;；\n]/).map(s=>s.trim()).filter(Boolean).join(' / ');
+ return String(value??'').normalize('NFKC').replace(/(^|[／/;；\n])\s*(?:[2-9]XL|X{1,5}L|X{1,4}S|[SML])\s*[:：]\s*/gi,'$1').split(/[／/;；\n]/).map(s=>s.trim()).filter(Boolean).join(' ').replace(/\s+/g,' ');
+}
+function launchTalkingApparelURL(value){
+ try{const u=new URL(value);return u.origin==='https://odm-shop.talking.design'&&!u.username&&!u.password&&/\/products\/[^/]+\/?$/.test(u.pathname);}catch{return false;}
+}
+function launchApparelYen(value){
+ const m=String(value??'').normalize('NFKC').trim().match(/^(?:JPY\s*|¥\s*)?(\d+|\d{1,3}(?:,\d{3})+)(?:\s*(?:JPY|円))?$/i);
+ const n=m?Number(m[1].replace(/,/g,'')):0;
+ return Number.isSafeInteger(n)&&n>0?String(n):'';
+}
+function launchApparelVariantOriginal(row){
+ return launchApparelYen(row?.original)||launchApparelYen(row?.originalPrice);
+}
+function launchTalkingNeedsPrices(item){
+ const rows=item?.apparelOptions?.variants;
+ return launchTalkingApparelURL(item?.url)&&!launchApparelPricePart(item.apparelOptions)&&
+  (!Array.isArray(rows)||!rows.length||rows.some(row=>!launchApparelVariantOriginal(row)));
 }
 function launchApparelPricePart(options){
  if(!options)return '';
@@ -4305,11 +4321,11 @@ function launchApparelSplitPriceCards(product){
  const digits=x=>{const s=String(x??'').normalize('NFKC').replace(/,/g,'').trim();return /^\d+(?:\.\d+)?$/.test(s)&&Number(s)>0?String(Number(s)):'';};
  const identity=r=>String(r.variantId??r.id??'').trim();
  if(rows.some(r=>!identity(r))||new Set(rows.map(identity)).size!==rows.length)return [product];
- const key=r=>JSON.stringify([digits(r.original??r.originalPrice),digits(r.price)]);
- const hasOriginal=rows.every(r=>digits(r.original??r.originalPrice)),hasPrice=rows.every(r=>digits(r.price));
+ const key=r=>JSON.stringify([launchApparelVariantOriginal(r),digits(r.price)]);
+ const hasOriginal=rows.every(r=>launchApparelVariantOriginal(r)),hasPrice=rows.every(r=>digits(r.price));
  const buckets=new Map();
  for(const row of rows){
-  const k=hasOriginal&&hasPrice?key(row):hasOriginal?digits(row.original??row.originalPrice):hasPrice?digits(row.price):'';
+  const k=hasOriginal&&hasPrice?key(row):hasOriginal?launchApparelVariantOriginal(row):hasPrice?digits(row.price):'';
   if(!buckets.has(k))buckets.set(k,[]);buckets.get(k).push(row);
  }
  if(buckets.size<2)return [product];
@@ -4320,8 +4336,8 @@ function launchApparelSplitPriceCards(product){
   for(const [sz,measurement] of sizesWithMeasurements)if(measurement)measurements[sz]=measurement;
   const only=variants.length===1?variants[0]:null;
   const rowPrices=[...new Set(variants.map(r=>digits(r.price)))];
-  const rowOriginals=[...new Set(variants.map(r=>digits(r.original??r.originalPrice)))];
-  const result={...product,id:i?launchId():product.id,size:sizesWithMeasurements.map(x=>x[1]).filter(Boolean).join(' / '),format:sizes.join(' '),
+  const rowOriginals=[...new Set(variants.map(r=>launchApparelVariantOriginal(r)))];
+  const result={...product,id:i?launchId():product.id,size:sizesWithMeasurements.map(x=>x[1]).filter(Boolean).join(' '),format:sizes.join(' '),
    code:only?String(only.sku||only.code||''):'',
    original:rowOriginals.length===1?rowOriginals[0]:product.original,
    price:rowPrices.length===1&&rowPrices[0]?rowPrices[0]:i?'':product.price,
@@ -4660,6 +4676,14 @@ async function productInfoPrepareImages(item,images,owner,onProgress,isActive){
 
 function productInfoLaunchOriginal(item){
  const parsed=String(item?.sourceOriginal??'').trim();
+ if(launchTalkingApparelURL(item?.url)){
+  const rows=item?.apparelOptions?.variants;
+  const pinned=Array.isArray(rows)&&rows.length&&(item.selectedFormat||launchApparelPricePart(item.apparelOptions));
+  const amounts=Array.isArray(rows)?rows.map(launchApparelVariantOriginal):[];
+  if(pinned&&amounts.length&&amounts.every(amount=>amount&&amount===amounts[0]))return amounts[0];
+  if(item.currency&&!/^JPY$/i.test(item.currency))return item.original;
+  return launchApparelYen(item.original)||launchApparelYen(parsed)||(amounts.length&&amounts.every(amount=>amount&&amount===amounts[0])?amounts[0]:'');
+ }
  if(item?.sourceKind==='public-product'&&item.currency==='USD'&&/^\d+(?:\.\d+)?$/.test(parsed))return item.original||launchOriginalForStorage('USD'+parsed);
  return item?.original;
 }
@@ -4698,8 +4722,9 @@ function launchAutoProductInfo(form,{expandMunyu=false}={}){
  const read=(fromSubmit=false)=>{
   const item={url:launchProductFormURL(form),...Object.fromEntries(['original','code','format','size','japaneseName','role'].map(key=>[key,String(form.elements.namedItem(key)?.value||'').trim()]))};
   if(form.jiwuApparelOptions&&launchApparelURLKey(form.jiwuApparelSourceURL)===launchApparelURLKey(item.url))item.apparelOptions=launchApparelMetadata({apparelOptions:form.jiwuApparelOptions});
+  if(launchTalkingNeedsPrices(item))delete item.apparelOptions;
   const key=JSON.stringify(item);
-  if(productInfoIsNaganoAnnouncementURL(item.url)||item.url===unsupportedURL||fromSubmit&&reportedFailure===lookupKey())return null;
+  if(productInfoIsNaganoAnnouncementURL(item.url)||item.url===unsupportedURL||fromSubmit&&reportedFailure===lookupKey()&&!launchTalkingNeedsPrices(item))return null;
   item.original=launchOriginalForStorage(item.original);
   if(key!==readKey||!readPromise){
    readKey=key;const request=api('launchProductInfo',{item});readPromise=request;
@@ -4726,10 +4751,10 @@ function launchAutoProductInfo(form,{expandMunyu=false}={}){
   const url=launchProductFormURL(form),tmall=productInfoIsTmallURL(url),abema=/^https:\/\/contents-abema\.com\/chiikawa-christmas-market\/goods\/md\d+\/?(?:[?#]|$)/i.test(url),code=form.elements.namedItem('code'),size=form.elements.namedItem('size'),format=form.elements.namedItem('format'),original=form.elements.namedItem('original'),japaneseName=form.elements.namedItem('japaneseName'),current=++ticket;
   productInfoSyncJapanesePlaceholder(form,url);
   if(size)size.value=productInfoNormalizeEnteredSize(launchNormalizeDotstSize(url,size.value),url,productInfoFormItem(form));
-  if(form.jiwuApparelOptions&&launchApparelURLKey(form.jiwuApparelSourceURL)===launchApparelURLKey(url)&&!needsImage(url)&&!launchProductInfoMissingFields({apparelOptions:form.jiwuApparelOptions,code:code?.value,original:original?.value,size:size?.value,japaneseName:japaneseName?.value,url}).length)return;
+  if(form.jiwuApparelOptions&&launchApparelURLKey(form.jiwuApparelSourceURL)===launchApparelURLKey(url)&&!needsImage(url)&&!launchProductInfoMissingFields({apparelOptions:form.jiwuApparelOptions,code:code?.value,original:original?.value,size:size?.value,japaneseName:japaneseName?.value,url}).length&&String(original?.value||'').trim()&&!launchTalkingNeedsPrices({url,apparelOptions:form.jiwuApparelOptions}))return;
   if(!/^https?:\/\//i.test(url)||(!String(code?.value||'').trim()&&!size))return;
   if(tmall&&!launchProductInfoMissingFields({url,code:code?.value,original:original?.value}).length){form.querySelector('[data-auto-product-info]')?.remove();return;}
-  if(!needsImage(url)&&!productInfoMetalboxNeedsImages({url,images:form.elements.namedItem('images')?.value||''})&&String(code?.value||'').trim()&&String(size?.value||'').trim()&&(tmall||String(japaneseName?.value||'').trim())&&String(original?.value||'').trim()&&!(/^https:\/\/www\.pokemoncenter-online\.com\//i.test(url)&&launchPokemonSizeFormat(format?.value)))return;
+  if(!needsImage(url)&&!productInfoMetalboxNeedsImages({url,images:form.elements.namedItem('images')?.value||''})&&String(code?.value||'').trim()&&String(size?.value||'').trim()&&(tmall||String(japaneseName?.value||'').trim())&&String(original?.value||'').trim()&&!launchTalkingNeedsPrices({url,apparelOptions:form.jiwuApparelOptions})&&!(/^https:\/\/www\.pokemoncenter-online\.com\//i.test(url)&&launchPokemonSizeFormat(format?.value)))return;
   const lookup=lookupKey();
   if(reportedFailure===lookup)return;
   const request=read();
@@ -4743,7 +4768,7 @@ function launchAutoProductInfo(form,{expandMunyu=false}={}){
    const generic=data.item?.sourceKind==='public-product';
    if(data.item?.apparelOptions){form.jiwuApparelOptions=launchApparelMetadataMerge(data.item.apparelOptions,form.jiwuApparelOptions);form.jiwuApparelSourceURL=url;}
    for(const [field,control] of [['code',code],['original',original],['format',format],['size',size],['japaneseName',japaneseName]]){
-    const value=field==='original'?productInfoLaunchOriginal(data.item):field==='size'&&form.jiwuApparelOptions?launchApparelCleanDimensions(data.item?.size):data.item?.[field];
+    const value=field==='original'?productInfoLaunchOriginal({...data.item,url}):field==='size'&&form.jiwuApparelOptions?launchApparelCleanDimensions(data.item?.size):data.item?.[field];
     if(control&&!(launchApparelPricePart(form.jiwuApparelOptions)&&['code','original','format','size'].includes(field))&&!(tmall&&['japaneseName','format'].includes(field))&&!(field==='format'&&formatTouched)&&(!String(control.value||'').trim()||(field==='japaneseName'&&abema&&/^[（(]\s*税込\s*[）)]$/.test(String(control.value||'').trim()))||(data.item?.selectedFormat&&['code','size'].includes(field)&&String(control.value||'')===requestedValues[field]))&&value)control.value=field==='original'?launchOriginalInputValue(value):value;
    }
    if(!needsImage(url)&&imagesBox&&!inheritsImages()&&form.jiwuManualImageURL!==url&&imagesControl?.value===requestedValues.images&&productInfoMetalboxNeedsImages({url,images:imagesControl.value})){const images=productInfoMetalboxImages(data.item);if(images.length)launchProductImageRender(imagesBox,images);}
@@ -4772,7 +4797,14 @@ function launchAutoProductInfo(form,{expandMunyu=false}={}){
     return;
    }
    if(reportedFailure===lookup)reportedFailure='';
-   const missing=tmall?[!String(code?.value??'').trim()?'貨號':'',!String(original?.value??'').trim()?'原價':'']:[!String(japaneseName?.value||'').trim()?'日文名':'',!String(code?.value||'').trim()?'貨號':'',!String(size?.value||'').trim()?'尺寸':''];
+   const talkingRows=launchTalkingApparelURL(url)?form.jiwuApparelOptions?.variants:null;
+   const talkingPrices=Array.isArray(talkingRows)?talkingRows.map(launchApparelVariantOriginal):[];
+   if(!launchApparelPricePart(form.jiwuApparelOptions)&&talkingPrices.length&&talkingPrices.every(Boolean)&&new Set(talkingPrices).size>1){
+    reportedFailure='';
+    showResult('已抓到各尺寸原價；按確定後依原價分卡');
+    return;
+   }
+   const missing=tmall?[!String(code?.value??'').trim()?'貨號':'',!String(original?.value??'').trim()?'原價':'']:[!String(japaneseName?.value||'').trim()?'日文名':'',!String(code?.value||'').trim()&&!launchApparelHasField({apparelOptions:form.jiwuApparelOptions},'code')?'貨號':'',!String(size?.value||'').trim()?'尺寸':'',launchTalkingApparelURL(url)&&!String(original?.value||'').trim()?'原價':''];
    if(generic){
     const sourceAmount=String(data.item.sourceOriginal??'').trim(),currency=data.item.currency||'';
     const sourcePrice=!String(original?.value??'').trim()&&/^\d+(?:\.\d+)?$/.test(sourceAmount)&&/^[A-Z]{3}$/.test(currency)?'官網原價 '+currency+' '+sourceAmount:'';
@@ -5393,7 +5425,7 @@ async function launchCompleteProductInfo(groupId,submitted,pending,fillImage=fal
   if(data.item.apparelOptions){const options=launchApparelMetadataMerge(data.item.apparelOptions,item.apparelOptions);if(JSON.stringify(options)!==JSON.stringify(item.apparelOptions)){item.apparelOptions=options;changed=true;}}
   for(const field of productInfoAutomaticFields(item,launchApparelPricePart(item.apparelOptions)?['japaneseName']:['code','original','format','size','japaneseName'])){
    const current=String(item[field]??''),before=String(submitted[field]??'');
-   const value=field==='original'?productInfoLaunchOriginal(data.item):data.item[field];
+   const value=field==='original'?productInfoLaunchOriginal({...data.item,url:item.url}):data.item[field];
    if(current===before&&(!current.trim()||(data.item.selectedFormat&&['code','size'].includes(field)))&&value){item[field]=value;changed=true;}
   }
   if((!fillImage||launchSplitProductImages(item.images).length)&&productInfoMetalboxNeedsImages(item)&&JSON.stringify(item.images||[])===JSON.stringify(submitted.images||[])){const images=productInfoMetalboxImages(data.item);if(images.length){item.images=images;changed=true;imagesChanged=true;}}
@@ -5435,7 +5467,7 @@ function launchWaitForBulkConnection(dialog,active,delay){
  });
 }
 async function launchProductSubmit(e,index,mode,preparedItems=null){
- e.preventDefault();const form=e.target;if(launchProductImageCutoutPending(form))return;const group=launchCurrent,f=new FormData(form);
+ e.preventDefault();const form=e.target;if(launchProductImageCutoutPending(form)||form.jiwuTalkingSubmit)return;const group=launchCurrent,f=new FormData(form);
  const draftId=form.dataset?.launchDraftId;
  if(draftId){
   index=group?.items.findIndex(item=>item.id===draftId&&item.isDraft)??-1;
@@ -5494,6 +5526,24 @@ async function launchProductSubmit(e,index,mode,preparedItems=null){
   finally{dialog?.removeEventListener('close',cancel);delete form.dataset.multiReading;if(input)input.readOnly=false;if(submit){submit.disabled=false;submit.textContent=originalText;}}
  }
  else if(mode==='single'){const p=editingDraw?{...group.items[index],...Object.fromEntries(f)}:Object.fromEntries(f);
+ const talkingURL=String(p.url||'').trim();
+ const oldProduct=group.items[index], talkingKnown=launchApparelURLKey(form.jiwuApparelSourceURL)===launchApparelURLKey(talkingURL)?form.jiwuApparelOptions:
+  launchApparelURLKey(oldProduct?.url)===launchApparelURLKey(talkingURL)?oldProduct?.apparelOptions:null;
+ if(!drawForm&&launchTalkingApparelURL(talkingURL)&&(!String(p.original||'').trim()||launchTalkingNeedsPrices({url:talkingURL,apparelOptions:talkingKnown}))&&!form.jiwuTalkingSubmit){
+  form.jiwuTalkingSubmit=true;
+  const button=form.querySelector('[type="submit"]'),label=button?.textContent;
+  if(button){button.disabled=true;button.textContent='核對官網原價…';}
+  let info;
+  try{info=(await form.jiwuReadProductInfo?.())?.item;}catch{}
+  finally{delete form.jiwuTalkingSubmit;if(button){button.disabled=false;button.textContent=label;}}
+  if(!form.isConnected||launchCurrent!==group||(index>=0&&group.items[index]!==oldProduct))return;
+  if([...new FormData(form)].some(([key,value])=>f.get(key)!==value)){launchNotice('商品欄位已變更，請再按一次確定。');return;}
+  if(info?.apparelOptions){
+   form.jiwuApparelOptions=launchApparelMetadataMerge(info.apparelOptions,talkingKnown);
+   form.jiwuApparelSourceURL=talkingURL;
+  }
+  if(info&&!String(p.original||'').trim())p.original=productInfoLaunchOriginal({...info,url:talkingURL})||'';
+ }
  const apparel=form.jiwuApparelOptions||group.items[index]?.apparelOptions,apparelURL=form.jiwuApparelSourceURL||group.items[index]?.url;
  if(apparel&&launchApparelURLKey(apparelURL)===launchApparelURLKey(p.url))p.apparelOptions=launchApparelMetadata({apparelOptions:apparel});
  if(drawForm&&ordinaryKind){
