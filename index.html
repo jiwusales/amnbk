@@ -4314,6 +4314,65 @@ function launchTalkingNeedsPrices(item){
  return launchTalkingApparelURL(item?.url)&&!launchApparelPricePart(item.apparelOptions)&&
   (!Array.isArray(rows)||!rows.length||rows.some(row=>!launchApparelVariantOriginal(row)));
 }
+function launchTalkingColorHex(value){
+ const text=String(value??'').normalize('NFKC').trim().replace(/^#/,'');
+ return /^(?:[\da-f]{3}|[\da-f]{6})$/i.test(text)?'#'+text.toUpperCase():'';
+}
+function launchTalkingColors(options){
+ return [...new Set((options?.variants||[]).map(row=>String(row.color??'').trim()).filter(Boolean))];
+}
+function launchTalkingColorRowImage(row){
+ return (Array.isArray(row.images)?row.images:[]).find(Boolean)||row.image||'';
+}
+function launchTalkingPaintColors(form,url,options){
+ const section=form.querySelector('[data-talking-colors]');if(!section)return;
+ const colors=launchTalkingApparelURL(url)?launchTalkingColors(options):[];
+ const key=colors.length?JSON.stringify([launchApparelURLKey(url),colors]):'';
+ const previous=new Map([...section.querySelectorAll('[data-talking-color]')].map(row=>[row.dataset.talkingColor,row]));
+ if(section.dataset.key!==key){
+  section.dataset.key=key;
+  section.querySelector('[data-talking-color-rows]').innerHTML=colors.map(color=>'<div data-talking-color="'+esc(color)+'" style="display:grid;grid-template-columns:minmax(5em,1fr) minmax(6em,1fr) minmax(10em,3fr);align-items:center;gap:8px;margin:6px 0"><span>'+esc(color)+'</span><input type="text" data-color-hex placeholder="#FFFFFF" aria-label="'+esc(color+' 色號')+'"><input type="url" data-color-image placeholder="圖片網址（留空用官網圖）" aria-label="'+esc(color+' 圖片網址')+'"></div>').join('');
+ }
+ section.hidden=!key;
+ for(const row of section.querySelectorAll('[data-talking-color]')){
+  const color=row.dataset.talkingColor, variants=options.variants.filter(v=>String(v.color??'').trim()===color);
+  const saved=Object.hasOwn(options.colorPresentation||{},color)?options.colorPresentation[color]:null;
+  const old=section.dataset.productKey===launchApparelURLKey(url)?previous.get(color):null;
+  const values={'[data-color-hex]':saved?.hex||variants.find(v=>v.colorHex)?.colorHex||'', '[data-color-image]':saved?.image||variants.map(launchTalkingColorRowImage).find(Boolean)||''};
+  for(const [selector,value] of Object.entries(values)){
+   const input=row.querySelector(selector),former=old?.querySelector(selector);
+   if(former?.dataset.manual){input.value=former.value;input.dataset.manual='1';}
+   else if(!input.dataset.manual||!old){delete input.dataset.manual;input.value=value;}
+  }
+ }
+ section.dataset.productKey=key?launchApparelURLKey(url):'';
+}
+function launchTalkingApplyColors(product,form){
+ const options=product.apparelOptions,section=form.querySelector('[data-talking-colors]');
+ if(!section||section.hidden||section.dataset.productKey!==launchApparelURLKey(product.url)||!launchTalkingApparelURL(product.url)||!options?.variants)return true;
+ const presentation=new Map(Object.entries(options.colorPresentation||{}));
+ for(const row of section.querySelectorAll('[data-talking-color]')){
+  const color=row.dataset.talkingColor, hexInput=row.querySelector('[data-color-hex]'), imageInput=row.querySelector('[data-color-image]');
+  const old=presentation.get(color)||{};
+  const hex=launchTalkingColorHex(hexInput.value),image=launchSafeURL(imageInput.value);
+  if(hexInput.value.trim()&&!hex){alert('色號請填 HEX，例如 #FFFFFF');hexInput.focus();return false;}
+  if(imageInput.value.trim()&&!image){alert('請填有效的圖片網址');imageInput.focus();return false;}
+  if(hexInput.dataset.manual||imageInput.dataset.manual)presentation.set(color,{hex:hexInput.dataset.manual?hex:old.hex||'',image:imageInput.dataset.manual?image:old.image||''});
+ }
+ return !!launchTalkingCarryColors(options,{colorPresentation:Object.fromEntries(presentation)});
+}
+function launchTalkingCarryColors(options,previous){
+ if(!options||!previous?.colorPresentation)return options;
+ const saved=options.colorPresentation=structuredClone(previous.colorPresentation);
+ for(const row of options.variants){
+  const color=String(row.color??'').trim();
+  if(!Object.hasOwn(saved,color))continue;
+  const style=saved[color];
+  if(style.hex)row.colorHex=style.hex;else delete row.colorHex;
+  if(style.image)row.images=[style.image,...(Array.isArray(row.images)?row.images:[]).filter(url=>url!==style.image)];
+ }
+ return options;
+}
 function launchTalkingRegularFormat(item){
  const options=item?.apparelOptions;
  if(!launchTalkingApparelURL(item?.url)||launchApparelPricePart(options)||!options?.variants?.some(launchTalkingIsXXL))return null;
@@ -4342,6 +4401,7 @@ function launchTalkingXXLAllowed(form,url,options){
   !launchApparelPricePart(options)&&!!options?.variants?.some(launchTalkingIsXXL)?section:null;
 }
 function launchTalkingPaintXXL(form,url,options){
+ launchTalkingPaintColors(form,url,options);
  const section=form.querySelector('[data-talking-xxl]');if(!section)return;
  section.hidden=!launchTalkingXXLAllowed(form,url,options);
  const key=section.hidden?'':launchApparelURLKey(url);
@@ -4361,6 +4421,8 @@ function launchTalkingMountXXL(form){
  const label=url.closest('label');if(!label)return;
  label.insertAdjacentHTML('beforebegin','<fieldset data-talking-xxl hidden style="grid-column:1/-1;border:1px solid #ded7cd;border-radius:10px;padding:8px 12px;margin:0 0 8px"><legend>XXL（共用商品圖片）</legend><div class="launchProductFields">'+
   [['original','原價'],['price','售價'],['code','貨號'],['size','實際尺寸']].map(([field,label])=>'<label class="launchProductCompactField"><span>'+label+'</span><input type="text" data-talking-field="'+field+'" aria-label="XXL '+label+'"'+(field==='original'||field==='price'?' inputmode="decimal"':'')+'></label>').join('')+'</div></fieldset>');
+ label.insertAdjacentHTML('beforebegin','<fieldset data-talking-colors hidden style="grid-column:1/-1;border:1px solid #ded7cd;border-radius:10px;padding:8px 12px;margin:0 0 8px"><legend>顏色與圖片</legend><small>色號可留白；不同尺寸共用同色圖片。</small><div data-talking-color-rows></div></fieldset>');
+ form.querySelector('[data-talking-colors]').addEventListener('input',event=>{if(event.target.matches('[data-color-hex],[data-color-image]'))event.target.dataset.manual='1';});
  const section=form.querySelector('[data-talking-xxl]');
  section.addEventListener('input',event=>{if(event.target.matches('input[data-talking-field]'))event.target.dataset.manual='1';});
  url.addEventListener('input',()=>launchTalkingPaintXXL(form,url.value,launchApparelURLKey(form.jiwuApparelSourceURL)===launchApparelURLKey(url.value)?form.jiwuApparelOptions:null));
@@ -4454,7 +4516,7 @@ function launchApparelMetadataMerge(next,previous){
   value.variants=subset;value.priceCardVariantIds=[...ids];value.sizes=previous.sizes;value.colors=previous.colors;value.measurements=previous.measurements;
  }
  const prices=new Map((previous?.variants||[]).map(variant=>[String(variant.variantId),variant.price]));
- value.variants=value.variants.map(variant=>prices.get(String(variant.variantId))?{...variant,price:prices.get(String(variant.variantId))}:variant);return launchTalkingKeepOverrides(value,previous);
+ value.variants=value.variants.map(variant=>prices.get(String(variant.variantId))?{...variant,price:prices.get(String(variant.variantId))}:variant);return launchTalkingCarryColors(launchTalkingKeepOverrides(value,previous),previous);
 }
 function launchApparelHasField(item,field){const variants=item?.apparelOptions?.variants;return Array.isArray(variants)&&variants.length&&variants.every(variant=>String(variant[field==='code'?'sku':'original']||variant[field]||'').trim());}
 function launchApparelURLKey(value){try{const url=new URL(value),handle=url.pathname.match(/\/products\/([^/]+)/)?.[1];return handle?url.origin+'/products/'+handle:url.origin+url.pathname;}catch{return '';}}
@@ -5652,7 +5714,7 @@ async function launchProductSubmit(e,index,mode,preparedItems=null){
  if(apparel&&launchApparelURLKey(apparelURL)===launchApparelURLKey(p.url))p.apparelOptions=launchApparelMetadata({apparelOptions:apparel});
  launchTalkingPaintXXL(form,p.url,p.apparelOptions);
  p.format=launchTalkingRegularFormat(p)??p.format;
- if(!launchTalkingApplyXXL(p,form))return;
+ if(!launchTalkingApplyXXL(p,form)||!launchTalkingApplyColors(p,form))return;
  if(drawForm&&ordinaryKind){
   if(editingDraw&&drawForm.type==='box'){
    p.url=String(p.url||'').trim()||group.items[index].url||drawPeer?.url||'';
