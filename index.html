@@ -4339,44 +4339,50 @@ function launchTalkingSyncColorImages(form,url,options){
  const combined=[...new Set([...images,...current])];
  if(JSON.stringify(current)!==JSON.stringify(combined))launchProductImageRender(box,combined);
 }
+function launchTalkingParseColorLines(text,colors){
+ const lines=String(text??'').split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+ if(lines.length!==colors.length)return {error:'顏色請維持 '+colors.length+' 行，和原本顏色順序一致。'};
+ const entries=[];
+ for(const [i,line] of lines.entries()){
+  const raw=line.normalize('NFKC');
+  const m=raw.match(/^(.+?)\s+(#\S+)\s*$/);
+  const name=(m?m[1]:raw).trim();
+  const hex=m?launchTalkingColorHex(m[2]):'';
+  if(!name||name.includes('#')||(m&&!hex))return {error:'第 '+(i+1)+' 行請填「顏色名稱 #色碼」，例如 白 #ffffff。'};
+  entries.push([colors[i],{name,hex:colors.length>1?hex:''}]);
+ }
+ return {entries};
+}
 function launchTalkingPaintColors(form,url,options){
  const section=form.querySelector('[data-talking-colors]');if(!section)return;
  const colors=launchTalkingApparelURL(url)?launchTalkingColors(options):[];
  const productKey=launchApparelURLKey(url);
  const key=colors.length?JSON.stringify([productKey,colors]):'';
- const previous=new Map([...section.querySelectorAll('[data-talking-color]')].map(row=>[row.dataset.talkingColor,row]));
- if(section.dataset.key!==key){
-  section.dataset.key=key;
-  section.querySelector('[data-talking-color-rows]').innerHTML=colors.map(color=>'<div data-talking-color="'+esc(color)+'" style="min-width:0;display:grid;gap:4px;align-content:start"><input type="text" data-color-name placeholder="顏色名稱" aria-label="'+esc(color+' 顏色名稱')+'" style="display:block!important;box-sizing:border-box;width:100%!important;min-width:0!important;max-width:none!important;justify-self:stretch!important;margin:0!important;padding:7px 8px!important">'+(colors.length>1?'<input type="text" data-color-hex placeholder="色碼，例如 #FFFFFF" aria-label="'+esc(color+' 色碼')+'" style="display:block!important;box-sizing:border-box;width:100%!important;min-width:0!important;max-width:none!important;justify-self:stretch!important;margin:0!important;padding:7px 8px!important">':'')+'</div>').join('');
- }
- section.hidden=!key;
- for(const row of section.querySelectorAll('[data-talking-color]')){
-  const color=row.dataset.talkingColor,variants=options.variants.filter(v=>String(v.color??'').trim()===color);
+ const input=section.querySelector('[data-talking-color-lines]');
+ const initial=colors.map(color=>{
   const saved=Object.hasOwn(options.colorPresentation||{},color)?options.colorPresentation[color]:null;
-  const old=section.dataset.productKey===productKey?previous.get(color):null;
-  const values={'[data-color-name]':saved?.name||color,'[data-color-hex]':saved?.hex||variants.find(v=>v.colorHex)?.colorHex||''};
-  for(const [selector,value] of Object.entries(values)){
-   const input=row.querySelector(selector),former=old?.querySelector(selector);
-   if(!input)continue;
-   if(former?.dataset.manual){input.value=former.value;input.dataset.manual='1';}
-   else if(!input.dataset.manual||!old){delete input.dataset.manual;input.value=value;}
-  }
- }
+  const hex=colors.length>1?launchTalkingColorHex(saved?.hex??options.variants.find(v=>String(v.color??'').trim()===color&&v.colorHex)?.colorHex):'';
+  return (saved?.name||color)+(hex?' '+hex.toLowerCase():'');
+ }).join('\n');
+ if(section.dataset.key!==key){delete input.dataset.manual;input.value=initial;}
+ else if(!input.dataset.manual)input.value=initial;
+ section.dataset.key=key;
  section.dataset.productKey=key?productKey:'';
+ section.hidden=!key;
+ input.placeholder=colors.length===1?'顏色名稱':'白 #ffffff\n黑 #000000';
+ input.rows=Math.max(2,Math.min(colors.length,10));
  if(key)launchTalkingSyncColorImages(form,url,options);
 }
 function launchTalkingApplyColors(product,form){
  const options=product.apparelOptions,section=form.querySelector('[data-talking-colors]');
  if(!section||section.hidden||section.dataset.productKey!==launchApparelURLKey(product.url)||!launchTalkingApparelURL(product.url)||!options?.variants)return true;
- const presentation=new Map(Object.entries(options.colorPresentation||{}));
- for(const row of section.querySelectorAll('[data-talking-color]')){
-  const color=row.dataset.talkingColor,nameInput=row.querySelector('[data-color-name]'),hexInput=row.querySelector('[data-color-hex]');
-  const old=presentation.get(color)||{},hex=launchTalkingColorHex(hexInput?.value);
-  if(hexInput?.value.trim()&&!hex){alert('色碼請填 HEX，例如 #FFFFFF');hexInput.focus();return false;}
-  if(nameInput?.dataset.manual||hexInput?.dataset.manual)
-   presentation.set(color,{...old,name:nameInput?.dataset.manual?nameInput.value.trim()||color:old.name||'',hex:hexInput?.dataset.manual?hex:old.hex||''});
- }
- return !!launchTalkingCarryColors(options,{colorPresentation:Object.fromEntries(presentation)});
+ const input=section.querySelector('[data-talking-color-lines]');
+ if(!input.dataset.manual)return true;
+ const parsed=launchTalkingParseColorLines(input.value,launchTalkingColors(options));
+ if(parsed.error){alert(parsed.error);input.focus();return false;}
+ const saved=options.colorPresentation||{};
+ const presentation=Object.fromEntries(parsed.entries.map(([color,data])=>[color,{...(Object.hasOwn(saved,color)?saved[color]:{}),...data}]));
+ return !!launchTalkingCarryColors(options,{colorPresentation:presentation});
 }
 function launchTalkingCarryColors(options,previous){
  if(!options||!previous?.colorPresentation)return options;
@@ -4439,8 +4445,9 @@ function launchTalkingMountXXL(form){
  const label=url.closest('label');if(!label)return;
  label.insertAdjacentHTML('beforebegin','<fieldset data-talking-xxl hidden style="grid-column:1/-1;border:1px solid #ded7cd;border-radius:10px;padding:8px 12px;margin:0 0 8px"><legend>XXL（共用顏色與圖片）</legend><div class="launchProductFields">'+
   [['original','原價'],['price','售價'],['code','貨號'],['size','實際尺寸']].map(([field,label])=>'<label class="launchProductCompactField"><span>'+label+'</span><input type="text" data-talking-field="'+field+'" aria-label="XXL '+label+'"'+(field==='original'||field==='price'?' inputmode="decimal"':'')+'></label>').join('')+'</div></fieldset>');
- label.insertAdjacentHTML('beforebegin','<fieldset data-talking-colors hidden style="grid-column:1/-1;border:1px solid #ded7cd;border-radius:10px;padding:8px 12px;margin:0 0 8px"><legend>顏色與圖片</legend><small>商品圖片依顏色順序帶入；同色不同尺寸共用。</small><div data-talking-color-rows style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;width:100%"></div></fieldset>');
- form.querySelector('[data-talking-colors]').addEventListener('input',event=>{if(event.target.matches('[data-color-name],[data-color-hex]'))event.target.dataset.manual='1';});
+ label.insertAdjacentHTML('afterend','<fieldset data-talking-colors hidden style="grid-column:1/-1;min-width:0;border:1px solid #ded7cd;border-radius:10px;padding:8px 12px;margin:0 0 8px"><legend>顏色</legend><small>一行一色，照原本顏色順序；只有一色不用寫色碼。</small><textarea data-talking-color-lines aria-label="顏色與色碼" spellcheck="false" style="display:block!important;width:100%!important;min-width:0!important;max-width:none!important;box-sizing:border-box;margin:6px 0 0;padding:8px 10px;line-height:1.6;resize:vertical"></textarea></fieldset>');
+ const colorLines=form.querySelector('[data-talking-color-lines]');
+ colorLines.addEventListener('input',()=>{colorLines.dataset.manual='1';});
  const section=form.querySelector('[data-talking-xxl]');
  section.addEventListener('input',event=>{if(event.target.matches('input[data-talking-field]'))event.target.dataset.manual='1';});
  url.addEventListener('input',()=>launchTalkingPaintXXL(form,url.value,launchApparelURLKey(form.jiwuApparelSourceURL)===launchApparelURLKey(url.value)?form.jiwuApparelOptions:null));
