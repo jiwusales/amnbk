@@ -4314,6 +4314,12 @@ function launchTalkingNeedsPrices(item){
  return launchTalkingApparelURL(item?.url)&&!launchApparelPricePart(item.apparelOptions)&&
   (!Array.isArray(rows)||!rows.length||rows.some(row=>!launchApparelVariantOriginal(row)));
 }
+function launchTalkingRegularFormat(item){
+ const options=item?.apparelOptions;
+ if(!launchTalkingApparelURL(item?.url)||launchApparelPricePart(options)||!options?.variants?.some(launchTalkingIsXXL))return null;
+ const sizes=options.variants.filter(row=>!launchTalkingIsXXL(row)).map(row=>String(row.size??'').normalize('NFKC').trim().toUpperCase()).filter(Boolean);
+ return sizes.length?[...new Set(sizes)].join(' '):null;
+}
 function launchTalkingIsXXL(row){
  return /^(?:XXL|2XL)$/.test(String(row?.size??'').normalize('NFKC').trim().toUpperCase());
 }
@@ -4344,6 +4350,8 @@ function launchTalkingPaintXXL(form,url,options){
   for(const input of section.querySelectorAll('input[data-talking-field]')){delete input.dataset.manual;input.value='';}
  }
  if(!key)return;
+ const regular=launchTalkingRegularFormat({url,apparelOptions:options}),format=form.elements.namedItem('format');
+ if(regular&&format)format.value=regular;
  const values=launchTalkingXXLValues(options);
  for(const input of section.querySelectorAll('input[data-talking-field]'))if(!input.dataset.manual)input.value=values[input.dataset.talkingField]||'';
 }
@@ -4450,7 +4458,7 @@ function launchApparelMetadataMerge(next,previous){
 }
 function launchApparelHasField(item,field){const variants=item?.apparelOptions?.variants;return Array.isArray(variants)&&variants.length&&variants.every(variant=>String(variant[field==='code'?'sku':'original']||variant[field]||'').trim());}
 function launchApparelURLKey(value){try{const url=new URL(value),handle=url.pathname.match(/\/products\/([^/]+)/)?.[1];return handle?url.origin+'/products/'+handle:url.origin+url.pathname;}catch{return '';}}
-function launchNormalizeProductSpec(size,format,item={}){if(item.apparelOptions)return {format:String(format??'').trim(),size:launchApparelCleanDimensions(size)};const spec=jiwuSplitProductSpec(size,format);return {format:spec.format,size:(productInfoIsBibisamaSockURL(item.url)||productInfoIsNintendoSock(item))?productInfoNormalizeEnteredSize(spec.size,item.url,item):launchFormatProductSize(spec.size,item)};}
+function launchNormalizeProductSpec(size,format,item={}){if(item.apparelOptions)return {format:launchTalkingRegularFormat(item)??String(format??'').trim(),size:launchApparelCleanDimensions(size)};const spec=jiwuSplitProductSpec(size,format);return {format:spec.format,size:(productInfoIsBibisamaSockURL(item.url)||productInfoIsNintendoSock(item))?productInfoNormalizeEnteredSize(spec.size,item.url,item):launchFormatProductSize(spec.size,item)};}
 // Compact physical measurements only; preserve unsupported specifications for the existing formatter.
 function jiwuCompactProductSize(value,item={}){
  const original=String(value??'').trim();if(!original)return '';
@@ -4863,7 +4871,7 @@ function launchAutoProductInfo(form,{expandMunyu=false}={}){
    if(data.item?.apparelOptions){form.jiwuApparelOptions=launchApparelMetadataMerge(data.item.apparelOptions,form.jiwuApparelOptions);form.jiwuApparelSourceURL=url;}
    launchTalkingPaintXXL(form,url,form.jiwuApparelOptions);
    for(const [field,control] of [['code',code],['original',original],['format',format],['size',size],['japaneseName',japaneseName]]){
-    const value=field==='original'?productInfoLaunchOriginal({...data.item,url}):field==='size'&&form.jiwuApparelOptions?launchApparelCleanDimensions(data.item?.size):data.item?.[field];
+    const value=field==='format'?(launchTalkingRegularFormat({url,apparelOptions:form.jiwuApparelOptions})??data.item?.[field]):field==='original'?productInfoLaunchOriginal({...data.item,url}):field==='size'&&form.jiwuApparelOptions?launchApparelCleanDimensions(data.item?.size):data.item?.[field];
     if(control&&!(launchApparelPricePart(form.jiwuApparelOptions)&&['code','original','format','size'].includes(field))&&!(tmall&&['japaneseName','format'].includes(field))&&!(field==='format'&&formatTouched)&&(!String(control.value||'').trim()||(field==='japaneseName'&&abema&&/^[（(]\s*税込\s*[）)]$/.test(String(control.value||'').trim()))||(data.item?.selectedFormat&&['code','size'].includes(field)&&String(control.value||'')===requestedValues[field]))&&value)control.value=field==='original'?launchOriginalInputValue(value):value;
    }
    if(!needsImage(url)&&imagesBox&&!inheritsImages()&&form.jiwuManualImageURL!==url&&imagesControl?.value===requestedValues.images&&productInfoMetalboxNeedsImages({url,images:imagesControl.value})){const images=productInfoMetalboxImages(data.item);if(images.length)launchProductImageRender(imagesBox,images);}
@@ -5643,6 +5651,7 @@ async function launchProductSubmit(e,index,mode,preparedItems=null){
  const apparel=form.jiwuApparelOptions||group.items[index]?.apparelOptions,apparelURL=form.jiwuApparelSourceURL||group.items[index]?.url;
  if(apparel&&launchApparelURLKey(apparelURL)===launchApparelURLKey(p.url))p.apparelOptions=launchApparelMetadata({apparelOptions:apparel});
  launchTalkingPaintXXL(form,p.url,p.apparelOptions);
+ p.format=launchTalkingRegularFormat(p)??p.format;
  if(!launchTalkingApplyXXL(p,form))return;
  if(drawForm&&ordinaryKind){
   if(editingDraw&&drawForm.type==='box'){
