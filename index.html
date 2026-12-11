@@ -4820,26 +4820,42 @@ async function launchProductImageToolData(url){
   return {dataUrl};
  }catch{return launchFetchExportImage(url);}
 }
+let launchProductCutoutWindow=null,launchProductCutoutJob=null;
+const launchProductCutoutWindowName='jiwu-cutout-'+Array.from(crypto.getRandomValues(new Uint8Array(12)),value=>value.toString(16).padStart(2,'0')).join('');
 function launchProductImageCutout(button){
  const form=button.closest('form'),box=button.closest('.launchProductImages'),row=button.closest('.launchProductImageRow');
  const input=row?.querySelector('[data-product-image-url]'),inputValue=input?.value.trim()||'',sourceUrl=launchProductImageToolSource(inputValue);
  if(!form||!box||!row||!input||launchProductImageCutoutPending(form))return;
  if(!sourceUrl){launchProductImageCutoutStatus(box,'請先填入有效的圖片網址。',true);return;}
+ const previous=launchProductCutoutJob;
+ if(previous&&!previous.done&&!previous.canceled&&launchProductCutoutWindow&&!launchProductCutoutWindow.closed){
+  try{launchProductCutoutWindow.focus();}catch{}
+  launchProductImageCutoutStatus(box,'已有一張圖片在去背，請先完成或取消，避免蓋掉未儲存的修改。');
+  return;
+ }
+ if(previous&&!previous.done&&!previous.canceled)previous.cancel('已關閉工具箱，保留原圖。');
  const tool=new URL('https://jiwusales.github.io/imgh/remove.html');
  const requestId=typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,'0')).join('');
  tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin}).toString();
- // Open synchronously from the click so browsers permit the editor window.
- const editor=window.open(tool.href,'_blank');
+ // Navigate the previous tool window directly, including on the LAN origin.
+ let editor=launchProductCutoutWindow;
+ if(editor&&!editor.closed){try{editor.location.href=tool.href;}catch{editor=null;}}
+ else editor=null;
+ if(!editor)editor=window.open(tool.href,launchProductCutoutWindowName);
  if(!editor){launchProductImageCutoutStatus(box,'請允許彈出視窗後，再按去背。',true);return;}
+ launchProductCutoutWindow=editor;
+ try{editor.focus();}catch{}
  const dialog=form.closest('dialog'),identity=launchProductImageCutoutIdentity(form,box),images=JSON.stringify(launchProductImageValues(box));
  const groupId=typeof launchCurrent==='undefined'?null:launchCurrent?.id;
  const disabled=[...form.querySelectorAll('button[type="submit"],input[type="submit"],[data-launch-image-cutout]')].map(control=>[control,control.disabled]);
  const controller=new AbortController();let observer,timer,sourceTask;
  const cancel=document.createElement('button');cancel.type='button';cancel.className='btn light';cancel.textContent='取消去背';cancel.dataset.launchCutoutCancel='';
  const job={box,form,row,done:false,canceled:false};
+ launchProductCutoutJob=job;
  const context=()=>form.isConnected&&row.isConnected&&row.closest('form')===form&&input.isConnected&&input.value.trim()===inputValue&&(!dialog||dialog.open)&&(!dialog||document.getElementById('launchDialog')===dialog)&&(typeof launchCurrent==='undefined'?null:launchCurrent?.id)===groupId&&launchProductImageCutoutIdentity(form,box)===identity&&JSON.stringify(launchProductImageValues(box))===images;
  const cleanup=()=>{
   controller.abort();observer?.disconnect();clearInterval(timer);cancel.remove();form.jiwuImageCutouts?.delete(job);
+  if(launchProductCutoutJob===job)launchProductCutoutJob=null;
   for(const [control,previous]of disabled)if(control.isConnected)control.disabled=control.matches('[data-launch-image-cutout]')?!launchProductImageToolSource(control.closest('.launchProductImageRow')?.querySelector('[data-product-image-url]')?.value):previous;
   if(button.isConnected){button.textContent='去背';button.removeAttribute('aria-busy');}
  };
