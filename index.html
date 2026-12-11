@@ -4822,11 +4822,66 @@ async function launchProductImageToolData(url){
 }
 let launchProductCutoutWindow=null,launchProductCutoutJob=null;
 const launchProductCutoutWindowName='jiwu-cutout-'+Array.from(crypto.getRandomValues(new Uint8Array(12)),value=>value.toString(16).padStart(2,'0')).join('');
+
+// Background cutouts are staged in the current group and never save unrelated edits automatically.
+const launchBackgroundCutoutJobs=new Map();
+let launchProductCutoutSessionId='';
+function launchCutoutFormSignature(form){return JSON.stringify([...new FormData(form).entries()]);}
+function launchCutoutBackgroundTarget(form,box,input){
+ const group=launchCurrent;
+ const peer=box.querySelector('input[type="hidden"]')?.name==='drawPeerImages';
+ const index=Number(form.getAttribute('onsubmit')?.match(/launchProductSubmit\(event,(-?\d+),/)?.[1]);
+ const item=form.jiwuDrawEdit
+  ?group?.items.find(p=>p.id===form.jiwuDrawEdit[peer?'peerId':'itemId'])
+  :!peer?group?.items[index]:null;
+ const inputs=[...box.querySelectorAll('[data-product-image-url]')];
+ const slot=inputs.indexOf(input),value=input.value.trim();
+ if(!item?.id||slot<0||String(item.images?.[slot]||'').trim()!==value)return null;
+ return {groupId:group.id,itemId:item.id,slot,value,name:item.name||'商品',code:String(item.code||''),format:String(item.format||'')};
+}
+function launchBackgroundCutoutKey(t){return JSON.stringify([t.groupId,t.itemId,t.slot]);}
+function launchApplyBackgroundCutout(t,url){
+ const group=launchCurrent;
+ const item=group?.id===t.groupId?group.items.find(p=>p.id===t.itemId):null;
+ if(!item||String(item.images?.[t.slot]||'').trim()!==t.value||String(item.code||'')!==t.code||String(item.format||'')!==t.format)return false;
+ const dialog=document.getElementById('launchDialog'),form=dialog?.open?dialog.querySelector('[data-launch-product-form]'):null;
+ const mirrors=[];
+ const currentJob=launchProductCutoutJob?.form===form?launchProductCutoutJob:null;
+ const formUnchanged=!!form&&form.jiwuCutoutInitialForm===launchCutoutFormSignature(form);
+ const canRefreshJob=!!(currentJob?.contextCurrent?.());
+ if(form)for(const input of form.querySelectorAll('[data-product-image-url]')){
+  const match=launchCutoutBackgroundTarget(form,input.closest('.launchProductImages'),input);
+  if(match&&launchBackgroundCutoutKey(match)===launchBackgroundCutoutKey(t))mirrors.push(input);
+ }
+ // If the same card is being edited and its image field changed, do not overwrite that field.
+ if(form&&!mirrors.length){
+  const index=Number(form.getAttribute('onsubmit')?.match(/launchProductSubmit\(event,(-?\d+),/)?.[1]);
+  if(group.items[index]?.id===t.itemId||[form.jiwuDrawEdit?.itemId,form.jiwuDrawEdit?.peerId].includes(t.itemId))return false;
+ }
+ launchPushUndo();
+ item.images[t.slot]=url;launchMark();
+ for(const input of mirrors){input.value=url;launchProductImageInput(input);}
+ if(formUnchanged)form.jiwuCutoutInitialForm=launchCutoutFormSignature(form);
+ if(canRefreshJob)currentJob.refreshContext();
+ if(t.slot===0)for(const image of document.querySelectorAll('img[data-launch-image-menu]')){
+  if(image.closest('[data-launch-product-id]')?.dataset.launchProductId===String(t.itemId)){
+   image.src=window.jiwuImageURL?window.jiwuImageURL(url):url;image.hidden=false;
+  }
+ }
+ return true;
+}
+window.addEventListener('beforeunload',event=>{
+ if(!launchBackgroundCutoutJobs.size)return;
+ event.preventDefault();event.returnValue='';
+});
+
 function launchProductImageCutout(button){
  const form=button.closest('form'),box=button.closest('.launchProductImages'),row=button.closest('.launchProductImageRow');
  const input=row?.querySelector('[data-product-image-url]'),inputValue=input?.value.trim()||'',sourceUrl=launchProductImageToolSource(inputValue);
  if(!form||!box||!row||!input||launchProductImageCutoutPending(form))return;
  if(!sourceUrl){launchProductImageCutoutStatus(box,'請先填入有效的圖片網址。',true);return;}
+ const target=launchCutoutBackgroundTarget(form,box,input);
+ if(target&&launchBackgroundCutoutJobs.has(launchBackgroundCutoutKey(target))){launchProductImageCutoutStatus(box,'這張圖正在背景上傳。');return;}
  const previous=launchProductCutoutJob;
  if(previous&&!previous.done&&!previous.canceled&&launchProductCutoutWindow&&!launchProductCutoutWindow.closed){
   try{launchProductCutoutWindow.focus();}catch{}
@@ -4839,20 +4894,26 @@ function launchProductImageCutout(button){
  tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin}).toString();
  // Navigate the previous tool window directly, including on the LAN origin.
  let editor=launchProductCutoutWindow;
- if(editor&&!editor.closed){try{editor.location.href=tool.href;}catch{editor=null;}}
- else editor=null;
+ const session=launchProductCutoutSessionId;
+ const useSwitch=!!(session&&editor&&!editor.closed&&launchBackgroundCutoutJobs.size);
+ if(editor&&!editor.closed&&!useSwitch){try{editor.location.href=tool.href;}catch{editor=null;}}
+ else if(!useSwitch)editor=null;
  if(!editor)editor=window.open(tool.href,launchProductCutoutWindowName);
  if(!editor){launchProductImageCutoutStatus(box,'請允許彈出視窗後，再按去背。',true);return;}
  launchProductCutoutWindow=editor;
+ if(!useSwitch)launchProductCutoutSessionId='';
  try{editor.focus();}catch{}
- const dialog=form.closest('dialog'),identity=launchProductImageCutoutIdentity(form,box),images=JSON.stringify(launchProductImageValues(box));
+ const dialog=form.closest('dialog');
+ let identity=launchProductImageCutoutIdentity(form,box),images=JSON.stringify(launchProductImageValues(box));
  const groupId=typeof launchCurrent==='undefined'?null:launchCurrent?.id;
  const disabled=[...form.querySelectorAll('button[type="submit"],input[type="submit"],[data-launch-image-cutout]')].map(control=>[control,control.disabled]);
  const controller=new AbortController();let observer,timer,sourceTask;
  const cancel=document.createElement('button');cancel.type='button';cancel.className='btn light';cancel.textContent='取消去背';cancel.dataset.launchCutoutCancel='';
- const job={box,form,row,done:false,canceled:false};
+ const job={box,form,row,done:false,canceled:false,ready:false};
  launchProductCutoutJob=job;
  const context=()=>form.isConnected&&row.isConnected&&row.closest('form')===form&&input.isConnected&&input.value.trim()===inputValue&&(!dialog||dialog.open)&&(!dialog||document.getElementById('launchDialog')===dialog)&&(typeof launchCurrent==='undefined'?null:launchCurrent?.id)===groupId&&launchProductImageCutoutIdentity(form,box)===identity&&JSON.stringify(launchProductImageValues(box))===images;
+ job.contextCurrent=context;
+ job.refreshContext=()=>{identity=launchProductImageCutoutIdentity(form,box);images=JSON.stringify(launchProductImageValues(box));};
  const cleanup=()=>{
   controller.abort();observer?.disconnect();clearInterval(timer);cancel.remove();form.jiwuImageCutouts?.delete(job);
   if(launchProductCutoutJob===job)launchProductCutoutJob=null;
@@ -4877,8 +4938,44 @@ function launchProductImageCutout(button){
  window.addEventListener('message',async event=>{
   const data=event.data;
   if(event.origin!==tool.origin||event.source!==editor||!data||data.requestId!==requestId)return;
+  if(data.type==='jiwu-image-edit-upload-start'){
+   const key=target?launchBackgroundCutoutKey(target):'';
+   const accepted=active()&&job.ready&&!!key&&!launchBackgroundCutoutJobs.has(key)&&form.jiwuCutoutInitialForm===launchCutoutFormSignature(form);
+   editor.postMessage({type:'jiwu-image-edit-upload-start-ack',requestId,accepted},tool.origin);
+   if(!accepted)return;
+   job.done=true;cleanup();
+   launchProductCutoutSessionId=requestId;
+   launchFinishProductEditor();
+   if(document.getElementById('launchDialog')?.open)launchPaintMoveProgress();
+   const pending=new AbortController(),progressId='cutout-'+requestId;
+   let timeout,closedCheck;
+   const finish=(ok,message='')=>{
+    if(!launchBackgroundCutoutJobs.has(key))return;
+    launchBackgroundCutoutJobs.delete(key);pending.abort();clearTimeout(timeout);clearInterval(closedCheck);
+    launchMoveProgress(progressId,target.name,ok?'完成':'失敗',message,'去背上傳');
+    if(ok)launchCompletionToast(target.name+'：圖片已回填，請按 SAVE 儲存');
+   };
+   launchBackgroundCutoutJobs.set(key,progressId);
+   launchMoveProgress(progressId,target.name,'傳送中','','去背上傳');
+   window.addEventListener('message',event=>{
+    const data=event.data;
+    if(event.source!==editor||event.origin!==tool.origin||data?.requestId!==requestId)return;
+    if(data.type==='jiwu-image-edit-error'){finish(false,data.message||'上傳失敗，已保留原圖');return;}
+    if(data.type!=='jiwu-image-edit-result')return;
+    const output=launchProductImageToolSource(data.url);
+    if(!output||!output.startsWith('https:')){finish(false,'上傳未回傳有效圖片網址，已保留原圖');return;}
+    if(!launchApplyBackgroundCutout(target,output)){finish(false,'商品或圖片已變更，未覆蓋原圖。上傳結果可到圖片記錄查看。');return;}
+    finish(true);
+   },{signal:pending.signal});
+   timeout=setTimeout(()=>finish(false,'等待上傳逾時，已保留原圖'),20*60*1000);
+   closedCheck=setInterval(()=>{if(editor.closed)finish(false,'工具箱已關閉，已保留原圖');},1000);
+   try{window.focus();}catch{}
+   return;
+  }
   if(!active()){changed();return;}
   if(data.type==='jiwu-image-edit-ready'){
+   job.ready=true;
+   if(useSwitch)launchProductCutoutSessionId=requestId;
    try{
     sourceTask??=launchProductImageToolData(sourceUrl);
     const source=await sourceTask;
@@ -4902,6 +4999,12 @@ function launchProductImageCutout(button){
    job.cancel('工具箱無法載入圖片，已保留原圖，請重新按去背。',true);
   }
  },{signal:controller.signal});
+ if(useSwitch){
+  editor.postMessage({type:'jiwu-image-edit-switch',requestId:session,nextRequestId:requestId},tool.origin);
+  setTimeout(()=>{
+   if(active()&&!job.ready)job.cancel('工具箱沒有切換圖片。請保留視窗，等背景上傳完成後再試。',true);
+  },5000);
+ }
 }
 // launch-product-image-cutout:end
 // Desktop right-click opens the exact product image without an extra menu.
@@ -5137,6 +5240,7 @@ function launchProductDialog(index=-1,mode='single'){
   if(draw)form.jiwuDrawEdit={group:launchCurrent,itemId:p.id,peerId:draw.peer?.id||'',type:draw.type};
   else if(form.jiwuNewProductFields&&p.kind==='抽抽')launchSwitchNewProductFields(form,'抽抽');
   launchAutoProductInfo(form,{expandMunyu:index<0});launchSuggestFormKind(form);void launchLoadProductKinds(root);launchLoadPriceHistory();
+  form.jiwuCutoutInitialForm=launchCutoutFormSignature(form);
   form.addEventListener('input',event=>{if(event.target.name==='price')launchPaintPriceHistory();else if(['kind','original'].includes(event.target.name))launchLoadPriceHistory();});
  }
 }
