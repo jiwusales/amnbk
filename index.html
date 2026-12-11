@@ -8114,12 +8114,15 @@ function purchaseSummaryCatalogRead(action,params){
  purchaseSummaryCatalogCache.set(key,{promise,expires:Date.now()+120000});
  return promise;
 }
-async function purchaseReadSummaryCatalogMatches(orders){
+function purchaseExactJapaneseName(value){
+ return String(value||'').normalize('NFKC').replace(/【[^】]*】/g,'').trim().replace(/\s+/g,'').toLowerCase();
+}
+function purchaseJapaneseMatchName(item){
+ return purchaseExactJapaneseName(item.originalName||item.japaneseName||item.name);
+}
+async function purchaseReadSummaryCatalogMatches(orders,publish=()=>{}){
  const official=orders.filter(order=>purchaseChiikawaMarketOrder(order)&&!launchSummaryCancelled(order.status));
- const needsCatalog=official.filter(order=>order.items.some(item=>{
-  const name=item.originalName||item.name||'';
-  return purchaseOrderHasPreorderTag(item)||/【[^】]*】/.test(name)||!!launchSummarySplitClothingName(name).size;
- }));
+ const needsCatalog=official.filter(order=>order.items.some(item=>!launchSummaryCancelled(item.status)&&(launchPurchaseSku(item)||purchaseJapaneseMatchName(item))));
  if(!needsCatalog.length)return null;
  const dates=new Set(needsCatalog.map(order=>purchaseDateSortKey(order.date)).filter(Boolean));
  const groups=new Set(purchaseOrders.filter(order=>purchaseChiikawaMarketOrder(order)&&dates.has(purchaseDateSortKey(order.date)))
@@ -8129,18 +8132,16 @@ async function purchaseReadSummaryCatalogMatches(orders){
  const candidates=lists.flatMap((result,index)=>result.status==='fulfilled'?(result.value.groups||[]).map(group=>({...group,status:statuses[index]})):[])
   .filter(group=>groups.has(launchOrderSummaryGroupKey(group.name))||
    (/吉伊|ちいかわ/.test(group.ip+' '+group.name)&&dates.has(purchaseDateSortKey(launchNormalizeOpenDate(launchDateFieldValue(group,'openDate'))))));
- const catalogs=await Promise.allSettled(candidates.map(group=>purchaseSummaryCatalogRead('launchGet',{id:group.id,status:group.status})));
  const byName=new Map(),bySku=new Map(),byClothing=new Map();
  function index(map,key,entry){
   if(!key)return;
   if(!map.has(key))map.set(key,[]);
   map.get(key).push(entry);
  }
- for(const result of catalogs){
-  const group=result.status==='fulfilled'?result.value.group:null;
-  if(!group)continue;
+ function indexGroup(group){
+  if(!group)return;
   for(const product of group.items||[]){
-   const names=[product.japaneseName,product.originalName].map(launchNormalizeSummaryProductName).filter(Boolean);
+   const names=[product.japaneseName,product.originalName,product.name].map(purchaseExactJapaneseName).filter(Boolean);
    const code=launchPurchaseSku(product);
    if(!names.length&&!code)continue;
    const entry={key:JSON.stringify([group.id,launchPurchaseIdentity(product)]),group:launchOrderSummaryGroupKey(group.name),
@@ -8150,24 +8151,51 @@ async function purchaseReadSummaryCatalogMatches(orders){
    launchSummaryIndexClothing(byClothing,product,entry);
   }
  }
+ async function loadGroups(list){
+  let next=0;
+  await Promise.all(Array.from({length:Math.min(list.length,6)},async()=>{
+   while(next<list.length){
+    const g=list[next++];
+    try{indexGroup((await purchaseSummaryCatalogRead('launchGet',{id:g.id,status:g.status})).group);}catch(_){}
+   }
+  }));
+ }
+ await loadGroups(candidates);
+ const unresolved=needsCatalog.some(order=>order.items.some(item=>{
+  if(launchSummaryCancelled(item.status))return false;
+  const sku=launchPurchaseSku(item),name=purchaseJapaneseMatchName(item);
+  return sku?!bySku.has(sku)&&!bySku.has(purchaseStatisticsPreorderCode(item,sku)):!!name&&!byName.has(name);
+ }));
+ if(unresolved){
+  const seen=new Set(candidates.map(g=>g.status+':'+g.id));
+  const more=lists.flatMap((result,index)=>result.status==='fulfilled'?(result.value.groups||[]).map(g=>({...g,status:statuses[index]})):[])
+   .filter(g=>!seen.has(g.status+':'+g.id)&&/吉伊|ちいかわ|chiikawa/.test(String(g.ip)+' '+g.name));
+  // Publish the prioritized matches first; older catalog groups can take longer to read.
+  if(more.length){
+   const immediate=buildMatches();
+   publish(immediate);
+   await loadGroups(more);
+  }
+ }
+ return buildMatches();
+ function buildMatches(){
  const matches=new WeakMap();
  for(const order of official)for(const item of order.items){
   if(launchSummaryCancelled(item.status))continue;
   const group=launchOrderSummaryGroupKey(order.groupName||item.group);
   const compatible=entry=>(!order.groupId||String(order.groupId)===entry.groupId)&&(!group||group===entry.group);
-  const names=[item.originalName,item.japaneseName,item.name].map(launchNormalizeSummaryProductName).filter(Boolean);
-  const named=names.flatMap(name=>byName.get(name)||[]).filter(compatible);
-  const sku=launchPurchaseSku(item);
-  const coded=(bySku.get(sku)||[]).filter(compatible);
+  const sku=launchPurchaseSku(item), jp=purchaseJapaneseMatchName(item);
   const baseSku=purchaseStatisticsPreorderCode(item,sku);
-  const preorderCoded=baseSku!==sku?(bySku.get(baseSku)||[]).filter(entry=>compatible(entry)&&(!named.length||named.some(n=>n.key===entry.key))):[];
+  const exact=sku?(bySku.get(sku)||[]):(byName.get(jp)||[]);
+  const base=sku&&baseSku!==sku?(bySku.get(baseSku)||[]):[];
   const clothing=launchSummaryPurchaseClothing(item,byClothing);
-  const sized=(clothing?.entries||[]).filter(compatible);
-  const sameSku=sized.filter(entry=>coded.some(candidate=>candidate.key===entry.key));
-  const entries=sameSku.length?sameSku:sized.length?sized:coded.length?coded:named.length?named:preorderCoded;
-  const distinct=new Map(entries.map(entry=>[entry.key,entry]));
+  const pool=exact.length?exact:base;
+  const local=pool.filter(compatible);
+  const entries=local.length?local:pool;
+  const distinct=new Map(entries.map(entry=>[JSON.stringify([entry.name,entry.code]),entry]));
   if(distinct.size!==1)continue;
   const entry=distinct.values().next().value;
+  const sized=(clothing?.entries||[]).filter(candidate=>candidate.name===entry.name);
   if(sized.length){
    const size=clothing.size;
    const base=launchSummarySplitClothingName(entry.name);
@@ -8175,6 +8203,7 @@ async function purchaseReadSummaryCatalogMatches(orders){
   }else matches.set(item,entry);
  }
  return matches;
+ }
 }
 function purchaseStatisticsName(name){
  return String(name||'').normalize('NFKC').trim().replace(/^(?:[【〖]\s*予約[^】〗]*[】〗]\s*)+/,'').replace(/\s+/g,' ').trim();
@@ -8216,11 +8245,13 @@ function purchasePaintOrderContentNames(orders){
 }
 async function purchasePaintSummaryCatalog(orders,ticket){
  const auth=authToken;
- const matches=await purchaseReadSummaryCatalogMatches(orders);
- if(!matches||ticket!==purchaseImageTicket||auth!==authToken||document.body.dataset.page!=='purchase'||purchaseRegion!==''||purchaseView!=='manage')return;
- purchaseSummaryCatalogMatches=matches;
- purchasePaintOrderContentNames(orders);
- purchasePaintProductCards();
+ const paint=matches=>{
+  if(!matches||ticket!==purchaseImageTicket||auth!==authToken||document.body.dataset.page!=='purchase'||purchaseRegion!==''||purchaseView!=='manage')return;
+  purchaseSummaryCatalogMatches=matches;
+  purchasePaintOrderContentNames(orders);
+  purchasePaintProductCards();
+ };
+ paint(await purchaseReadSummaryCatalogMatches(orders,paint));
 }
 function purchasePackingProductKey(item,sku){
  const normalize=value=>String(value??'').normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
