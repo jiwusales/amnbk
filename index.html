@@ -8121,7 +8121,15 @@ function purchaseJapaneseMatchName(item){
  return purchaseExactJapaneseName(item.originalName||item.japaneseName||item.name);
 }
 // Verified Chiikawa title aliases: abbreviated invoice titles and their catalog SKUs.
-const purchaseVerifiedJapaneseAliases=[["Chiikawa Baby おまるマスコット（ちいかわ）","4571609385417","寶寶馬桶 吉伊"],["Chiikawa Baby おまるマスコット（うさぎ）","4571609385431","寶寶馬桶 兔兔"],["まるぷわマスコット（モモンガ）","4571609380306","圓軟小腳 小桃"],["Chiikawa Baby おくるみぬいぐるみ（うさぎ）","4571609374084","寶寶S娃 兔兔"],["てんし♡あくま マスコット（あくまなモモンガ）","4582662984585","惡魔 小桃"],["ぷっくりアクリルマグネット（カブトムシ）","4571609416722","護理師磁鐵 小甲蟲"],["ボンボンドロップシール（からだのいろいろ）","4571609414964","立體圖鑑貼 藍"],["ボンボンドロップシール（ナースなみんな）","4571609414957","立體圖鑑貼 粉"]];
+const purchaseVerifiedJapaneseAliases=[["ちいかわクリニック 歯なみんなのマスコット(くりまんじゅう)","4571609408635","牙齒 栗子"],["Chiikawa Baby おまるマスコット（ちいかわ）","4571609385417","寶寶馬桶 吉伊"],["Chiikawa Baby おまるマスコット（うさぎ）","4571609385431","寶寶馬桶 兔兔"],["まるぷわマスコット（モモンガ）","4571609380306","圓軟小腳 小桃"],["Chiikawa Baby おくるみぬいぐるみ（うさぎ）","4571609374084","寶寶S娃 兔兔"],["てんし♡あくま マスコット（あくまなモモンガ）","4582662984585","惡魔 小桃"],["ぷっくりアクリルマグネット（カブトムシ）","4571609416722","護理師磁鐵 小甲蟲"],["ボンボンドロップシール（からだのいろいろ）","4571609414964","立體圖鑑貼 藍"],["ボンボンドロップシール（ナースなみんな）","4571609414957","立體圖鑑貼 粉"]];
+const purchaseVerifiedByName=new Map(purchaseVerifiedJapaneseAliases.map(([title,code,name])=>[purchaseExactJapaneseName(title),{code,name,key:'verified:'+code}]));
+const purchaseVerifiedByCode=new Map([...purchaseVerifiedByName.values()].map(entry=>[entry.code,entry]));
+function purchaseVerifiedNameMatch(order,item){
+ if(!purchaseChiikawaMarketOrder(order))return null;
+ const sku=launchPurchaseSku(item);
+ return (sku?purchaseVerifiedByCode.get(sku)||purchaseVerifiedByCode.get(purchaseStatisticsPreorderCode(item,sku)):purchaseVerifiedByName.get(purchaseJapaneseMatchName(item)))||null;
+}
+
 async function purchaseReadSummaryCatalogMatches(orders,publish=()=>{}){
  const official=orders.filter(order=>purchaseChiikawaMarketOrder(order)&&!launchSummaryCancelled(order.status));
  const needsCatalog=official.filter(order=>order.items.some(item=>!launchSummaryCancelled(item.status)&&(launchPurchaseSku(item)||purchaseJapaneseMatchName(item))));
@@ -8239,7 +8247,7 @@ function purchaseOrderHasPreorderTag(item){
 function purchaseOrderContentName(order,item){
  const displayName=purchaseOrderRegion(order)===''&&!item.name&&!item.originalName&&!item.sharedDisplayName&&!item.code?'未命名商品':purchaseProductName(item);
  if(!purchaseChiikawaMarketOrder(order))return displayName;
- const name=purchaseSummaryCatalogMatches.get(item)?.name||displayName;
+ const name=purchaseVerifiedNameMatch(order,item)?.name||purchaseSummaryCatalogMatches.get(item)?.name||displayName;
  if(!purchaseOrderHasPreorderTag(item))return name;
  return '【予約】'+name.replace(/^\s*(?:【[^】]*予約[^】]*】\s*|〖[^〗]*予約[^〗]*〗\s*)+/,'');
 }
@@ -8284,8 +8292,8 @@ function purchaseDailyTotals(orders,mergeMonth=false,catalogMatches=null,chinaPa
  // Reconcile preorder and regular rows for statistics only. Preserve distinct
  // variants and never merge a name-only row into several possible products.
  const regularByDay=new Map(), preorderByDay=new Map();
- function preorderSummaryFields(item){
-  const match=catalogMatches?.get(item);
+ function preorderSummaryFields(order,item){
+  const match=(catalogMatches&&purchaseVerifiedNameMatch(order,item))||catalogMatches?.get(item);
   const label=purchaseStatisticsName(match?.name||purchaseProductName(item));
   const variants=purchaseStatisticsVariant(item);
   return {label,variant:JSON.stringify(variants),
@@ -8298,7 +8306,7 @@ function purchaseDailyTotals(orders,mergeMonth=false,catalogMatches=null,chinaPa
   const regular=regularByDay.get(order.date), preorders=preorderByDay.get(order.date);
   for(const item of order.items||[]){
    if(launchSummaryCancelled(item.status))continue;
-   const {label,variant,alias,sku}=preorderSummaryFields(item);
+   const {label,variant,alias,sku}=preorderSummaryFields(order,item);
    if(purchaseOrderHasPreorderTag(item)){
     if(label)preorders.add('name:'+alias);
     const base=purchaseStatisticsPreorderCode(item,sku);
@@ -8314,13 +8322,13 @@ function purchaseDailyTotals(orders,mergeMonth=false,catalogMatches=null,chinaPa
   const day=days.get(order.date);day.numbers.add(order.number);
   if(order.status==='砍單')return;
   (order.items||[]).forEach((item,itemIndex)=>{
-   const match=catalogMatches?.get(item);
+   const match=(catalogMatches&&purchaseVerifiedNameMatch(order,item))||catalogMatches?.get(item);
    const code=String(item.code||'').normalize('NFKC').replace(/\s+/g,''),sku=launchSummarySku(code);
    // 無貨號時僅合併名稱、團名、角色、規格與圖片完全相同的商品。
    const unnamedCodeKey=!code&&String(item.name||'').trim()&&String(item.image||'').trim()?JSON.stringify(['named-image',String(item.group||'').trim(),String(item.name).normalize('NFKC').trim(),String(item.role||'').normalize('NFKC').trim(),String(item.format||'').trim(),String(item.size||'').trim(),String(item.image).trim()]):null;
    let combinedKey=null,combinedName='',combinedSku='';
    if(catalogMatches&&purchaseChiikawaMarketOrder(order)&&!launchSummaryCancelled(item.status)){
-    const {label,variant,alias,sku:displaySku}=preorderSummaryFields(item);
+    const {label,variant,alias,sku:displaySku}=preorderSummaryFields(order,item);
     const regular=regularByDay.get(order.date)?.get(alias);
     const preorder=purchaseOrderHasPreorderTag(item);
     const base=purchaseStatisticsPreorderCode(item,displaySku);
