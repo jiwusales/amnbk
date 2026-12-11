@@ -8161,12 +8161,22 @@ async function purchaseReadSummaryCatalogMatches(orders,publish=()=>{}){
   }));
  }
  await loadGroups(candidates);
- const unresolved=needsCatalog.some(order=>order.items.some(item=>{
+ const stillMissing=()=>needsCatalog.some(order=>order.items.some(item=>{
   if(launchSummaryCancelled(item.status))return false;
   const sku=launchPurchaseSku(item),name=purchaseJapaneseMatchName(item);
   return sku?!bySku.has(sku)&&!bySku.has(purchaseStatisticsPreorderCode(item,sku)):!!name&&!byName.has(name);
  }));
- if(unresolved){
+ if(stillMissing()){
+  publish(buildMatches());
+  try{
+   const inventory=await purchaseSummaryCatalogRead('inventory',{compact:'1',productMasters:'1'});
+   indexGroup({id:'purchase-inventory',name:'商品庫存',items:launchInventoryImportProject(inventory).filter(p=>{
+    if(p.url){try{return new URL(p.url).hostname.replace(/^www\\./,'')==='chiikawamarket.jp';}catch(_){}}
+    return /吉伊|ちいかわ|chiikawa/i.test(p.ip);
+   })});
+  }catch(_){}
+ }
+ if(stillMissing()){
   const seen=new Set(candidates.map(g=>g.status+':'+g.id));
   const more=lists.flatMap((result,index)=>result.status==='fulfilled'?(result.value.groups||[]).map(g=>({...g,status:statuses[index]})):[])
    .filter(g=>!seen.has(g.status+':'+g.id)&&/吉伊|ちいかわ|chiikawa/.test(String(g.ip)+' '+g.name));
