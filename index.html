@@ -4391,14 +4391,37 @@ function launchTalkingBindPhotoRows(form){
   if(document.activeElement!==field)field.value=state.drafts.get(color||url)??state.defaults.get(color)??'';
  }
 }
+function launchTalkingColorKey(value){return String(value??'').normalize('NFKC').trim().toLowerCase();}
+function launchTalkingColorPreferences(){
+ const defaults={白:{name:'白',hex:'#EEEFF1'},常春藤綠:{name:'墨綠',hex:'#3F4E3F'},藏青:{name:'藏青',hex:'#2C2C49'},酒紅:{name:'酒紅',hex:'#500F14'},深棕:{name:'咖啡',hex:'#3F2411'},米白:{name:'淺黃',hex:'#DACFB1'},混灰:{name:'淺灰',hex:'#BDC1CC'},黑:{name:'黑',hex:'#292929'},酸洗藍:{name:'灰藍',hex:'#7A8BA4'}};
+ try{return {...defaults,...JSON.parse(localStorage.getItem('jiwu.odm.colorPreferences.v1')||'{}')};}catch{return defaults;}
+}
+function launchTalkingRememberColors(options){
+ if(!options?.colorPresentation)return;
+ const prefs=new Map(Object.entries(launchTalkingColorPreferences()));
+ for(const [color,data] of Object.entries(options.colorPresentation)){
+  const key=launchTalkingColorKey(color),name=String(data?.name??'').trim(),hex=launchTalkingColorHex(data?.hex);
+  if(key&&name&&hex)prefs.set(key,{name,hex});
+ }
+ try{localStorage.setItem('jiwu.odm.colorPreferences.v1',JSON.stringify(Object.fromEntries(prefs)));}catch{}
+}
+function launchTalkingResolveColor(colors,presentation,name,prefs){
+ const label=launchTalkingColorKey(name);
+ const exact=colors.filter(key=>launchTalkingColorKey(key)===label);
+ if(exact.length===1)return exact[0];
+ const aliases=colors.filter(key=>[presentation.get(key)?.name,prefs[launchTalkingColorKey(key)]?.name].some(x=>x&&launchTalkingColorKey(x)===label));
+ return aliases.length===1?aliases[0]:'';
+}
 function launchTalkingPaintColors(form,url,options){
  const colors=launchTalkingApparelURL(url)?launchTalkingColors(options):[];
  if(!colors.length){form.jiwuTalkingPhotoColors=null;launchTalkingBindPhotoRows(form);return;}
  const key=launchApparelURLKey(url),old=form.jiwuTalkingPhotoColors;
+ const prefs=launchTalkingColorPreferences();
  const defaults=new Map(colors.map(color=>{
   const saved=Object.hasOwn(options.colorPresentation||{},color)?options.colorPresentation[color]:null;
-  const hex=colors.length>1?launchTalkingColorHex(saved?.hex??options.variants.find(v=>String(v.color??'').trim()===color&&v.colorHex)?.colorHex):'';
-  return [color,(saved?.name||color)+(hex?' '+hex.toLowerCase():'')];
+  const remembered=prefs[launchTalkingColorKey(color)];
+  const hex=colors.length>1?launchTalkingColorHex(saved?.hex??remembered?.hex??options.variants.find(v=>String(v.color??'').trim()===color&&v.colorHex)?.colorHex):'';
+  return [color,(saved?.name||remembered?.name||color)+(hex?' '+hex.toLowerCase():'')];
  }));
  const mapping=launchTalkingPhotoColorMap(options);
  if(old?.key===key){for(const [url,color] of old.mapping)if(!mapping.has(url)&&colors.includes(color))mapping.set(url,color);}
@@ -4416,7 +4439,12 @@ function launchTalkingParsePhotoColor(value,color,multi){
 function launchTalkingApplyColors(product,form){
  const options=product.apparelOptions,state=form.jiwuTalkingPhotoColors;
  if(!state||state.key!==launchApparelURLKey(product.url)||!launchTalkingApparelURL(product.url)||!options?.variants)return true;
- const presentation=new Map(Object.entries(options.colorPresentation||{}));
+ const presentation=new Map(Object.entries(options.colorPresentation||{})),prefs=launchTalkingColorPreferences();
+ for(const original of state.colors){
+  if(presentation.has(original))continue;
+  const known=prefs[launchTalkingColorKey(original)];
+  if(known)presentation.set(original,{name:known.name,hex:state.colors.length>1?known.hex:''});
+ }
  for(const row of form.querySelectorAll('.launchProductImageRow[data-talking-photo-color]')){
   let color=row.dataset.talkingPhotoColor;const field=row.querySelector('[data-talking-photo-color]'),url=launchSafeURL(row.querySelector('[data-product-image-url]')?.value||'');
   if(!field)continue;
@@ -4424,9 +4452,8 @@ function launchTalkingApplyColors(product,form){
   const data=launchTalkingParsePhotoColor(field.value,color,state.colors.length>1);
   if(!data){alert('請填「顏色名稱 #色碼」，例如 白 #ffffff。');field.focus();return false;}
   if(!color){
-   const label=data.name.toLowerCase(),matches=state.colors.filter(key=>key.toLowerCase()===label||String(presentation.get(key)?.name||'').toLowerCase()===label);
-   if(matches.length!==1){alert('這張圖未能自動對色，請先填原顏色名稱：'+state.colors.join('、'));field.focus();return false;}
-   color=matches[0];
+   color=launchTalkingResolveColor(state.colors,presentation,data.name,prefs);
+   if(!color){alert('這張圖片還未對應到官網顏色：'+data.name+'。請先填原色名稱：'+state.colors.join('、'));field.focus();return false;}
   }
   const mapped=launchTalkingPhotoMatch(state.mapping,url);
   if(state.drafts.has(color)||state.drafts.has(url)||url&&!mapped) presentation.set(color,{...presentation.get(color),...data,...(url?{image:url}:{})});
@@ -5908,6 +5935,7 @@ async function launchProductSubmit(e,index,mode,preparedItems=null){
   launchSaveClick({actionLabel:savingDraft?'儲存草稿':'新增商品',successMessage:(savingDraft?'草稿':'商品')+'已儲存，有 '+importWarnings.length+' 項資料待確認',preserveScroll:true,render:false,onSuccess:()=>{if(launchCurrent?.id===group.id)launchNotice(message);}});
  }else if(savingDraft)initialSave=launchSaveClick({actionLabel:'儲存草稿',successMessage:'商品草稿已儲存',preserveScroll:true,render:false});
  else initialSave=launchSaveProductCard();
+ if(product&&launchTalkingApparelURL(product.url)&&product.apparelOptions?.colorPresentation)Promise.resolve(initialSave).then(ok=>{if(ok!==false&&!launchFailedSaves.has(group.id))launchTalkingRememberColors(product.apparelOptions);}).catch(()=>{});
  if(info)void launchCompleteProductInfo(group.id,product,info,needsImage,initialSave);
 
 }
