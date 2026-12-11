@@ -4324,40 +4324,57 @@ function launchTalkingColors(options){
 function launchTalkingColorRowImage(row){
  return (Array.isArray(row.images)?row.images:[]).find(Boolean)||row.image||'';
 }
+function launchTalkingColorImages(options){
+ return launchTalkingColors(options).map(color=>{
+  const saved=Object.hasOwn(options.colorPresentation||{},color)?options.colorPresentation[color]:null;
+  const rows=options.variants.filter(row=>String(row.color??'').trim()===color);
+  return launchSafeURL(saved?.image||rows.map(launchTalkingColorRowImage).find(Boolean)||'');
+ }).filter(Boolean);
+}
+function launchTalkingSyncColorImages(form,url,options){
+ if(!launchTalkingApparelURL(url)||!options||form.jiwuManualImageURL===url)return;
+ const box=form.querySelector('.launchProductImages'), images=launchTalkingColorImages(options);
+ if(!box||!images.length)return;
+ const current=launchSplitProductImages(form.elements.namedItem('images')?.value);
+ const combined=[...new Set([...images,...current])];
+ if(JSON.stringify(current)!==JSON.stringify(combined))launchProductImageRender(box,combined);
+}
 function launchTalkingPaintColors(form,url,options){
  const section=form.querySelector('[data-talking-colors]');if(!section)return;
  const colors=launchTalkingApparelURL(url)?launchTalkingColors(options):[];
- const key=colors.length?JSON.stringify([launchApparelURLKey(url),colors]):'';
+ const productKey=launchApparelURLKey(url);
+ const key=colors.length?JSON.stringify([productKey,colors]):'';
  const previous=new Map([...section.querySelectorAll('[data-talking-color]')].map(row=>[row.dataset.talkingColor,row]));
  if(section.dataset.key!==key){
   section.dataset.key=key;
-  section.querySelector('[data-talking-color-rows]').innerHTML=colors.map(color=>'<div data-talking-color="'+esc(color)+'" style="display:grid;grid-template-columns:minmax(5em,1fr) minmax(6em,1fr) minmax(10em,3fr);align-items:center;gap:8px;margin:6px 0"><span>'+esc(color)+'</span><input type="text" data-color-hex placeholder="#FFFFFF" aria-label="'+esc(color+' 色號')+'"><input type="url" data-color-image placeholder="圖片網址（留空用官網圖）" aria-label="'+esc(color+' 圖片網址')+'"></div>').join('');
+  section.querySelector('[data-talking-color-rows]').innerHTML=colors.map(color=>'<div data-talking-color="'+esc(color)+'" style="min-width:0;display:grid;gap:4px;align-content:start"><input type="text" data-color-name placeholder="顏色名稱" aria-label="'+esc(color+' 顏色名稱')+'" style="box-sizing:border-box;width:100%;min-width:0">'+(colors.length>1?'<input type="text" data-color-hex placeholder="#FFFFFF" aria-label="'+esc(color+' 色碼')+'" style="box-sizing:border-box;width:100%;min-width:0">':'')+'</div>').join('');
  }
  section.hidden=!key;
  for(const row of section.querySelectorAll('[data-talking-color]')){
-  const color=row.dataset.talkingColor, variants=options.variants.filter(v=>String(v.color??'').trim()===color);
+  const color=row.dataset.talkingColor,variants=options.variants.filter(v=>String(v.color??'').trim()===color);
   const saved=Object.hasOwn(options.colorPresentation||{},color)?options.colorPresentation[color]:null;
-  const old=section.dataset.productKey===launchApparelURLKey(url)?previous.get(color):null;
-  const values={'[data-color-hex]':saved?.hex||variants.find(v=>v.colorHex)?.colorHex||'', '[data-color-image]':saved?.image||variants.map(launchTalkingColorRowImage).find(Boolean)||''};
+  const old=section.dataset.productKey===productKey?previous.get(color):null;
+  const values={'[data-color-name]':saved?.name||color,'[data-color-hex]':saved?.hex||variants.find(v=>v.colorHex)?.colorHex||''};
   for(const [selector,value] of Object.entries(values)){
    const input=row.querySelector(selector),former=old?.querySelector(selector);
+   if(!input)continue;
    if(former?.dataset.manual){input.value=former.value;input.dataset.manual='1';}
    else if(!input.dataset.manual||!old){delete input.dataset.manual;input.value=value;}
   }
  }
- section.dataset.productKey=key?launchApparelURLKey(url):'';
+ section.dataset.productKey=key?productKey:'';
+ if(key)launchTalkingSyncColorImages(form,url,options);
 }
 function launchTalkingApplyColors(product,form){
  const options=product.apparelOptions,section=form.querySelector('[data-talking-colors]');
  if(!section||section.hidden||section.dataset.productKey!==launchApparelURLKey(product.url)||!launchTalkingApparelURL(product.url)||!options?.variants)return true;
  const presentation=new Map(Object.entries(options.colorPresentation||{}));
  for(const row of section.querySelectorAll('[data-talking-color]')){
-  const color=row.dataset.talkingColor, hexInput=row.querySelector('[data-color-hex]'), imageInput=row.querySelector('[data-color-image]');
-  const old=presentation.get(color)||{};
-  const hex=launchTalkingColorHex(hexInput.value),image=launchSafeURL(imageInput.value);
-  if(hexInput.value.trim()&&!hex){alert('色號請填 HEX，例如 #FFFFFF');hexInput.focus();return false;}
-  if(imageInput.value.trim()&&!image){alert('請填有效的圖片網址');imageInput.focus();return false;}
-  if(hexInput.dataset.manual||imageInput.dataset.manual)presentation.set(color,{hex:hexInput.dataset.manual?hex:old.hex||'',image:imageInput.dataset.manual?image:old.image||''});
+  const color=row.dataset.talkingColor,nameInput=row.querySelector('[data-color-name]'),hexInput=row.querySelector('[data-color-hex]');
+  const old=presentation.get(color)||{},hex=launchTalkingColorHex(hexInput?.value);
+  if(hexInput?.value.trim()&&!hex){alert('色碼請填 HEX，例如 #FFFFFF');hexInput.focus();return false;}
+  if(nameInput?.dataset.manual||hexInput?.dataset.manual)
+   presentation.set(color,{...old,name:nameInput?.dataset.manual?nameInput.value.trim()||color:old.name||'',hex:hexInput?.dataset.manual?hex:old.hex||''});
  }
  return !!launchTalkingCarryColors(options,{colorPresentation:Object.fromEntries(presentation)});
 }
@@ -4369,6 +4386,7 @@ function launchTalkingCarryColors(options,previous){
   if(!Object.hasOwn(saved,color))continue;
   const style=saved[color];
   if(style.hex)row.colorHex=style.hex;else delete row.colorHex;
+  if(style.name)row.colorLabel=style.name;else delete row.colorLabel;
   if(style.image)row.images=[style.image,...(Array.isArray(row.images)?row.images:[]).filter(url=>url!==style.image)];
  }
  return options;
@@ -4419,10 +4437,10 @@ function launchTalkingMountXXL(form){
  const url=form.elements.namedItem('url');
  if(!url||form.jiwuDrawEdit)return;
  const label=url.closest('label');if(!label)return;
- label.insertAdjacentHTML('beforebegin','<fieldset data-talking-xxl hidden style="grid-column:1/-1;border:1px solid #ded7cd;border-radius:10px;padding:8px 12px;margin:0 0 8px"><legend>XXL（共用商品圖片）</legend><div class="launchProductFields">'+
+ label.insertAdjacentHTML('beforebegin','<fieldset data-talking-xxl hidden style="grid-column:1/-1;border:1px solid #ded7cd;border-radius:10px;padding:8px 12px;margin:0 0 8px"><legend>XXL（共用顏色與圖片）</legend><div class="launchProductFields">'+
   [['original','原價'],['price','售價'],['code','貨號'],['size','實際尺寸']].map(([field,label])=>'<label class="launchProductCompactField"><span>'+label+'</span><input type="text" data-talking-field="'+field+'" aria-label="XXL '+label+'"'+(field==='original'||field==='price'?' inputmode="decimal"':'')+'></label>').join('')+'</div></fieldset>');
- label.insertAdjacentHTML('beforebegin','<fieldset data-talking-colors hidden style="grid-column:1/-1;border:1px solid #ded7cd;border-radius:10px;padding:8px 12px;margin:0 0 8px"><legend>顏色與圖片</legend><small>色號可留白；不同尺寸共用同色圖片。</small><div data-talking-color-rows></div></fieldset>');
- form.querySelector('[data-talking-colors]').addEventListener('input',event=>{if(event.target.matches('[data-color-hex],[data-color-image]'))event.target.dataset.manual='1';});
+ label.insertAdjacentHTML('beforebegin','<fieldset data-talking-colors hidden style="grid-column:1/-1;border:1px solid #ded7cd;border-radius:10px;padding:8px 12px;margin:0 0 8px"><legend>顏色與圖片</legend><small>商品圖片依顏色順序帶入；同色不同尺寸共用。</small><div data-talking-color-rows style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;width:100%"></div></fieldset>');
+ form.querySelector('[data-talking-colors]').addEventListener('input',event=>{if(event.target.matches('[data-color-name],[data-color-hex]'))event.target.dataset.manual='1';});
  const section=form.querySelector('[data-talking-xxl]');
  section.addEventListener('input',event=>{if(event.target.matches('input[data-talking-field]'))event.target.dataset.manual='1';});
  url.addEventListener('input',()=>launchTalkingPaintXXL(form,url.value,launchApparelURLKey(form.jiwuApparelSourceURL)===launchApparelURLKey(url.value)?form.jiwuApparelOptions:null));
@@ -5766,7 +5784,7 @@ async function launchProductSubmit(e,index,mode,preparedItems=null){
   }else if(drawEdit.type==='single')drawPeerValues.url||=String(p.url||'').trim();
   else p.url=String(p.url||'').trim()||drawPeerValues.url;
  }
- p.original=launchOriginalForStorage(p.original);delete p.canvasTarget;delete p.insertPosition;const movePanel=f.has('movePanel')?Number(f.get('movePanel')):null;delete p.movePanel;p.name=p.name.trim();Object.assign(p,launchNormalizeProductSpec(String(p.size||'').trim(),String(p.format||'').trim(),p));p.url=String(p.url||'').trim();p.images=String(p.images||'').trim().split(/[、\s]+/).filter(Boolean);p.scale=index>=0?Number(launchCurrent.items[index].scale)||1:1;p.panel=index>=0?(Number.isInteger(movePanel)&&movePanel>=0&&movePanel<(launchCurrent.panels?.length||1)?movePanel:Number(launchCurrent.items[index].panel)||0):launchPanelIndex;p.visible=index>=0?launchCurrent.items[index].visible!==false:launchIsPrizeGroup()||launchCurrent.items.length<31;p.showCost=index>=0?launchCurrent.items[index].showCost!==false:true;p.id=index>=0?launchCurrent.items[index].id:launchId();if(index>=0&&launchCurrent.items[index].productMasterId){p.productMasterId=launchCurrent.items[index].productMasterId;p.productMasterBase=structuredClone(launchCurrent.items[index].productMasterBase||launchProductMasterFields(launchCurrent.items[index]));}p.availabilityStatus=index>=0?launchCurrent.items[index].availabilityStatus||'':'';p.paused=index>=0?!!launchCurrent.items[index].paused:false;p.stockOut=index>=0?!!launchCurrent.items[index].stockOut:false;p.stockQuantity=index>=0?launchCurrent.items[index].stockQuantity??'':'';p.preorderQuantity=index>=0?launchCurrent.items[index].preorderQuantity??'':'';if(!p.name||(p.url&&!launchSafeURL(p.url))||p.images.some(u=>!launchSafeURL(u))){alert('請確認名稱及 http/https 網址');return;}items=[p];
+ p.original=launchOriginalForStorage(p.original);delete p.canvasTarget;delete p.insertPosition;const movePanel=f.has('movePanel')?Number(f.get('movePanel')):null;delete p.movePanel;p.name=p.name.trim();Object.assign(p,launchNormalizeProductSpec(String(p.size||'').trim(),String(p.format||'').trim(),p));p.url=String(p.url||'').trim();p.images=String(p.images||'').trim().split(/[、\s]+/).filter(Boolean);if(launchTalkingApparelURL(p.url)&&form.jiwuManualImageURL!==p.url)p.images=[...new Set([...launchTalkingColorImages(p.apparelOptions),...p.images])];p.scale=index>=0?Number(launchCurrent.items[index].scale)||1:1;p.panel=index>=0?(Number.isInteger(movePanel)&&movePanel>=0&&movePanel<(launchCurrent.panels?.length||1)?movePanel:Number(launchCurrent.items[index].panel)||0):launchPanelIndex;p.visible=index>=0?launchCurrent.items[index].visible!==false:launchIsPrizeGroup()||launchCurrent.items.length<31;p.showCost=index>=0?launchCurrent.items[index].showCost!==false:true;p.id=index>=0?launchCurrent.items[index].id:launchId();if(index>=0&&launchCurrent.items[index].productMasterId){p.productMasterId=launchCurrent.items[index].productMasterId;p.productMasterBase=structuredClone(launchCurrent.items[index].productMasterBase||launchProductMasterFields(launchCurrent.items[index]));}p.availabilityStatus=index>=0?launchCurrent.items[index].availabilityStatus||'':'';p.paused=index>=0?!!launchCurrent.items[index].paused:false;p.stockOut=index>=0?!!launchCurrent.items[index].stockOut:false;p.stockQuantity=index>=0?launchCurrent.items[index].stockQuantity??'':'';p.preorderQuantity=index>=0?launchCurrent.items[index].preorderQuantity??'':'';if(!p.name||(p.url&&!launchSafeURL(p.url))||p.images.some(u=>!launchSafeURL(u))){alert('請確認名稱及 http/https 網址');return;}items=[p];
  }
  const addingToPrizeGroup=index<0&&launchIsPrizeGroup();
  const addingToLiveCanvas=index<0&&!addingToPrizeGroup&&group.status==='最新開團';
