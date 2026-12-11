@@ -4339,50 +4339,82 @@ function launchTalkingSyncColorImages(form,url,options){
  const combined=[...new Set([...images,...current])];
  if(JSON.stringify(current)!==JSON.stringify(combined))launchProductImageRender(box,combined);
 }
-function launchTalkingParseColorLines(text,colors){
- const lines=String(text??'').split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
- if(lines.length!==colors.length)return {error:'顏色請維持 '+colors.length+' 行，和原本顏色順序一致。'};
- const entries=[];
- for(const [i,line] of lines.entries()){
-  const raw=line.normalize('NFKC');
-  const m=raw.match(/^(.+?)\s+(#\S+)\s*$/);
-  const name=(m?m[1]:raw).trim();
-  const hex=m?launchTalkingColorHex(m[2]):'';
-  if(!name||name.includes('#')||(m&&!hex))return {error:'第 '+(i+1)+' 行請填「顏色名稱 #色碼」，例如 白 #ffffff。'};
-  entries.push([colors[i],{name,hex:colors.length>1?hex:''}]);
+function launchTalkingPhotoColorMap(options){
+ const map=new Map(),ambiguous=new Set();
+ for(const color of launchTalkingColors(options)){
+  const style=Object.hasOwn(options.colorPresentation||{},color)?options.colorPresentation[color]:null;
+  const variants=options.variants.filter(row=>String(row.color??'').trim()===color);
+  const urls=[style?.image,...variants.flatMap(row=>[...(Array.isArray(row.images)?row.images:[]),row.image])];
+  for(const value of urls){
+   const url=launchSafeURL(value||'');if(!url)continue;
+   if(map.has(url)&&map.get(url)!==color)ambiguous.add(url);else map.set(url,color);
+  }
  }
- return {entries};
+ for(const key of ambiguous)map.delete(key);
+ return map;
+}
+function launchTalkingBindPhotoRows(form){
+ const state=form?.jiwuTalkingPhotoColors,box=form?.querySelector('.launchProductImages');
+ if(!box)return;
+ const used=new Set();
+ for(const row of box.querySelectorAll('.launchProductImageRow')){
+  const urlField=row.querySelector('[data-product-image-url]');if(!urlField)continue;
+  let field=row.querySelector('[data-talking-photo-color]');
+  const url=launchSafeURL(urlField.value), color=state&&(state.mapping.get(url)||row.dataset.talkingPhotoColor);
+  if(!color||used.has(color)||!state.colors.includes(color)){
+   if(field){const wrap=field.parentElement;wrap.replaceWith(urlField);}
+   delete row.dataset.talkingPhotoColor;continue;
+  }
+  used.add(color);row.dataset.talkingPhotoColor=color;
+  if(!field){
+   const wrap=document.createElement('div');
+   wrap.style.cssText='min-width:0;display:grid;grid-column:3;gap:5px;width:100%;align-self:center';
+   urlField.before(wrap);wrap.append(urlField);
+   field=document.createElement('input');field.type='text';field.dataset.talkingPhotoColor='';
+   field.style.cssText='box-sizing:border-box;display:block!important;width:100%!important;min-width:0!important;max-width:none!important;margin:0!important;padding:7px 8px!important';
+   wrap.append(field);
+   field.addEventListener('input',()=>{const current=form.jiwuTalkingPhotoColors;if(current)current.drafts.set(row.dataset.talkingPhotoColor,field.value);});
+  }
+  urlField.style.cssText='box-sizing:border-box;width:100%!important;min-width:0!important;max-width:none!important;margin:0!important';
+  field.placeholder=state.colors.length===1?'顏色名稱':'白 #ffffff';
+  field.setAttribute('aria-label',color+' 顏色與色碼');
+  if(document.activeElement!==field)field.value=state.drafts.get(color)??state.defaults.get(color);
+ }
 }
 function launchTalkingPaintColors(form,url,options){
- const section=form.querySelector('[data-talking-colors]');if(!section)return;
  const colors=launchTalkingApparelURL(url)?launchTalkingColors(options):[];
- const productKey=launchApparelURLKey(url);
- const key=colors.length?JSON.stringify([productKey,colors]):'';
- const input=section.querySelector('[data-talking-color-lines]');
- const initial=colors.map(color=>{
+ if(!colors.length){form.jiwuTalkingPhotoColors=null;launchTalkingBindPhotoRows(form);return;}
+ const key=launchApparelURLKey(url),old=form.jiwuTalkingPhotoColors;
+ const defaults=new Map(colors.map(color=>{
   const saved=Object.hasOwn(options.colorPresentation||{},color)?options.colorPresentation[color]:null;
   const hex=colors.length>1?launchTalkingColorHex(saved?.hex??options.variants.find(v=>String(v.color??'').trim()===color&&v.colorHex)?.colorHex):'';
-  return (saved?.name||color)+(hex?' '+hex.toLowerCase():'');
- }).join('\n');
- if(section.dataset.key!==key){delete input.dataset.manual;input.value=initial;}
- else if(!input.dataset.manual)input.value=initial;
- section.dataset.key=key;
- section.dataset.productKey=key?productKey:'';
- section.hidden=!key;
- input.placeholder=colors.length===1?'顏色名稱':'白 #ffffff\n黑 #000000';
- input.rows=Math.max(2,Math.min(colors.length,10));
- if(key)launchTalkingSyncColorImages(form,url,options);
+  return [color,(saved?.name||color)+(hex?' '+hex.toLowerCase():'')];
+ }));
+ const mapping=launchTalkingPhotoColorMap(options);
+ if(old?.key===key){for(const [url,color] of old.mapping)if(!mapping.has(url)&&colors.includes(color))mapping.set(url,color);}
+ else if(old)for(const row of form.querySelectorAll('.launchProductImageRow'))delete row.dataset.talkingPhotoColor;
+ form.jiwuTalkingPhotoColors={key,colors,defaults,mapping,drafts:old?.key===key?old.drafts:new Map()};
+ launchTalkingSyncColorImages(form,url,options);
+ launchTalkingBindPhotoRows(form);
+}
+function launchTalkingParsePhotoColor(value,color,multi){
+ const raw=String(value??'').normalize('NFKC').trim()||color;
+ const m=raw.match(/^(.+?)\s+(#\S+)\s*$/),name=(m?m[1]:raw).trim(),hex=m?launchTalkingColorHex(m[2]):'';
+ if(!name||name.includes('#')||(m&&!hex))return null;
+ return {name,hex:multi?hex:''};
 }
 function launchTalkingApplyColors(product,form){
- const options=product.apparelOptions,section=form.querySelector('[data-talking-colors]');
- if(!section||section.hidden||section.dataset.productKey!==launchApparelURLKey(product.url)||!launchTalkingApparelURL(product.url)||!options?.variants)return true;
- const input=section.querySelector('[data-talking-color-lines]');
- if(!input.dataset.manual)return true;
- const parsed=launchTalkingParseColorLines(input.value,launchTalkingColors(options));
- if(parsed.error){alert(parsed.error);input.focus();return false;}
- const saved=options.colorPresentation||{};
- const presentation=Object.fromEntries(parsed.entries.map(([color,data])=>[color,{...(Object.hasOwn(saved,color)?saved[color]:{}),...data}]));
- return !!launchTalkingCarryColors(options,{colorPresentation:presentation});
+ const options=product.apparelOptions,state=form.jiwuTalkingPhotoColors;
+ if(!state||state.key!==launchApparelURLKey(product.url)||!launchTalkingApparelURL(product.url)||!options?.variants)return true;
+ const presentation=new Map(Object.entries(options.colorPresentation||{}));
+ for(const row of form.querySelectorAll('.launchProductImageRow[data-talking-photo-color]')){
+  const color=row.dataset.talkingPhotoColor,field=row.querySelector('[data-talking-photo-color]'),url=launchSafeURL(row.querySelector('[data-product-image-url]')?.value||'');
+  if(!state.colors.includes(color)||!field)continue;
+  const data=launchTalkingParsePhotoColor(field.value,color,state.colors.length>1);
+  if(!data){alert('請填「顏色名稱 #色碼」，例如 白 #ffffff。');field.focus();return false;}
+  if(state.drafts.has(color)||url&&!state.mapping.has(url))presentation.set(color,{...presentation.get(color),...data,...(url?{image:url}:{})});
+ }
+ return !!launchTalkingCarryColors(options,{colorPresentation:Object.fromEntries(presentation)});
 }
 function launchTalkingCarryColors(options,previous){
  if(!options||!previous?.colorPresentation)return options;
@@ -4445,9 +4477,6 @@ function launchTalkingMountXXL(form){
  const label=url.closest('label');if(!label)return;
  label.insertAdjacentHTML('beforebegin','<fieldset data-talking-xxl hidden style="grid-column:1/-1;border:1px solid #ded7cd;border-radius:10px;padding:8px 12px;margin:0 0 8px"><legend>XXL（共用顏色與圖片）</legend><div class="launchProductFields">'+
   [['original','原價'],['price','售價'],['code','貨號'],['size','實際尺寸']].map(([field,label])=>'<label class="launchProductCompactField"><span>'+label+'</span><input type="text" data-talking-field="'+field+'" aria-label="XXL '+label+'"'+(field==='original'||field==='price'?' inputmode="decimal"':'')+'></label>').join('')+'</div></fieldset>');
- label.insertAdjacentHTML('afterend','<fieldset data-talking-colors hidden style="grid-column:1/-1;min-width:0;border:1px solid #ded7cd;border-radius:10px;padding:8px 12px;margin:0 0 8px"><legend>顏色</legend><small>一行一色，照原本顏色順序；只有一色不用寫色碼。</small><textarea data-talking-color-lines aria-label="顏色與色碼" spellcheck="false" style="display:block!important;width:100%!important;min-width:0!important;max-width:none!important;box-sizing:border-box;margin:6px 0 0;padding:8px 10px;line-height:1.6;resize:vertical"></textarea></fieldset>');
- const colorLines=form.querySelector('[data-talking-color-lines]');
- colorLines.addEventListener('input',()=>{colorLines.dataset.manual='1';});
  const section=form.querySelector('[data-talking-xxl]');
  section.addEventListener('input',event=>{if(event.target.matches('input[data-talking-field]'))event.target.dataset.manual='1';});
  url.addEventListener('input',()=>launchTalkingPaintXXL(form,url.value,launchApparelURLKey(form.jiwuApparelSourceURL)===launchApparelURLKey(url.value)?form.jiwuApparelOptions:null));
@@ -5323,7 +5352,7 @@ function launchProductImageRow(url,index){
  return `<div class="launchProductImageRow"><button type="button" class="launchProductImageDragHandle" aria-label="拖移第 ${index+1} 張圖片排序" title="拖移排序，也可用上下方向鍵" onpointerdown="launchProductImageDrag(event)" onkeydown="launchProductImageDragKey(event)">≡</button><div class="launchProductImagePreview"><img data-launch-image-menu src="${safe?launchImage(safe):''}" alt="第 ${index+1} 張商品圖片" ${safe?'':'hidden'} loading="lazy" decoding="async" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span ${safe?'hidden':''}>無預覽</span></div><input type="url" data-product-image-url aria-label="第 ${index+1} 張圖片網址" placeholder="貼上圖片網址" value="${esc(url)}" oninput="launchProductImageInput(this)"><div class="launchProductImageActions"><button type="button" class="btn light launchProductImageCutout" data-launch-image-cutout aria-label="第 ${index+1} 張圖片去背" onclick="launchProductImageCutout(this)" ${safe?'':'disabled'}>去背</button><button type="button" class="btn light launchProductImageDelete" aria-label="刪除第 ${index+1} 張圖片" onclick="launchProductImageRemove(this)">刪除</button></div></div>`;
 }
 function launchProductImageValues(box){return [...box.querySelectorAll('[data-product-image-url]')].map(input=>input.value.trim());}
-function launchProductImageSync(box){box.querySelector('input[type="hidden"]').value=launchProductImageValues(box).filter(Boolean).join('、');}
+function launchProductImageSync(box){box.querySelector('input[type="hidden"]').value=launchProductImageValues(box).filter(Boolean).join('、');launchTalkingBindPhotoRows(box.closest('form'));}
 function launchProductImageRender(box,images){
  box.querySelector('.launchProductImageRows').innerHTML=launchProductImageRowsMarkup(images);launchProductImageSync(box);
 }
