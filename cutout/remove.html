@@ -1,13 +1,13 @@
 <!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
-<script src="../jiwu-image-gateway.js?v=20261212-public-3"></script>
+
 <!-- JIWU_FAILOVER:BEGIN -->
 <script id="jiwu-failover-config">window.JIWU_FAILOVER_CONFIG={"primaryOrigin":"https://jiwu-mac-relay.jiwusales.workers.dev","backupOrigin":"https://jiwu-api.eu1.netbird.services","preferredRoute":"backup"};</script>
 <script id="jiwu-failover-transport" src="jiwu-transport.js?v=20261107-image-tools-netbird-1"></script>
 <!-- JIWU_FAILOVER:END -->
 <script>try{const t=sessionStorage.getItem('jiwu_image_tools_session');if(t&&Number(t.split('.')[0])>Date.now())document.documentElement.classList.add('tools-restoring');}catch(_){}</script>
-<link rel="stylesheet" href="./shared.css?v=20261208-create-1"><script src="./shared.js?v=20261212-retain-upload-1" defer></script>
+<link rel="stylesheet" href="./shared.css?v=20261208-create-1"><script src="./shared.js?v=20261212-github-direct-1" data-refresh defer></script>
 <meta charset="UTF-8">
 <title>圖片去背｜JIWU</title>
 <meta name="jiwu-release" content="20261210-launch-image-bridge">
@@ -624,7 +624,7 @@ button:disabled{opacity:.52;cursor:not-allowed}
 <script type="module">
 
 import{removeBackground,preload}from'https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.7.0/+esm';
-import{createImageEditBridge}from'./image-edit-bridge.js?v=20261212-retain-upload-1';
+import{createImageEditBridge}from'./image-edit-bridge.js?v=20261212-github-direct-1';
 
 const $=id=>document.getElementById(id);
 const canvas=$('editCanvas'),ctx=canvas.getContext('2d',{alpha:true});
@@ -2064,7 +2064,7 @@ function paintStagedCutouts(){
  if(cutoutHandoffVersion===loadVersion)$('uploadCutBtn').disabled=true;
 }
 function sendBackup(entries){
- const items=entries.map(({sourceUrl,dataUrl,backupPng})=>({sourceUrl,dataUrl:backupPng||dataUrl}));
+ const items=entries.map(({sourceUrl,dataUrl,backupPng,url})=>({sourceUrl,dataUrl:backupPng||dataUrl,...(url&&!backupPng?{githubUrl:url}:{})}));
  if(!items.length)return;
  const blob=new Blob([JSON.stringify({format:'jiwu-cutouts-v1',items})],{type:'application/json'});
  const a=document.createElement('a');
@@ -2076,7 +2076,7 @@ $('saveBatchBtn').onclick=()=>sendBackup(stagedCutouts);
 function updateCutout(entry,dataUrl){
  // Backups use the same 600px PNG format even if the user sent a full-size original.
  entry.backupPng=dataUrl===originalDataUrl&&originalWork?make600Image(originalWork):'';
- entry.dataUrl=dataUrl;entry.url='';entry.uploadId=crypto.randomUUID();entry.failed=false;
+ entry.dataUrl=dataUrl;entry.url='';entry.stamp=new Date(Date.now()+8*3600000).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','_');entry.failed=false;
 }
 async function registerCutout(dataUrl,staged){
  if(stagingCutout||cutoutHandoffVersion===loadVersion)return;
@@ -2117,14 +2117,23 @@ function runCutouts(batch){
  backgroundCutoutTail=backgroundCutoutTail.then(async()=>{
   let success=0,reason='';
   try{
+   const ready=batch.filter(entry=>entry.ticket.uploading());
+   const pending=ready.filter(entry=>!entry.url);
+   if(pending.length){
+    try{
+     $('status').textContent='請在 GitHub 直傳視窗確認 '+pending.length+' 張圖片。';
+     const results=await window.jiwuTools.saveProductImages(pending,(i,saved)=>{
+      pending[i].url=saved.url;
+      $('status').textContent='GitHub 已收到 '+(i+1)+'／'+pending.length+' 張。';
+     });
+     reason=results.error||'';
+    }catch(error){reason=error?.message||'GitHub 上傳未完成。';}
+   }
+   const uploadError=reason;
    for(const entry of batch){
     try{
-     if(!entry.ticket.uploading())throw Error('原商品卡已關閉，請下載備份。');
-     if(!entry.url){
-      const result=await window.jiwuTools.saveProductImage(entry.dataUrl,entry.uploadId);
-      if(!result?.url)throw Error('上傳未回傳圖片網址');
-      entry.url=result.url;
-     }
+     if(!ready.includes(entry))throw Error('原商品卡已關閉，請先下載備份。');
+     if(!entry.url)throw Error(uploadError||'GitHub 上傳未完成。');
      await entry.ticket.complete(entry.url);
      // The originating product form has acknowledged this exact URL.
      const pos=stagedCutouts.indexOf(entry);
@@ -2168,7 +2177,7 @@ async function upload(dataUrl){
  if(imageEditBridge.active&&!replaceTarget){
   const entry=await registerCutout(dataUrl,false);
   if(entry){
-   if(entry.version===loadVersion)$('status').textContent='已排入背景上傳，可回後台處理下一張。';
+   if(entry.version===loadVersion)$('status').textContent='請在 GitHub 直傳視窗確認圖片。';
    runCutouts([entry]);
   }
   return;

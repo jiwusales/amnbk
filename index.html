@@ -4517,7 +4517,7 @@ function launchTalkingMergePhotos(state,options,current){
  const present=new Set(current.map(launchSafeURL)),replaced=new Set();
  for(const color of state.colors){
   const saved=launchSafeURL(options.colorPresentation?.[color]?.image);
-  if(!present.has(saved)||!(launchTalkingUploadedPhoto(saved)||launchTalkingAssetPhoto(saved)))continue;
+  if(!present.has(saved)||!(launchTalkingUploadedPhoto(saved)||launchTalkingAssetPhoto(saved)||launchCutoutGitHubURL(saved,null)))continue;
   // Suppress only the corresponding supplier cover, keeping other product detail shots.
   const source=options.colorPresentation[color].sourceImage;
   if(source&&launchTalkingPhotoKey(source))replaced.add(launchTalkingPhotoKey(source));
@@ -5600,7 +5600,7 @@ function launchProductImageCutout(button){
  if(previous&&!previous.done&&!previous.canceled)previous.cancel('已關閉工具箱，保留原圖。');
  const tool=new URL('https://jiwusales.github.io/amnbk/cutout/remove.html');
  const requestId=typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,'0')).join('');
- tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,v:'20261212-retain-upload-1'}).toString();
+ tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,v:'20261212-github-direct-1'}).toString();
  // Navigate the previous tool window directly, including on the LAN origin.
  let editor=launchProductCutoutWindow;
  const session=launchProductCutoutSessionId;
@@ -5746,7 +5746,7 @@ function launchProductImageCutout(button){
      else finish(false,message);
     };
     const output=launchProductImageToolSource(data.url);
-    if(!output||!output.startsWith('https:')){reject('上傳未回傳有效圖片網址，已保留原圖');return;}
+    if(!output||!output.startsWith('https:')||(confirmApply&&!launchCutoutGitHubURL(data.url,null))){reject('上傳未回傳有效圖片網址，已保留原圖');return;}
     const currentForm=print?launchPrintCutoutOpen(form)&&launchProductFormURL(form)===productURL:
      form.isConnected&&row.isConnected&&input.isConnected&&(!dialog||dialog.open);
     const rowCurrent=currentForm&&row.closest('form')===form&&row.contains(input)&&input.value.trim()===inputValue&&launchCurrent?.id===groupId;
@@ -5877,6 +5877,134 @@ function launchProductImageInput(input){
  const cutout=row.querySelector('[data-launch-image-cutout]');if(cutout)cutout.disabled=!url||cutout.dataset.cutoutUploading==='1'||!!box.closest('form')?.jiwuImageCutouts?.size;
 }
 function launchProductImageAdd(button){const box=button.closest('.launchProductImages');launchProductImageRender(box,[...launchProductImageValues(box),'']);const input=box.querySelector('.launchProductImageRow:last-child input');input.focus();}
+function launchCutoutGitHubURL(value,extension='png'){
+ if(typeof value!=='string')return false;
+ const match=/^https:\/\/raw\.githubusercontent\.com\/jiwusales\/imgh\/main\/images\/jwimg_[0-9]{8}_[0-9]{6}_[a-f0-9]{40}\.(png|jpg|webp)$/.exec(value);
+ return !!match&&(extension===null||match[1]===extension);
+}
+async function launchVerifyCutoutBackup(url,dataUrl){
+ // Accept only previously published PNGs whose bytes match this backup exactly.
+ // Never follow a redirect, reuse user credentials or fetch a source URL.
+ if(!launchCutoutGitHubURL(url))return false;
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),25000);
+ try{
+  const expected=atob(dataUrl.slice('data:image/png;base64,'.length));
+  const response=await fetch(url,{credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',signal:controller.signal});
+  if(!response.ok||!response.body)return false;
+  const reader=response.body.getReader();
+  let offset=0;
+  for(;;){
+   const {value,done}=await reader.read();
+   if(done)return offset===expected.length;
+   if(offset+value.length>expected.length)return false;
+   for(let i=0;i<value.length;i++)if(value[i]!==expected.charCodeAt(offset++))return false;
+  }
+ }catch{return false;}
+ finally{clearTimeout(timer);controller.abort();}
+}
+
+// A direct upload can be started by the LAN editor or by the HTTPS image tools.
+// The opener only gets image paths and receipts. No GitHub token crosses this channel.
+const launchGitHubImages=(()=>{
+ const origin='https://jiwusales.github.io',raw='https://raw.githubusercontent.com/jiwusales/imgh/main/';
+ const random=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+ let popup,port,active=false;
+ function forget(){port?.close();port=null;popup=null;}
+ function shutdown(){try{port?.postMessage({kind:'disconnect'});}catch{}forget();}
+ window.addEventListener('pagehide',shutdown);
+ document.getElementById('logout')?.addEventListener('click',shutdown);
+ async function openWindow(url){
+  const show=()=>window.open(url,'_blank','popup,width=490,height=660,resizable,scrollbars');
+  const opened=show();
+  if(opened)return opened;
+  return new Promise((resolve,reject)=>{
+   const box=document.createElement('dialog');
+   box.style.cssText='border:none;border-radius:16px;max-width:min(360px,88vw);padding:24px;color:#453c34';
+   const title=document.createElement('p');
+   title.textContent='請開啟 GitHub 上傳視窗，將圖片存入 jiwusales/imgh。';
+   const ok=document.createElement('button'),cancel=document.createElement('button');
+   ok.type=cancel.type='button';ok.textContent='開啟 GitHub 上傳';cancel.textContent='取消';
+   for(const b of [ok,cancel])b.style.cssText='cursor:pointer;padding:10px 16px;border:0;border-radius:10px;margin:6px;font:inherit';
+   ok.style.background='#53697f';ok.style.color='#fff';
+   const stop=()=>{box.close();box.remove();reject(Error('已取消上傳，請保留圖片。'));};
+   ok.onclick=()=>{const w=show();if(!w){title.textContent='請允許這個網站開啟彈出式視窗，再按一次。';return;}box.close();box.remove();resolve(w);};
+   cancel.onclick=stop;box.oncancel=stop;box.append(title,ok,cancel);document.body.append(box);box.showModal();
+  });
+ }
+ async function connect(){
+  if(port&&popup&&!popup.closed)return;
+  forget();
+  const id=random();
+  const url=new URL('/amnbk/cutout/github-upload.html',origin);
+  url.searchParams.set('v','20261212-github-direct-1');
+  url.hash=new URLSearchParams({id,source:location.origin}).toString();
+  popup=await openWindow(url.href);
+  return new Promise((resolve,reject)=>{
+   const timer=setTimeout(()=>fail('GitHub 上傳視窗未回應，請重試。'),30000);
+   const closed=setInterval(()=>{if(!popup||popup.closed)fail('已關閉上傳視窗。');},500);
+   function clean(){clearTimeout(timer);clearInterval(closed);window.removeEventListener('message',listen);}
+   function fail(msg){clean();forget();reject(Error(msg));}
+   function listen(event){
+    if(event.origin!==origin||event.source!==popup||event.data?.kind!=='jiwu-gh-ready'||event.data.id!==id)return;
+    clean();
+    const channel=new MessageChannel();
+    port=channel.port1;
+    try{popup.postMessage({kind:'jiwu-gh-connect',id},origin,[channel.port2]);resolve();}
+    catch{fail('無法連接 GitHub 上傳視窗。');}
+   }
+   window.addEventListener('message',listen);
+  });
+ }
+ function valid(result,options){
+  if(!result||typeof result.path!=='string'||!/^[0-9a-f]{40}$/.test(result.sha))return false;
+  if(options.path!=null){
+   if(result.path!==options.path||!/^(images|images_1350)\/[^/\\\x00-\x1f]+\.(?:png|jpe?g|gif|webp)$/i.test(result.path))return false;
+  }else if(!/^images\/jwimg_\d{8}_\d{6}_[0-9a-f]{40}\.(png|jpg|webp)$/.test(result.path)||!result.path.includes('_'+result.sha+'.'))return false;
+  const expected=raw+result.path.split('/').map(encodeURIComponent).join('/');
+  return result.url===expected||!!options.path&&result.url===expected+'?v='+result.sha;
+ }
+ async function send(dataUrls,options={}){
+  if(active)throw Error('正在上傳，請稍候。');
+  if(!Array.isArray(dataUrls)||!dataUrls.length||dataUrls.length>40)throw Error('請選 1 至 40 張圖片。');
+  if((options.path!=null||options.sha!=null)&&dataUrls.length!==1)throw Error('一次只能覆蓋一張圖片。');
+  active=true;
+  try{
+   await connect();
+   const bridge=port,w=popup,job=random(),urls=Array(dataUrls.length).fill('');
+   urls.details=Array(dataUrls.length).fill(null);
+   return await new Promise((resolve,reject)=>{
+    let ended=false;
+    const done=(error='',drop=false)=>{
+     if(ended)return;
+     ended=true;clearInterval(watch);clearTimeout(expiry);bridge.onmessage=null;
+     if(drop)forget();
+     urls.error=error;
+     if(error&&!urls.some(Boolean))reject(Error(error));else resolve(urls);
+    };
+    const expiry=setTimeout(()=>done('上傳等候逾時，未完成的圖片可重試。',true),20*60*1000);
+    const watch=setInterval(()=>{if(w.closed||bridge!==port)done('上傳視窗已關閉，請保留未完成的圖片。',true);},500);
+    bridge.onmessage=e=>{
+     const m=e.data;
+     if(!m||m.job!==job)return;
+     if(m.kind==='saved'){
+      if(!Number.isInteger(m.i)||m.i<0||m.i>=urls.length||urls[m.i]||!valid(m.result,options)){
+       done('GitHub 回傳的圖片網址無效。',true);return;
+      }
+      urls[m.i]=m.result.url;urls.details[m.i]=m.result;
+      try{options.onSaved?.(m.i,m.result);}catch{}
+     }else if(m.kind==='done'){
+      done(typeof m.error==='string'&&m.error?m.error.slice(0,180):urls.includes('')?'部分圖片尚未上傳。':'');
+     }else if(m.kind==='focus'){try{w.focus();}catch{}}
+    };
+    try{bridge.postMessage({kind:'upload',job,dataUrls,options:{path:options.path,sha:options.sha,stamps:options.stamps}});}
+    catch{done('無法傳送圖片，請重試。',true);}
+   });
+  }finally{active=false;}
+ }
+ send.disconnect=shutdown;
+ return send;
+})();
+
 // Import only local backup data. A source URL identifies an existing row and is never fetched.
 function launchCutoutBackupKey(value){
  if(typeof value!=='string'||value.length>2048||!/^[\x21-\x7e\u0080-\uffff]+$/.test(value))return '';
@@ -5948,7 +6076,7 @@ async function launchImportCutoutBackup(button,file){
   for(const item of backup.items){
    const key=launchCutoutBackupKey(item?.sourceUrl);
    if(!key||!await launchCutoutBackupPng(item?.dataUrl))throw Error('備份中有無效網址或圖片，請使用工具箱匯出的 600 × 600 PNG 備份。');
-   bySource.set(key,bySource.has(key)?null:item.dataUrl);
+   bySource.set(key,bySource.has(key)?null:item);
   }
   if(!active())return;
   // Lazy print forms use the normal editor initializer. Keep the current
@@ -5968,29 +6096,45 @@ async function launchImportCutoutBackup(button,file){
     const src=input.value.trim(),key=launchCutoutBackupKey(src);
     if(!key||!bySource.get(key))return;
     const color=input.closest('.launchProductImageRow')?.dataset.talkingPhotoColor||'';
-    targets.set(key,targets.has(key)?null:{entry,input,src,index,color,url:launchProductFormURL(entry.form),dataUrl:bySource.get(key)});
+    targets.set(key,targets.has(key)?null:{entry,input,src,index,color,url:launchProductFormURL(entry.form),backup:bySource.get(key)});
    });
   }
   const matches=[...targets.values()].filter(Boolean),skipped=backup.items.length-matches.length;
   const summary='對應 '+matches.length+' 張，略過 '+skipped+' 張（找不到唯一相符的原圖）。';
   if(!matches.length){report(summary,true);return;}
   const detail=matches.map(m=>m.entry.label+'第 '+(m.index+1)+' 張'+(m.color?'（'+m.color+'）':'')).join('、');
-  if(!confirm(summary+'\n'+detail+'\n\n要上傳並回填這些圖片嗎？按商品的「確定」後才會儲存。')){report('已取消匯入，原圖不變。');return;}
-  let applied=0;
-  for(const m of matches){
-   const current=()=>active()&&m.entry.form.contains(m.input)&&m.input.value.trim()===m.src&&
-    launchProductFormURL(m.entry.form)===m.url&&(m.input.closest('.launchProductImageRow')?.dataset.talkingPhotoColor||'')===m.color;
-   if(!current())break;
-   report('正在回填去背備份 '+(applied+1)+'／'+matches.length+' 張…');
+  const existing=matches.filter(m=>Object.hasOwn(m.backup,'githubUrl'));
+  const fresh=matches.filter(m=>!Object.hasOwn(m.backup,'githubUrl'));
+  const promptText=fresh.length?'要上傳 '+fresh.length+' 張至 GitHub 並回填已核對的圖片嗎？':'要核對並回填 GitHub 上的圖片嗎？不會重新上傳。';
+  if(!confirm(summary+'\n'+detail+'\n\n'+promptText+'按商品的「確定」後才會儲存。')){report('已取消匯入，原圖不變。');return;}
+  const current=m=>active()&&m.entry.form.contains(m.input)&&m.input.value.trim()===m.src&&
+   launchProductFormURL(m.entry.form)===m.url&&(m.input.closest('.launchProductImageRow')?.dataset.talkingPhotoColor||'')===m.color;
+  let applied=0,unverified=0;
+  const fill=(m,url)=>{
+   if(!current(m)||!launchCutoutGitHubURL(url))return;
+   launchFillCutoutImage(m.input,url);
+   applied++;
+  };
+  for(const [index,m] of existing.entries()){
+   if(!current(m))continue;
+   report('正在核對 GitHub 備份 '+(index+1)+'／'+existing.length+' 張…');
+   const url=m.backup.githubUrl;
+   if(await launchVerifyCutoutBackup(url,m.backup.dataUrl))fill(m,url);
+   else unverified++;
+  }
+  const pending=fresh.filter(current);
+  let problem='';
+  if(pending.length){
    try{
-    const result=await launchPost('launchUpload',{image:m.dataUrl});
-    if(!current()||!launchTalkingAssetPhoto(result?.url))break;
-    launchFillCutoutImage(m.input,result.url);
-    applied++;
-   }catch{break;}
+    report('正在上傳 '+pending.length+' 張至 GitHub…');
+    const urls=await launchGitHubImages(pending.map(m=>m.backup.dataUrl));
+    if(!Array.isArray(urls)||urls.length!==pending.length)throw Error('GitHub 回傳的圖片數量不符。');
+    pending.forEach((m,index)=>fill(m,urls[index]));
+   }catch(error){problem=error?.message||'上傳未完成。';}
   }
   const remain=matches.length-applied;
-  report('已回填 '+applied+' 張，略過 '+skipped+' 張。'+(remain?remain+' 張未回填，已保留原圖，可重新匯入。':'')+(applied?'請檢查圖片後按「確定」儲存。':''),!!remain);
+  report('已回填 '+applied+' 張，略過 '+skipped+' 張。'+(unverified?unverified+' 張 GitHub 備份無法核對，沒有重新上傳。':'')+
+   (remain?remain+' 張未回填，已保留原圖。':'')+problem+(applied?'請檢查圖片後按「確定」儲存。':''),!!remain);
  }catch(error){
   report(error instanceof SyntaxError?'無法讀取 JSON 備份。':error?.name==='Error'?error.message:'備份圖片無效，請重新選擇檔案。',true);
  }finally{
@@ -6808,7 +6952,13 @@ launchSetMainColor('#'+hex.toUpperCase());
 }
 function launchSetMainColor(color){const next=launchColor(color);launchCurrent.mainColor=next;if(launchCurrent.panels?.[launchPanelIndex])launchCurrent.panels[launchPanelIndex].mainColor=next;launchMark();document.getElementById('launchDialog')?.close();launchRenderEditor();}
 async function launchFileData(file){if(!['image/png','image/jpeg','image/webp'].includes(file.type))throw new Error('請使用 PNG、JPEG 或 WebP 圖片');if(file.size>3*1024*1024)throw new Error('每張圖片請小於 3 MB');return await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(new Error('圖片讀取失敗'));r.readAsDataURL(file);});}
-function launchUploadFiles(files){const file=Array.from(files)[0];if(!file)return;launchRun(async()=>{launchNotice('上傳 '+file.name+'…');const dataUrl=await launchFileData(file),colors=await launchBannerColors(dataUrl),d=await launchPost('launchUpload',{image:dataUrl});if(!Array.isArray(launchCurrent.panels))launchCurrent.panels=[];if(!launchCurrent.panels[launchPanelIndex])launchCurrent.panels[launchPanelIndex]={image:'',mainColor:launchCurrent.mainColor};launchCurrent.panels[launchPanelIndex].image=d.url;launchCurrent.images=launchCurrent.panels.map(x=>x.image).filter(Boolean);launchMark();launchMessage='Banner 已上傳，請選擇主色系';launchRenderEditor();launchPickBannerColor(colors);});}
+function launchUploadFiles(files){const file=Array.from(files)[0];if(!file)return;launchRun(async()=>{launchNotice('上傳 '+file.name+'…');const group=launchCurrent,panel=launchPanelIndex;
+ const dataUrl=await launchFileData(file),colors=await launchBannerColors(dataUrl);
+ const urls=await launchGitHubImages([dataUrl]);
+ const ext={'image/png':'png','image/jpeg':'jpg','image/webp':'webp'}[file.type];
+ if(!Array.isArray(urls)||urls.length!==1||!launchCutoutGitHubURL(urls[0],ext))throw Error('GitHub 未回傳有效的 Banner 圖片網址，已保留原圖。');
+ if(launchCurrent!==group||launchPanelIndex!==panel)throw Error('畫布已變更，已保留原圖。');
+ if(!Array.isArray(launchCurrent.panels))launchCurrent.panels=[];if(!launchCurrent.panels[launchPanelIndex])launchCurrent.panels[launchPanelIndex]={image:'',mainColor:launchCurrent.mainColor};launchCurrent.panels[launchPanelIndex].image=urls[0];launchCurrent.images=launchCurrent.panels.map(x=>x.image).filter(Boolean);launchMark();launchMessage='Banner 已上傳，請選擇主色系';launchRenderEditor();launchPickBannerColor(colors);});}
 function launchFileDrop(e){e.preventDefault();if(e.dataTransfer.files.length)launchUploadFiles(e.dataTransfer.files);}
 window.addEventListener('paste',e=>{if(document.body.dataset.page!=='launch'||!launchCurrent||e.target.closest('input,textarea,dialog'))return;const files=Array.from(e.clipboardData.items).filter(x=>x.kind==='file').map(x=>x.getAsFile()).filter(Boolean);if(files.length){e.preventDefault();launchUploadFiles(files);}});
 let launchPressConsumed=false;
