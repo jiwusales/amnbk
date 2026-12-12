@@ -3954,6 +3954,7 @@ async function launchSaveClick(options={}){
  if(!source?.name.trim()){launchCompletionToast('請輸入團名',true);return;}
  launchNormalizeGroupURLs(source);
  launchPreserveEmptyPanels(source);
+ if(source.items?.some(p=>p.catalogCover?.family||(!p.apparelOptions&&p.japaneseName&&p.url?.includes("odm-shop.talking.design"))))launchPrepareCatalogCovers(source);
  let snapshot=structuredClone(source);const id=snapshot.id,submittedBase=structuredClone(readBackendSnapshot('launchGroup_'+id)||null);
  const editorSnapshot=structuredClone(snapshot),signature=launchSaveSignature;
  const savedSignature=signature(snapshot);
@@ -4292,6 +4293,7 @@ function launchOdmLegacyOption(item,sourceIndex){
  const size=token.toUpperCase().replace(/^FREE$/,'F'),color=launchTalkingColorKey(sourceColor);
  const url=launchApparelURLKey(item.url),images=Array.isArray(item.images)?item.images.filter(Boolean):[];
  const variant={variantId,variantKey:JSON.stringify([url,'id',variantId]),color,sourceColor,size,code:item.code||'',sku:item.code||'',
+  ...(item.catalogCover?.family&&item.catalogCover.color===color?{colorHex:item.catalogCover.hex}:{}),
   images,image:images[0]||'',url:item.url,original:item.original||'',currency:'JPY',price:item.price||'',actualSize:item.size||'',
   ...(Number.isInteger(sourceIndex)?{sourceIndex}:{})};
  const label=String(item.name||'').replace(/\s*[/／][^/／]+[/／]\s*(?:[a-z0-9]+)\s*$/i,'').trim();
@@ -4783,7 +4785,9 @@ function launchTalkingStoredHex(options,color,saved,remembered,multi){
 }
 function launchTalkingPaintColors(form,url,options){
  const colors=launchTalkingApparelURL(url)?launchTalkingColors(options):[];
- if(!colors.length){form.jiwuTalkingPhotoColors=null;launchTalkingBindPhotoRows(form);return;}
+ const toggle=form.querySelector('[data-catalog-photo-colors]');
+ if(toggle)toggle.hidden=!!colors.length||!!form.jiwuManualColors.enabled;
+ if(!colors.length){form.jiwuTalkingPhotoColors=form.jiwuManualColors?.enabled?form.jiwuManualColors:null;launchTalkingBindPhotoRows(form);return;}
  const key=launchApparelURLKey(url),old=form.jiwuTalkingPhotoColors;
  const prefs=launchTalkingColorPreferences();
  const defaults=new Map(colors.map(color=>{
@@ -6768,6 +6772,7 @@ function launchRenderProductForm(index,mode,editor){
  if(mode==='single'){
   const root=document.getElementById('launchDialog'),form=root.querySelector('form');
   if(odm)form.jiwuLegacyOdm=odm;
+  if(!draw&&!odm)launchManualPhotoFields(form,p);
   if(editor)launchPrintEditorMount(editor,form);
   else if(index<0||(!draw&&!launchIsPrizeGroup())){
    form.dataset.launchNewSingleProduct='';
@@ -7009,7 +7014,7 @@ async function launchProcessProductForm(form,index,mode,preparedItems=null){
  if(apparel&&launchApparelURLKey(apparelURL)===launchApparelURLKey(p.url))p.apparelOptions=launchApparelMetadata({apparelOptions:apparel});
  launchTalkingPaintXXL(form,p.url,p.apparelOptions);
  p.format=launchTalkingRegularFormat(p)??p.format;
- if(!launchTalkingApplyXXL(p,form)||!launchTalkingApplyColors(p,form))return;
+ if(!launchTalkingApplyXXL(p,form)||!launchTalkingApplyColors(p,form)||!launchReadManualColors(p,form))return;
  if(drawForm&&ordinaryKind){
   if(editingDraw&&drawForm.type==='box'){
    p.url=String(p.url||'').trim()||group.items[index].url||drawPeer?.url||'';
@@ -7061,7 +7066,7 @@ async function launchProcessProductForm(form,index,mode,preparedItems=null){
   }else if(drawEdit.type==='single')drawPeerValues.url||=String(p.url||'').trim();
   else p.url=String(p.url||'').trim()||drawPeerValues.url;
  }
- p.original=launchOriginalForStorage(p.original);delete p.canvasTarget;delete p.insertPosition;const movePanel=f.has('movePanel')?Number(f.get('movePanel')):null;delete p.movePanel;p.name=launchOdmPrintName(p);Object.assign(p,launchNormalizeProductSpec(String(p.size||'').trim(),String(p.format||'').trim(),p));p.url=String(p.url||'').trim();p.images=String(p.images||'').trim().split(/[、\s]+/).filter(Boolean);if(!form.jiwuLegacyOdm&&launchTalkingApparelURL(p.url)&&form.jiwuManualImageURL!==p.url)p.images=launchTalkingMergePhotos(form.jiwuTalkingPhotoColors,p.apparelOptions,p.images);p.scale=index>=0?Number(launchCurrent.items[index].scale)||1:1;p.panel=index>=0?(Number.isInteger(movePanel)&&movePanel>=0&&movePanel<(launchCurrent.panels?.length||1)?movePanel:Number(launchCurrent.items[index].panel)||0):launchPanelIndex;p.visible=index>=0?launchCurrent.items[index].visible!==false:launchIsPrizeGroup()||launchCurrent.items.length<31;p.showCost=index>=0?launchCurrent.items[index].showCost!==false:true;p.id=index>=0?launchCurrent.items[index].id:launchId();if(index>=0&&launchCurrent.items[index].productMasterId){p.productMasterId=launchCurrent.items[index].productMasterId;p.productMasterBase=structuredClone(launchCurrent.items[index].productMasterBase||launchProductMasterFields(launchCurrent.items[index]));}p.availabilityStatus=index>=0?launchCurrent.items[index].availabilityStatus||'':'';p.paused=index>=0?!!launchCurrent.items[index].paused:false;p.stockOut=index>=0?!!launchCurrent.items[index].stockOut:false;p.stockQuantity=index>=0?launchCurrent.items[index].stockQuantity??'':'';p.preorderQuantity=index>=0?launchCurrent.items[index].preorderQuantity??'':'';if(!p.name||(p.url&&!launchSafeURL(p.url))||p.images.some(u=>!launchSafeURL(u))){alert('請確認名稱及 http/https 網址');return;}items=[p];
+ p.original=launchOriginalForStorage(p.original);delete p.canvasTarget;delete p.insertPosition;const movePanel=f.has('movePanel')?Number(f.get('movePanel')):null;delete p.movePanel;p.name=launchOdmPrintName(p);Object.assign(p,launchNormalizeProductSpec(String(p.size||'').trim(),String(p.format||'').trim(),p));p.url=String(p.url||'').trim();p.images=String(p.images||'').trim().split(/[、\s]+/).filter(Boolean);if(!form.jiwuLegacyOdm&&launchTalkingApparelURL(p.url)&&form.jiwuManualImageURL!==p.url)p.images=launchTalkingMergePhotos(form.jiwuTalkingPhotoColors,p.apparelOptions,p.images);p.scale=index>=0?Number(launchCurrent.items[index].scale)||1:1;p.panel=index>=0?(Number.isInteger(movePanel)&&movePanel>=0&&movePanel<(launchCurrent.panels?.length||1)?movePanel:Number(launchCurrent.items[index].panel)||0):launchPanelIndex;p.visible=index>=0?launchCurrent.items[index].visible!==false:launchIsPrizeGroup()||launchCurrent.items.length<31;p.showCost=index>=0?launchCurrent.items[index].showCost!==false:true;p.id=index>=0?launchCurrent.items[index].id:launchId();if(index>=0&&launchCurrent.items[index].catalogCover){p.catalogCover=launchCurrent.items[index].catalogCover;if(!p.catalogCover.family&&!launchCatalogCoverRow(p))p.catalogCover=null;}if(index>=0&&launchCurrent.items[index].productMasterId){p.productMasterId=launchCurrent.items[index].productMasterId;p.productMasterBase=structuredClone(launchCurrent.items[index].productMasterBase||launchProductMasterFields(launchCurrent.items[index]));}p.availabilityStatus=index>=0?launchCurrent.items[index].availabilityStatus||'':'';p.paused=index>=0?!!launchCurrent.items[index].paused:false;p.stockOut=index>=0?!!launchCurrent.items[index].stockOut:false;p.stockQuantity=index>=0?launchCurrent.items[index].stockQuantity??'':'';p.preorderQuantity=index>=0?launchCurrent.items[index].preorderQuantity??'':'';if(!p.name||(p.url&&!launchSafeURL(p.url))||p.images.some(u=>!launchSafeURL(u))){alert('請確認名稱及 http/https 網址');return;}items=[p];
  }
  const addingToPrizeGroup=index<0&&launchIsPrizeGroup();
  const addingToLiveCanvas=index<0&&!addingToPrizeGroup&&group.status==='最新開團';
@@ -15998,6 +16003,7 @@ function launchCatalogLegacyOdm(group){
 // Derive canvas cards from the rows selected on this panel. Indices must keep
 // pointing to the original products for links, selection, editing and stock.
 function launchOdmCanvasRows(rows){
+ rows=launchCoverCanvasRows(rows);
  const items=rows.map(row=>row.p),cards=launchCatalogLegacyOdm({items});
  if(!cards.size)return rows;
  return rows.flatMap((row,index)=>{
@@ -16005,7 +16011,8 @@ function launchOdmCanvasRows(rows){
   if(!entry)return [row];
   if(entry.index!==index)return [];
   const {name,format,apparelOptions}=entry.odm;
-  const p={...row.p,name,format,apparelOptions,canvasOdmItems:entry.indices.map(i=>items[i])};
+  const chosen=items[launchLegacyCoverIndex({items},entry)];
+  const p={...row.p,name,format,apparelOptions,images:chosen.images,canvasOdmItems:entry.indices.map(i=>items[i])};
   return [{p,i:row.i}];
  });
 }
@@ -16044,6 +16051,8 @@ function launchOdmFormUpdates(editor,product,photoColors){
  for(const row of rows){
   const i=row.sourceIndex,old=group.items[i],images=changedPhotos?buckets.get(i):old.images;
   const next={...old,images,format:row.size==='F'?'':row.size};
+  const style=product.apparelOptions?.colorPresentation?.[row.color];
+  if(style?.hex)next.catalogCover={family:group.items[entry.index].id,color:row.color,size:row.size,hex:launchTalkingColorHex(style.hex),active:old.catalogCover?.active===true};
   // Keep the original Japanese option suffix for matching saved legacy rows.
   for(const key of ['name','role','kind'])if((product[key]||'')!==(initial[key]||''))next[key]=product[key];
   if(product.japaneseName!==initial.japaneseName){
@@ -16308,32 +16317,146 @@ function launchCatalogPaintVariantImage(card,index,imageIndex=0){
  const single=index===singleIndex?null:launchCurrent?.items[singleIndex];
  if(item)card.querySelector('.inventoryImageWrap').innerHTML=launchCatalogProductImage(item,index,single,singleIndex,imageIndex);
 }
+// Colour covers are a display preference. Never reorder photos or rewrite variant data.
+function launchManualPhotoFields(form,item){
+ const tools=form.querySelector('.launchProductImageTools');
+ if(!tools||form.jiwuDrawEdit||form.jiwuLegacyOdm)return;
+ const button=document.createElement('button');
+ button.type='button';button.className='btn light';button.textContent='照片顏色';
+ button.dataset.catalogPhotoColors='';
+ const drafts=new Map((item.manualPhotoColors||[]).map(v=>[v.image,[v.name,v.hex].filter(Boolean).join(' ')]));
+ form.jiwuManualColors={manualOnly:true,enabled:drafts.size>0,colors:[],mapping:new Map(),defaults:new Map(),drafts,recoveredPhotos:new Map()};
+ button.onclick=()=>{
+  form.jiwuManualColors.enabled=true;button.hidden=true;
+  form.jiwuTalkingPhotoColors=form.jiwuManualColors;launchTalkingBindPhotoRows(form);
+  form.querySelector('input[data-talking-photo-color]')?.focus();
+ };
+ tools.querySelector('small')?.before(button);
+}
+function launchReadManualColors(product,form){
+ const state=form.jiwuManualColors;
+ if(!state?.enabled||form.jiwuTalkingPhotoColors!==state)return true;
+ const photos=new Map();
+ for(const row of form.querySelectorAll('.launchProductImageRow')){
+  const field=row.querySelector('input[data-talking-photo-color]'),image=launchSafeURL(row.querySelector('[data-product-image-url]')?.value);
+  const value=field?.value.trim();
+  if(!value||!image)continue;
+  const hex=value.startsWith('#')&&launchTalkingColorHex(value);
+  const data=hex?{name:'',hex}:launchTalkingParsePhotoColor(value,'',true);
+  if(!data||data.name.length>80){alert('請填寫顏色名稱或有效色碼，例如 淡粉 #ddb4ac');field.focus();return false;}
+  photos.set(image,{image,...data});
+ }
+ product.manualPhotoColors=[...photos.values()];
+ return true;
+}
+function launchCatalogColorRows(item){
+ const options=item?.apparelOptions||{},rows=[];
+ for(const variant of options.variants||[]){
+  const color=String(variant.color??'').trim();
+  if(!color)continue;
+  const style=Object.hasOwn(options.colorPresentation||{},color)?options.colorPresentation[color]:null;
+  const photo=launchSafeURL(style?.image||launchTalkingColorRowImage(variant));
+  rows.push({...variant,color,photo,colorLabel:style?.name||variant.colorLabel,colorHex:style?.hex||variant.colorHex});
+ }
+ for(const data of [...(options.manualPhotoColors||[]),...(item.manualPhotoColors||[])]){
+  const photo=launchSafeURL(data?.image),label=String(data?.name||data?.hex||'').trim();
+  if(!label||!photo||!item.images?.includes(photo)||rows.some(v=>v.photo===photo))continue;
+  rows.push({color:'photo:'+item.images.indexOf(photo),colorLabel:label,colorHex:data.hex,photo,manual:true});
+ }
+ if(!rows.length&&item?.images?.length){
+  // Older products can store an explicit colour code next to the size.
+  const parts=String(item.size||'').normalize('NFKC').split('/').map(x=>x.trim());
+  const codes=parts.filter(v=>v.startsWith('#')&&launchTalkingColorHex(v));
+  if(codes.length===1||codes.length===item.images.length)codes.forEach((code,i)=>{
+   const hex=launchTalkingColorHex(code),photo=launchSafeURL(item.images[i]);
+   if(photo)rows.push({color:hex,colorHex:hex,photo,manual:true,legacyCode:true});
+  });
+ }
+ return rows;
+}
+function launchCatalogColorStyle(item,row){
+ const key=launchTalkingColorKey(row.color),known=launchTalkingApparelURL(item.url)?launchTalkingColorPreferences()[key]:null;
+ return {label:row.colorLabel||known?.name||row.color,hex:launchTalkingColorHex(row.colorHex)||launchTalkingColorHex(known?.hex)};
+}
+function launchCatalogCoverRow(item,rows=launchCatalogColorRows(item)){
+ const saved=item.catalogCover;
+ if(!saved||saved.family)return null;
+ return rows.find(row=>row.photo&&(row.manual?row.photo===saved.photo:row.color===saved.color&&(row.size||'')===saved.size))
+  ||rows.find(row=>!row.manual&&row.photo&&row.color===saved.color)||null;
+}
 function launchCatalogOdmChoice(item,size,color){
- const options=item?.apparelOptions;
- if(!options?.variants?.length||!launchTalkingApparelURL(item.url)||options.position)return null;
- const rows=options.variants.filter(row=>!size||row.size===size);
- const selected=rows.find(row=>row.color===color)||rows[0];
- if(!selected||launchTalkingColors(options).length<2&&(options.sizes?.length||0)<2)return null;
- return selected;
+ const all=launchCatalogColorRows(item);
+ const rows=all.filter(row=>!size||!row.size||row.size===size).map(row=>row.manual&&size?{...row,size}:row);
+ return rows.find(row=>row.color===color)||launchCatalogCoverRow(item,rows)
+  ||rows.find(row=>row.photo===item.images?.[0])||rows[0]||null;
 }
 function launchCatalogOdmColors(item,selected,index){
  if(!selected)return '';
- const options=item.apparelOptions,colors=launchTalkingColors(options);
- if(colors.length<2)return '';
- const prefs=launchTalkingColorPreferences();
- return '<div class="launchOdmColors" role="group" aria-label="顏色">'+colors.map(color=>{
-  const style=Object.hasOwn(options.colorPresentation||{},color)?options.colorPresentation[color]:null;
-  const saved=prefs[launchTalkingColorKey(color)],label=esc(style?.name||saved?.name||color);
-  const hex=launchTalkingStoredHex(options,color,style,saved,true);
-  const allowed=options.variants.some(v=>v.size===selected.size&&v.color===color);
+ const rows=launchCatalogColorRows(item),colors=[...new Set(rows.map(row=>row.color))];
+ return '<div class="launchOdmColors" role="group" aria-label="選擇前端主圖顏色">'+colors.map(color=>{
+  const row=rows.find(v=>v.color===color&&(!selected.size||!v.size||v.size===selected.size));
+  const style=launchCatalogColorStyle(item,row||rows.find(v=>v.color===color)),label=esc(style.label),hex=style.hex;
   const parts=hex.split('+'),bg=parts.length===2?'linear-gradient(45deg,'+parts[0]+' 50%,'+parts[1]+' 50%)':hex;
   const content=hex?'<i style="background:'+bg+';border:'+launchCanvasSwatchBorder(parts)+'"></i>':label;
-  return '<button type="button" class="launchCatalogVariant" data-odm-color="'+esc(color)+'" aria-pressed="'+(color===selected.color)+'" aria-label="'+label+'" title="'+label+'" '+(allowed?'':'disabled ')+'onclick="launchCatalogSwitchOdmColor('+index+',this)">'+content+'</button>';
+  return '<button type="button" class="launchCatalogVariant" data-odm-color="'+esc(color)+'" aria-pressed="'+(color===selected.color)+'" aria-label="'+label+'" title="設為前端主圖 · '+label+'" '+(row?.photo?'':'disabled ')+'onclick="launchChooseCatalogCover('+index+',this)">'+content+'</button>';
  }).join('')+'</div>';
 }
+function launchLegacyCoverIndex(group,entry){
+ if(entry.odm)return entry.indices.find(i=>group.items[i].catalogCover?.active)??entry.index;
+ return entry.printTitle&&group.items[entry.peerIndex]?.catalogCover?.active?entry.peerIndex:entry.index;
+}
+function launchCatalogLegacyCovers(group,entry,selected){
+ for(const row of entry.odm.apparelOptions.variants){
+  const item=group.items[row.sourceIndex],style=launchCatalogColorStyle(entry.odm,row);
+  item.catalogCover={family:group.items[entry.index].id,color:row.color,hex:style.hex,size:row.size,active:row.sourceIndex===selected};
+ }
+}
+function launchPrepareCatalogCovers(group){
+ if(!group?.items?.length)return;
+ const legacy=launchCatalogLegacyOdm(group);
+ for(const entry of new Set(legacy.values())){
+  if(entry.indices.length>1)launchCatalogLegacyCovers(group,entry,entry.indices.find(i=>group.items[i].catalogCover?.active));
+ }
+ group.items.forEach((item,index)=>{
+  if(item.catalogCover?.family&&!(legacy.get(index)?.indices.length>1))item.catalogCover=null;
+ });
+}
+function launchChooseCatalogCover(index,button){
+ const group=launchCurrent,item=group?.items[index],card=button.closest('.launchCatalogCard');
+ if(!item||!card||button.disabled||item.id!==card.dataset.launchProductId)return;
+ const legacy=card.classList.contains('launchLegacyOdm')?launchCatalogLegacyOdm(group).get(index):null;
+ const display=legacy?.odm||item,color=button.dataset.odmColor;
+ const row=launchCatalogActiveOdmRow(card,display,color);
+ if(!row?.photo||row.color!==color)return;
+ launchPushUndo();
+ if(legacy){
+  launchCatalogLegacyCovers(group,legacy,row.sourceIndex);
+ }else{
+  const pair=launchCatalogPrintPairs(group).get(index);
+  if(row.legacyCode)for(const other of group.items){
+   if(other!==item&&other.name===item.name&&String(other.role||'')===String(item.role||'')&&!!other.isDraft===!!item.isDraft&&other.catalogCover?.active&&launchCatalogColorRows(other).some(r=>r.legacyCode))other.catalogCover=null;
+  }
+  for(const i of pair?[pair.index,pair.peerIndex]:[index]){
+   const target=group.items[i],match=i===index?row:!row.manual&&launchCatalogColorRows(target).find(r=>!r.manual&&r.color===color&&r.photo);
+   target.catalogCover=match?{color:match.manual?'':match.color,size:match.size||'',photo:match.photo,active:i===index}:null;
+  }
+ }
+ launchCatalogSwitchOdmColor(index,button);
+ launchMark();
+ if(document.getElementById('launchPaper')&&!launchListMode())launchRenderEditor();
+ void launchSaveProductCard();
+}
+function launchCoverCanvasRows(rows){
+ return rows.map(row=>{
+  if(!row.p.catalogCover||row.p.catalogCover.family)return row;
+  const image=launchCatalogCoverRow(row.p)?.photo;
+  return image?{...row,p:{...row.p,images:[image]}}:row;
+ });
+}
+
 function launchCatalogOdmProduct(item,row){
  if(!row)return item;
- const image=launchSafeURL(launchTalkingColorRowImage(row));
+ const image=row.photo||launchSafeURL(launchTalkingColorRowImage(row));
  return {...item,url:launchSafeURL(row.url)||item.url,images:image?[image]:item.images,original:row.original||item.original};
 }
 function launchCatalogActiveOdmRow(card,item,color){
@@ -16356,16 +16479,17 @@ function launchCatalogSwitchOdmColor(index,button){
  if(card.classList?.contains('launchLegacyOdm'))return launchCatalogSwitchLegacyOdm(card,index,button);
  const row=launchCatalogActiveOdmRow(card,item,button.dataset.odmColor);
  if(!row)return;
+ const options=launchCatalogColorRows(item);
  for(const tab of card.querySelectorAll('[data-odm-color]')){
   tab.setAttribute('aria-pressed',String(tab.dataset.odmColor===row.color));
-  tab.disabled=!item.apparelOptions.variants.some(v=>v.size===row.size&&v.color===tab.dataset.odmColor);
+  tab.disabled=!options.some(v=>(!v.size||!row.size||v.size===row.size)&&v.photo&&v.color===tab.dataset.odmColor);
  }
  const view=launchCatalogOdmProduct(item,row);
  card.querySelector('.inventoryImageWrap').innerHTML=launchCatalogProductImage(view,index,null,-1,0,true);
  card.querySelector('.inventoryOriginal').textContent=launchOriginalPriceLabel(view);
  launchPaintCatalogSuggestedPrices();
 }
-function launchCatalogCardHTML(group,entry,position,index=entry.index,previousSize=''){
+function launchCatalogCardHTML(group,entry,position,index=launchLegacyCoverIndex(group,entry),previousSize=''){
   const {printTitle}=entry;
   const peerIndex=entry.odm?-1:index===entry.index?entry.peerIndex:entry.index;
   const p=group.items[index],partner=group.items[peerIndex],peer=printTitle?null:partner;
@@ -16373,9 +16497,9 @@ function launchCatalogCardHTML(group,entry,position,index=entry.index,previousSi
   const print=printTitle?(index===entry.index?'大圖':'小圖'):'';
   const sizes=peer?[]:launchCatalogClothingSizes(display);
   const hasSizes=sizes.length>1;
-  const size=legacyRow?.size||(sizes.includes(previousSize)?previousSize:sizes[0]);
+  const size=legacyRow?.size||(sizes.includes(previousSize)?previousSize:sizes.includes(p.catalogCover?.size)?p.catalogCover.size:sizes[0]);
   const formats=peer||hasSizes||entry.odm?[]:launchCatalogFormatOptions(p);
-  const choice=peer||print?null:legacyRow||launchCatalogOdmChoice(p,size);
+  const choice=legacyRow||launchCatalogOdmChoice(p,size);
   const view=entry.odm?{...p,name:display.name}:launchCatalogOdmProduct(p,choice);
   const selected=entry.odm&&launchCanvasSelectionApplies(p)?entry.indices.some(i=>launchIsProductSelected(group.items[i])):launchIsProductSelected(p)||!!partner&&launchIsProductSelected(partner);
   const name=esc(launchDisplayName(display));
@@ -16388,7 +16512,7 @@ function launchCatalogCardHTML(group,entry,position,index=entry.index,previousSi
    <div class="inventoryImageWrap">${launchCatalogProductImage(view,index,null,-1,0,!!choice&&!entry.odm)}</div>
    <div class="inventoryInfo"><button type="button" class="inventoryName launchCatalogName" onclick="launchProductDialog(${index})">${printTitle?esc(launchDisplayName({...p,name:printTitle})).replace(/\s+/u,' <br>'):launchCardNameHtml(launchDisplayName({...display,name:launchOdmPrintName(display)}))}</button>
     ${launchCatalogPriceRow(view,index,peer?'單抽':'',true)}${peer?launchCatalogPriceRow(peer,peerIndex,'抱盒',false,launchCatalogBoxLabel(p,peer)):''}
-    ${print?launchCatalogPrintTabs(print):launchCatalogOdmColors(display,choice,index)}
+    ${print?launchCatalogPrintTabs(print):''}${launchCatalogOdmColors(display,choice,index)}
     ${hasSizes?launchCatalogSizeTabs(p,index,sizes,size,entry.odm?.apparelOptions):formats.length?launchCatalogFormatTabs(formats,index):''}
     ${launchCatalogControls(p,index,index,false,hasSizes&&!entry.odm?size:'')}${peer?launchCatalogControls(peer,peerIndex,index,true):''}
    </div>
@@ -16733,7 +16857,9 @@ function launchDirectPriceKey(event,index,input){
 }
 </style>
 <style id="launch-catalog-print-pairs-20261212">
-.launchOdmColors{display:flex;justify-content:center;align-items:center;flex-wrap:wrap;width:100%;gap:2px;margin:2px 0}
+.launchOdmColors{display:flex;justify-content:center;align-items:center;flex-wrap:wrap;width:100%;gap:2px;margin:4px 0}
+:is(#launchDialog,.launchProductListPage) .launchOdmColors .launchCatalogVariant{padding:2px;line-height:1.2;height:auto;white-space:normal}
+@media(max-width:600px){:is(#launchDialog,.launchProductListPage) .launchOdmColors .launchCatalogVariant{padding:4px;margin:1px}}
 :is(#launchDialog,.launchProductListPage) .launchOdmColors .launchCatalogVariant{display:grid;place-items:center;min-width:18px;min-height:18px;font-size:10px;max-width:100%;overflow-wrap:anywhere}
 .launchOdmColors i{display:block;width:12px;height:12px;border-radius:50%;box-sizing:border-box}
 .launchOdmColors button:disabled{opacity:.28}
