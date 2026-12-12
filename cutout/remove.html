@@ -989,6 +989,33 @@ function cleanWhiteCutout({width:w,height:h,data:d}){
  return changed;
 }
 
+// Refine the model mask only. Sample a fixed neighbourhood scaled to output size.
+function refineCutEdges({width:w,height:h,data:d}){
+ const alpha=new Uint8Array(w*h);
+ let peak=0;
+ for(let p=0;p<alpha.length;p++){
+  alpha[p]=d[4*p+3];
+  peak=Math.max(peak,alpha[p]);
+ }
+ if(peak<192)return;
+ const step=Math.max(1,Math.round(Math.max(w,h)/1100));
+ for(let p=0;p<alpha.length;p++){
+  const a=alpha[p];
+  if(!a||a===255)continue;
+  const x=p%w,y=Math.floor(p/w);
+  let sum=0;
+  for(let j=-2;j<=2;j++){
+   const row=Math.max(0,Math.min(h-1,y+j*step))*w;
+   for(let k=-2;k<=2;k++)sum+=alpha[row+Math.max(0,Math.min(w-1,x+k*step))];
+  }
+  const mean=sum/25;
+  if(a>=72&&Math.abs(mean-a)<2)continue;
+  // Narrow the soft fringe while keeping strong thin lines and antialiasing.
+  const t=Math.max(0,Math.min(1,(mean*.8+a*.2-86)/116));
+  d[4*p+3]=Math.max(a>=224?a:0,Math.min(a+Math.abs(mean-a),255*t*t*(3-2*t)));
+ }
+}
+
 async function autoCut(){
  if(!originalWork||autoBusy||splitUploading||drawing)return;
  if(finalTimer)updateFinal();
@@ -1014,7 +1041,9 @@ async function autoCut(){
   work.clearRect(0,0,input.width,input.height);
   work.drawImage(cut,0,0,input.width,input.height);
   const result=work.getImageData(0,0,input.width,input.height);
-  if(cleanWhiteCutout(result))work.putImageData(result,0,0);
+  cleanWhiteCutout(result);
+  refineCutEdges(result);
+  work.putImageData(result,0,0);
   saveHistory();
   ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(input,0,0);
   resetBaseline=cloneCanvas(canvas);baselineIsCut=true;
