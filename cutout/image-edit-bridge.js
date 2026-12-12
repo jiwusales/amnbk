@@ -54,7 +54,7 @@ export function createImageEditBridge({onSource,onError,onApplied},root=window){
    sourceError('商品圖片資料不正確，請回後台重新點選去背');return;
   }
   sourceLoading=true;
-  try{await onSource({dataUrl:data.dataUrl,sourceUrl:typeof data.sourceUrl==='string'?data.sourceUrl:''});sourceLoaded=true;}
+  try{await onSource({dataUrl:data.dataUrl,sourceUrl:typeof data.sourceUrl==='string'?data.sourceUrl:'',batchKey:typeof data.batchKey==='string'&&/^[A-Za-z0-9_-]{16,128}$/.test(data.batchKey)?data.batchKey:''});sourceLoaded=true;}
   catch(error){sourceError(error?.message||'商品圖片載入失敗');}
   finally{sourceLoading=false;}
  }
@@ -63,15 +63,16 @@ export function createImageEditBridge({onSource,onError,onApplied},root=window){
  ready();
  return Object.freeze({
   active,
-  async backgroundTicket(){
+  async backgroundTicket({staged=false}={}){
    if(!active||!sourceLoaded||pendingUpload)return null;
    const id=requestId;
    const accepted=await new Promise(resolve=>{
     const timeout=setTimeout(()=>{pendingUpload=null;resolve(false);},2500);
     pendingUpload=ok=>{clearTimeout(timeout);resolve(ok);};
-    if(!post('jiwu-image-edit-upload-start'))pendingUpload(false);
+    if(!post('jiwu-image-edit-upload-start',{staged}))pendingUpload(false);
    });
    return accepted?Object.freeze({
+    uploading(){return post('jiwu-image-edit-uploading',{},id);},
     complete(url){return post('jiwu-image-edit-result',{url},id);},
     fail(message){return post('jiwu-image-edit-error',{message:String(message||'上傳失敗').slice(0,220)},id);}
    }):null;
