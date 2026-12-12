@@ -4292,7 +4292,7 @@ function launchOdmLegacyOption(item,sourceIndex){
  const size=token.toUpperCase().replace(/^(?:FREE|['’ʼ]?[-‐‑–—ー]+)$/,'F'),color=launchTalkingColorKey(sourceColor);
  const url=launchApparelURLKey(item.url),images=Array.isArray(item.images)?item.images.filter(Boolean):[];
  const variant={variantId,variantKey:JSON.stringify([url,'id',variantId]),color,sourceColor,size,code:item.code||'',sku:item.code||'',
-  ...(item.catalogCover?.family&&item.catalogCover.color===color?{colorHex:item.catalogCover.hex}:{}),
+  ...(item.catalogCover?.family?{colorHex:item.catalogCover.hex,colorLabel:item.catalogCover.color}:{}),
   images,image:images[0]||'',url:item.url,original:item.original||'',currency:'JPY',price:item.price||'',actualSize:item.size||'',
   ...(Number.isInteger(sourceIndex)?{sourceIndex}:{})};
  const label=String(item.name||'').replace(/\s*[/／][^/／]+[/／]\s*(?:[a-z0-9]+|['’ʼ]?[-‐‑–—ー]*)\s*$/i,'').trim();
@@ -4687,6 +4687,7 @@ function launchTalkingBindPhotoRows(form){
   field.placeholder=state.colors.length===1?'顏色名稱或 #色碼（選填）':color?'顏色名稱＋色碼': '自訂顏色名稱或 #色碼（選填）';
   field.setAttribute('aria-label',color?color+' 顏色與色碼':'這張圖片的顏色與色碼');
   if(document.activeElement!==field)field.value=state.drafts.get(color||url)??state.drafts.get(url)??state.defaults.get(color)??'';
+  if(!field.dataset.manual)field.dataset.initialColor=field.value;
  }
 }
 function launchTalkingColorKey(value){
@@ -4695,7 +4696,7 @@ function launchTalkingColorKey(value){
  return aliases.get(key)||key;
 }
 function launchTalkingColorPreferences(){
- const defaults={奶油色:{name:'奶油色',hex:'#F0E7DA'},黃:{name:'黃',hex:'#FBEBAE'},自然白:{name:'自然白',hex:'#F3F0E6'},藍:{name:'藍',hex:'#476896'},煙燻紫:{name:'煙燻紫',hex:'#AD898F'},淺米色:{name:'淺米色',hex:'#C3AD8D'},摩卡:{name:'摩卡',hex:'#8D7166'},淺灰:{name:'淺灰',hex:'#C8C6C5'},卡其:{name:'卡其',hex:'#938C6E'},粉紅:{name:'粉紅',hex:'#E3B7C4'},灰:{name:'灰',hex:'#9A9999'},綠:{name:'綠',hex:'#47705F'},白:{name:'白',hex:'#EEEFF1'},常春藤綠:{name:'墨綠',hex:'#3F4E3F'},藏青:{name:'藏青',hex:'#2C2C49'},酒紅:{name:'酒紅',hex:'#500F14'},深棕:{name:'咖啡',hex:'#3F2411'},米白:{name:'淺黃',hex:'#DACFB1'},混灰:{name:'淺灰',hex:'#BDC1CC'},黑:{name:'黑',hex:'#292929'},酸洗藍:{name:'灰藍',hex:'#7A8BA4'}};
+ const defaults={奶油色:{name:'奶油色',hex:'#F0E7DA'},黃:{name:'黃',hex:'#FBEBAE'},自然白:{name:'自然白',hex:'#F3F0E6'},藍:{name:'藍',hex:'#476896'},煙燻紫:{name:'煙燻紫',hex:'#AD898F'},淺米色:{name:'淺米色',hex:'#C3AD8D'},摩卡:{name:'摩卡',hex:'#8D7166'},淺灰:{name:'淺灰',hex:'#C8C6C5'},卡其:{name:'卡其',hex:'#938C6E'},粉紅:{name:'粉紅',hex:'#E3B7C4'},灰:{name:'灰',hex:'#9A9999'},綠:{name:'綠',hex:'#47705F'},白:{name:'白',hex:'#EEEFF1'},常春藤綠:{name:'墨綠',hex:'#3F4E3F'},藏青:{name:'藏青',hex:'#2C2C49'},酒紅:{name:'酒紅',hex:'#500F14'},深棕:{name:'咖啡',hex:'#3F2411'},米白:{name:'淺黃',hex:'#DACFB1'},混灰:{name:'灰',hex:'#BDC1CC'},黑:{name:'黑',hex:'#292929'},酸洗藍:{name:'灰藍',hex:'#7A8BA4'}};
  try{return {...defaults,...JSON.parse(localStorage.getItem('jiwu.odm.colorPreferences.v1')||'{}')};}catch{return defaults;}
 }
 function launchTalkingRememberColors(options){
@@ -4762,6 +4763,59 @@ function launchTalkingFillCodes(item,codes,prefs){
   // Never move a picture or a source URL between products.
   options.colorPresentation={...options.colorPresentation,[color]:{...saved,name,hex}};
   for(const row of rows){row.colorHex=hex;row.colorLabel=name;}
+ }
+}
+// Match what the user saw before editing. Colour IDs identify SKUs and stay unchanged.
+function launchTalkingPairKey(name,hex){
+ const label=String(name??'').normalize('NFKC').trim(),code=launchTalkingColorHex(hex);
+ return label&&code?JSON.stringify([label,code]):'';
+}
+function launchTalkingSyncColorEdits(group,source,forms){
+ if(!launchTalkingApparelURL(source?.url))return;
+ const edits=new Map();
+ for(const form of forms){
+  for(const field of form.querySelectorAll('input[data-talking-photo-color][data-manual="1"]')){
+   const before=launchTalkingParsePhotoColor(field.dataset.initialColor,'',true);
+   const key=launchTalkingPairKey(before?.name,before?.hex);
+   if(!key)continue;
+   const after=launchTalkingParsePhotoColor(field.value,before.name,false);
+   const next=launchTalkingPairKey(after?.name,after?.hex);
+   if(!next||next===key)continue;
+   // Conflicting edits to the same pair have no safe automatic replacement.
+   if(edits.has(key)&&edits.get(key)?.key!==next)edits.set(key,null);
+   else edits.set(key,{...after,key:next});
+  }
+ }
+ if(!edits.size)return;
+ const prefs=launchTalkingColorPreferences();
+ for(const item of group.items){
+  if(!launchTalkingApparelURL(item.url)||!!item.isDraft!==!!source.isDraft)continue;
+  const options=item.apparelOptions;
+  if(options?.variants?.length){
+   const colors=launchTalkingColors(options);
+   for(const color of colors){
+    const style=options.colorPresentation?.[color];
+    const rows=options.variants.filter(v=>v.color===color);
+    const known=prefs[launchTalkingColorKey(color)];
+    const name=style?.name||rows.find(v=>v.colorLabel)?.colorLabel||known?.name||color;
+    const hex=launchTalkingStoredHex(options,color,style,known,colors.length>1);
+    const change=edits.get(launchTalkingPairKey(name,hex));
+    if(!change)continue;
+    options.colorPresentation={...options.colorPresentation,[color]:{...style,name:change.name,hex:change.hex}};
+    for(const row of rows){row.colorLabel=change.name;row.colorHex=change.hex;}
+   }
+  }
+  for(const photos of [options?.manualPhotoColors,item.manualPhotoColors]){
+   for(const photo of photos||[]){
+    const change=edits.get(launchTalkingPairKey(photo.name,photo.hex));
+    if(change){photo.name=change.name;photo.hex=change.hex;}
+   }
+  }
+  const cover=item.catalogCover;
+  if(cover?.family){
+   const change=edits.get(launchTalkingPairKey(cover.color,cover.hex));
+   if(change){cover.color=change.name;cover.hex=change.hex;}
+  }
  }
 }
 function launchTalkingShareCodes(group,edited){
@@ -6738,6 +6792,7 @@ async function launchSaveProductPrints(editor){
    group.items[entry.index]=item;
    if(String(previous.price??'')!==String(item.price??''))launchApplyProductPrice(item,item.price);
   }
+  launchTalkingSyncColorEdits(group,group.items[active.index],changes.map(entry=>entry.form));
   launchTalkingShareCodes(group,changes.map(entry=>updates.get(entry)));
   launchMark();
   launchFinishProductEditor(true);
@@ -7128,7 +7183,10 @@ async function launchProcessProductForm(form,index,mode,preparedItems=null){
  else if(f.get('insertPosition')==='front')group.items.unshift(...items);
  else group.items.push(...items);
  if(mode==='multi')launchTalkingImportCodes(group,items);
- else if(mode==='single')launchTalkingShareCodes(group,items);
+ else if(mode==='single'){
+  launchTalkingSyncColorEdits(group,item,[form]);
+  launchTalkingShareCodes(group,items);
+ }
  const canvasIds=group.panels?.[launchPanelIndex]?.productIds;
  if(index<0&&!addingToPrizeGroup&&Array.isArray(canvasIds)){
   const inserted=items.filter(item=>!canvasIds.includes(item.id)&&(addingToLiveCanvas||preparedItems||items.munyuCanvasProductIds?.has(item.id)||items.rakutenCanvasProductIds?.has(item.id)||items.odmCanvasProductIds?.has(item.id)||(drawEdit&&item.visible!==false))).map(item=>item.id);
@@ -16064,7 +16122,7 @@ function launchOdmFormUpdates(editor,product,photoColors){
   const i=row.sourceIndex,old=group.items[i],images=changedPhotos?buckets.get(i):old.images;
   const next={...old,images,format:row.size==='F'?'':row.size};
   const style=product.apparelOptions?.colorPresentation?.[row.color];
-  if(style?.hex)next.catalogCover={family:group.items[entry.index].id,color:row.color,size:row.size,hex:launchTalkingColorHex(style.hex),active:old.catalogCover?.active===true};
+  if(style?.hex)next.catalogCover={family:group.items[entry.index].id,color:style.name||row.colorLabel||row.color,size:row.size,hex:launchTalkingColorHex(style.hex),active:old.catalogCover?.active===true};
   // Keep the original Japanese option suffix for matching saved legacy rows.
   for(const key of ['name','role','kind'])if((product[key]||'')!==(initial[key]||''))next[key]=product[key];
   if(product.japaneseName!==initial.japaneseName){
@@ -16091,6 +16149,7 @@ async function launchSaveOdmForm(form,product){
  catch(error){alert(error.message);return;}
  launchPushUndo();
  for(const [i,item] of updates)group.items[i]=item;
+ launchTalkingSyncColorEdits(group,product,[form]);
  launchMark();
  launchFinishProductEditor(true);
  const saved=await (product.isDraft
@@ -16407,7 +16466,7 @@ function launchLegacyCoverIndex(group,entry){
 function launchCatalogLegacyCovers(group,entry,selected){
  for(const row of entry.odm.apparelOptions.variants){
   const item=group.items[row.sourceIndex],style=launchCatalogColorStyle(entry.odm,row);
-  item.catalogCover={family:group.items[entry.index].id,color:row.color,hex:style.hex,size:row.size,active:row.sourceIndex===selected};
+  item.catalogCover={family:group.items[entry.index].id,color:row.colorLabel||row.color,hex:style.hex,size:row.size,active:row.sourceIndex===selected};
  }
 }
 function launchPrepareCatalogCovers(group){
