@@ -2230,7 +2230,7 @@ function jiwuLaunchSizeDescription(value){
  return original;
 }
 function launchProductSpec(item){
- if(item?.apparelOptions)return launchNormalizeProductSpec(item.size,item.format,item);
+ if(item?.apparelOptions||launchOdmLegacyOption(item))return launchNormalizeProductSpec(item.size,item.format,item);
  const spec=jiwuSplitProductSpec(item?.size,item?.format);
  if(launchKeepSockCentimeters(spec.size,item))return spec;
  const compact=jiwuCompactProductSize(spec.size,item||{});
@@ -4286,17 +4286,16 @@ function launchOdmLegacyOption(item,sourceIndex){
  if(!/^\d{1,22}$/.test(variantId||''))return null;
  const nameSource=String(item.japaneseName).normalize('NFKC').trim();
  const raw=nameSource.includes('/')?nameSource:nameSource+' '+String(item.format||'').normalize('NFKC').trim();
- const match=raw.match(/^(.+?)\s+([^\s/]+)\s*\/\s*([^/]+?)\s*\/\s*(XXXS|XXS|XS|S|M|L|XL|XXL|XXXL|[2-5]XL|F|FREE)$/i);
+ const match=raw.match(/^(.+?)\s+([^\s/]+)\s*\/\s*([^/]+?)\s*\/\s*(XXXS|XXS|XS|S|M|L|XL|XXL|XXXL|[2-5]XL|F|FREE|['’ʼ]?[-‐‑–—ー]+)$/i);
  if(!match)return null;
  const [,title,sourceColor,sourcePosition,token]=match;
- if(!/(?:キャップ|ハット|帽|バッグ|トート|ポーチ|リュック|巾着)(?:\s*[a-z0-9]+サイズ)?$/i.test(title))return null;
- const size=token.toUpperCase().replace(/^FREE$/,'F'),color=launchTalkingColorKey(sourceColor);
+ const size=token.toUpperCase().replace(/^(?:FREE|['’ʼ]?[-‐‑–—ー]+)$/,'F'),color=launchTalkingColorKey(sourceColor);
  const url=launchApparelURLKey(item.url),images=Array.isArray(item.images)?item.images.filter(Boolean):[];
  const variant={variantId,variantKey:JSON.stringify([url,'id',variantId]),color,sourceColor,size,code:item.code||'',sku:item.code||'',
   ...(item.catalogCover?.family&&item.catalogCover.color===color?{colorHex:item.catalogCover.hex}:{}),
   images,image:images[0]||'',url:item.url,original:item.original||'',currency:'JPY',price:item.price||'',actualSize:item.size||'',
   ...(Number.isInteger(sourceIndex)?{sourceIndex}:{})};
- const label=String(item.name||'').replace(/\s*[/／][^/／]+[/／]\s*(?:[a-z0-9]+)\s*$/i,'').trim();
+ const label=String(item.name||'').replace(/\s*[/／][^/／]+[/／]\s*(?:[a-z0-9]+|['’ʼ]?[-‐‑–—ー]*)\s*$/i,'').trim();
  const suffix=[sourceColor,color,/(?:色|灰)$/.test(color)?color:color+'色',color==='煙燻紫'?'煙燻紫灰':'',color==='淺米色'?'米白色':''].find(v=>v&&label.endsWith(v));
  const name=(suffix?label.slice(0,-suffix.length):label).trim().replace(/\s*(?:[SML]\s*(?:尺寸|サイズ|號)|[小中大]尺寸)$/i,'').trim();
  return {...item,name:name||title,japaneseName:title,images,url,format:size==='F'?'':size,
@@ -4334,7 +4333,7 @@ function launchOdmGroupImports(items){
   const prior=out[existing.index],old=prior.apparelOptions;
   const ids=new Set(old.variants.map(v=>v.variantId)),add=options.variants.filter(v=>!ids.has(v.variantId));
   if(!add.length){if(options.variants.some(v=>Number.isInteger(v.sourceIndex)))out.push(item);continue;}
-  if(!existing.split&&base===title&&!/(?:バッグ|キャップ|帽|ハット|ポーチ|リュック|巾着)$/.test(base)&&launchApparelURLKey(prior.url)!==launchApparelURLKey(item.url)){out.push(item);continue;}
+  if(!(old.colors?.length&&options.colors?.length)&&!existing.split&&base===title&&!/(?:バッグ|キャップ|帽|ハット|ポーチ|リュック|巾着)$/.test(base)&&launchApparelURLKey(prior.url)!==launchApparelURLKey(item.url)){out.push(item);continue;}
   const order=['XXXS','XXS','XS','S','M','L','XL','XXL','2XL','XXXL','3XL','4XL','5XL','F'];
   const variants=[...old.variants,...add].sort((a,b)=>order.indexOf(a.size)-order.indexOf(b.size));
   if(variants.length>200||new Set(variants.map(v=>JSON.stringify([v.size,v.color]))).size!==variants.length){out.push(item);continue;}
@@ -4692,11 +4691,11 @@ function launchTalkingBindPhotoRows(form){
 }
 function launchTalkingColorKey(value){
  const key=String(value??'').normalize('NFKC').trim().toLowerCase();
- const aliases=new Map(Object.entries({スモーキーモーブ:'煙燻紫',ライトベージュ:'淺米色',モカ:'摩卡',ライトグレー:'淺灰',ナチュラルホワイト:'自然白',グレー:'灰',ブルー:'藍',ピンク:'粉紅',グリーン:'綠',アッシュ:'淺灰',オフピンク:'淡粉',ヴィンテージナチュラル:'復古米白',ホワイト:'白',white:'白',白色:'白',アイビーグリーン:'常春藤綠',常春藤绿:'常春藤綠',ネイビー:'藏青',navy:'藏青',バーガンディ:'酒紅',burgundy:'酒紅',ダークブラウン:'深棕',ナチュラル:'米白',natural:'米白',ミックスグレー:'混灰',ブラック:'黑',black:'黑',黑色:'黑',黒:'黑',アシッドブルー:'酸洗藍'}));
+ const aliases=new Map(Object.entries({クリーム:'奶油色',イエロー:'黃',スモーキーモーブ:'煙燻紫',ライトベージュ:'淺米色',モカ:'摩卡',ライトグレー:'淺灰',ナチュラルホワイト:'自然白',グレー:'灰',ブルー:'藍',ピンク:'粉紅',グリーン:'綠',アッシュ:'淺灰',オフピンク:'淡粉',ヴィンテージナチュラル:'復古米白',ホワイト:'白',white:'白',白色:'白',アイビーグリーン:'常春藤綠',常春藤绿:'常春藤綠',ネイビー:'藏青',navy:'藏青',バーガンディ:'酒紅',burgundy:'酒紅',ダークブラウン:'深棕',ナチュラル:'米白',natural:'米白',ミックスグレー:'混灰',ブラック:'黑',black:'黑',黑色:'黑',黒:'黑',アシッドブルー:'酸洗藍'}));
  return aliases.get(key)||key;
 }
 function launchTalkingColorPreferences(){
- const defaults={自然白:{name:'自然白',hex:'#F3F0E6'},藍:{name:'藍',hex:'#476896'},煙燻紫:{name:'煙燻紫',hex:'#AD898F'},淺米色:{name:'淺米色',hex:'#C3AD8D'},摩卡:{name:'摩卡',hex:'#8D7166'},淺灰:{name:'淺灰',hex:'#C8C6C5'},卡其:{name:'卡其',hex:'#938C6E'},粉紅:{name:'粉紅',hex:'#E3B7C4'},灰:{name:'灰',hex:'#9A9999'},綠:{name:'綠',hex:'#47705F'},白:{name:'白',hex:'#EEEFF1'},常春藤綠:{name:'墨綠',hex:'#3F4E3F'},藏青:{name:'藏青',hex:'#2C2C49'},酒紅:{name:'酒紅',hex:'#500F14'},深棕:{name:'咖啡',hex:'#3F2411'},米白:{name:'淺黃',hex:'#DACFB1'},混灰:{name:'淺灰',hex:'#BDC1CC'},黑:{name:'黑',hex:'#292929'},酸洗藍:{name:'灰藍',hex:'#7A8BA4'}};
+ const defaults={奶油色:{name:'奶油色',hex:'#F0E7DA'},黃:{name:'黃',hex:'#FBEBAE'},自然白:{name:'自然白',hex:'#F3F0E6'},藍:{name:'藍',hex:'#476896'},煙燻紫:{name:'煙燻紫',hex:'#AD898F'},淺米色:{name:'淺米色',hex:'#C3AD8D'},摩卡:{name:'摩卡',hex:'#8D7166'},淺灰:{name:'淺灰',hex:'#C8C6C5'},卡其:{name:'卡其',hex:'#938C6E'},粉紅:{name:'粉紅',hex:'#E3B7C4'},灰:{name:'灰',hex:'#9A9999'},綠:{name:'綠',hex:'#47705F'},白:{name:'白',hex:'#EEEFF1'},常春藤綠:{name:'墨綠',hex:'#3F4E3F'},藏青:{name:'藏青',hex:'#2C2C49'},酒紅:{name:'酒紅',hex:'#500F14'},深棕:{name:'咖啡',hex:'#3F2411'},米白:{name:'淺黃',hex:'#DACFB1'},混灰:{name:'淺灰',hex:'#BDC1CC'},黑:{name:'黑',hex:'#292929'},酸洗藍:{name:'灰藍',hex:'#7A8BA4'}};
  try{return {...defaults,...JSON.parse(localStorage.getItem('jiwu.odm.colorPreferences.v1')||'{}')};}catch{return defaults;}
 }
 function launchTalkingRememberColors(options){
@@ -4889,7 +4888,10 @@ function launchTalkingRegularFormat(item){
  const options=item?.apparelOptions;
  if(!launchTalkingApparelURL(item?.url)||launchApparelPricePart(options)||!options?.variants?.length)return null;
  if(launchOdmFreeSize(item))return '';
- if(!options.variants.some(launchTalkingIsXXL))return null;
+ if(!options.variants.some(launchTalkingIsXXL)){
+  const sizes=options.variants.map(v=>String(v.size||'').trim().toUpperCase()).filter(s=>s&&!/^(?:F|FREE)$/.test(s));
+  return [...new Set(sizes)].join(' ');
+ }
  const sizes=options.variants.filter(row=>!launchTalkingIsXXL(row)).map(row=>String(row.size??'').normalize('NFKC').trim().toUpperCase()).filter(Boolean);
  return sizes.length?[...new Set(sizes)].join(' '):null;
 }
@@ -5047,7 +5049,10 @@ function launchApparelMetadataMerge(next,previous){
 }
 function launchApparelHasField(item,field){const variants=item?.apparelOptions?.variants;return Array.isArray(variants)&&variants.length&&variants.every(variant=>String(variant[field==='code'?'sku':'original']||variant[field]||'').trim());}
 function launchApparelURLKey(value){try{const url=new URL(value),handle=url.pathname.match(/\/products\/([^/]+)/)?.[1];return handle?url.origin+'/products/'+handle:url.origin+url.pathname;}catch{return '';}}
-function launchNormalizeProductSpec(size,format,item={}){if(item.apparelOptions)return {format:launchTalkingRegularFormat(item)??String(format??'').trim(),size:launchApparelCleanDimensions(size)};const spec=jiwuSplitProductSpec(size,format);return {format:spec.format,size:(productInfoIsBibisamaSockURL(item.url)||productInfoIsNintendoSock(item))?productInfoNormalizeEnteredSize(spec.size,item.url,item):launchFormatProductSize(spec.size,item)};}
+function launchNormalizeProductSpec(size,format,item={}){
+ const legacy=launchOdmLegacyOption(item);
+ if(legacy)return {format:legacy.format,size:launchApparelCleanDimensions(size)};
+ if(item.apparelOptions)return {format:launchTalkingRegularFormat(item)??String(format??'').trim(),size:launchApparelCleanDimensions(size)};const spec=jiwuSplitProductSpec(size,format);return {format:spec.format,size:(productInfoIsBibisamaSockURL(item.url)||productInfoIsNintendoSock(item))?productInfoNormalizeEnteredSize(spec.size,item.url,item):launchFormatProductSize(spec.size,item)};}
 // Compact physical measurements only; preserve unsupported specifications for the existing formatter.
 function jiwuCompactProductSize(value,item={}){
  const original=String(value??'').trim();if(!original)return '';
@@ -16063,7 +16068,7 @@ function launchOdmFormUpdates(editor,product,photoColors){
   // Keep the original Japanese option suffix for matching saved legacy rows.
   for(const key of ['name','role','kind'])if((product[key]||'')!==(initial[key]||''))next[key]=product[key];
   if(product.japaneseName!==initial.japaneseName){
-   const suffix=String(old.japaneseName).normalize('NFKC').trim().match(/\s+[^\s/]+\s*\/\s*[^/]+\s*\/\s*[a-z0-9]+$/i);
+   const suffix=String(old.japaneseName).normalize('NFKC').trim().match(/\s+[^\s/]+\s*\/\s*[^/]+\s*\/\s*(?:[a-z0-9]+|['’ʼ]?[-‐‑–—ー]+)$/i);
    next.japaneseName=product.japaneseName+(suffix?.[0]||'');
   }
   if(i===index)for(const key of ['url','code','price','original','size','note']){
