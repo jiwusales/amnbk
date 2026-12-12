@@ -46,7 +46,9 @@ export function createImageEditBridge({onSource,onError,onApplied},root=window){
    ready();return;
   }
   if(data.type==='jiwu-image-edit-upload-start-ack'){
-   if(pendingUpload){const resolve=pendingUpload;pendingUpload=null;resolve(data.accepted===true?{confirmed:data.confirmApply===true}:false);}
+   if(pendingUpload){const resolve=pendingUpload;pendingUpload=null;resolve(data.accepted===true?{
+    confirmed:data.confirmApply===true,lan:data.lanUpload===true&&parentOrigin==='http://kidm4.local:7791'
+   }:false);}
    return;
   }
   if(data.type==='jiwu-image-edit-ack'){
@@ -77,10 +79,34 @@ export function createImageEditBridge({onSource,onError,onApplied},root=window){
    const accepted=await new Promise(resolve=>{
     const timeout=setTimeout(()=>{pendingUpload=null;resolve(false);},2500);
     pendingUpload=ok=>{clearTimeout(timeout);resolve(ok);};
-    if(!post('jiwu-image-edit-upload-start',{staged,confirmApply:true}))pendingUpload(false);
+    if(!post('jiwu-image-edit-upload-start',{staged,confirmApply:true,lanUpload:parentOrigin==='http://kidm4.local:7791'}))pendingUpload(false);
    });
    return accepted?Object.freeze({
-    uploading(){return post('jiwu-image-edit-uploading',{},id);},
+    id,
+    uploading(position,total,applyOnly,batchIds){return post('jiwu-image-edit-uploading',{position,total,applyOnly,batchIds},id);},
+    // Only the opener that accepted this exact ticket may upload it on the LAN.
+    // Each attempt has a separate reply port. Neither window passes login details.
+    saveLocal:accepted.lan?({dataUrl,stamp})=>new Promise((resolve,reject)=>{
+     const {port1,port2}=new MessageChannel();
+     let timer;
+     const finish=(url,message)=>{
+      clearTimeout(timer);port1.close();
+      if(url)resolve(url);else reject(Error(message||'區網未確認上傳，請重試。'));
+     };
+     const wait=ms=>{clearTimeout(timer);timer=setTimeout(()=>finish('','區網未回應，已保留暫存，請重試。'),ms);};
+     port1.onmessage=({data})=>{
+      if(data?.started===true){wait(200000);return;}
+      if(data?.setup===true){wait(21*60*1000);return;}
+      const url=data?.url;
+      if(typeof url==='string'&&/^https:\/\/raw\.githubusercontent\.com\/jiwusales\/imgh\/main\/images\/jwimg_\d{8}_\d{6}_[a-f0-9]{40}\.(png|jpg|webp)$/.test(url)&&url.includes('/jwimg_'+stamp+'_'))finish(url);
+      else finish('',typeof data?.error==='string'?data.error.slice(0,180):'');
+     };
+     wait(8000);
+     try{
+      if(opener.closed)throw Error();
+      opener.postMessage({type:'jiwu-image-edit-lan-upload',requestId:id,dataUrl,stamp},parentOrigin,[port2]);
+     }catch{finish('','原商品卡已關閉，請下載備份。');}
+    }):null,
     pending(message){return post('jiwu-image-edit-pending',{message:String(message||'尚未回填').slice(0,180)},id);},
     complete(url){
      if(!accepted.confirmed){

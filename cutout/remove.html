@@ -624,7 +624,7 @@ button:disabled{opacity:.52;cursor:not-allowed}
 <script type="module">
 
 import{removeBackground,preload}from'https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.7.0/+esm';
-import{createImageEditBridge}from'./image-edit-bridge.js?v=20261212-github-m4-1';
+import{createImageEditBridge}from'./image-edit-bridge.js?v=20261212-cutout-speed-1';
 
 const $=id=>document.getElementById(id);
 const canvas=$('editCanvas'),ctx=canvas.getContext('2d',{alpha:true});
@@ -2115,43 +2115,52 @@ function runCutouts(batch){
  for(const entry of batch)entry.uploading=true;
  backgroundCutoutCount++;uploadingStaged=true;paintStagedCutouts();
  backgroundCutoutTail=backgroundCutoutTail.then(async()=>{
-  let success=0,reason='';
+  const applying=[],batchIds=batch.map(entry=>entry.ticket.id);
+  let success=0,reason='',uploadError='';
+  const explain=error=>['TypeError','NetworkError','TimeoutError','AbortError'].includes(error?.name)?
+   '無法連上後台。':String(error?.message||'回填失敗').slice(0,100);
+  function keep(entry,message){
+   entry.failed=true;entry.uploading=false;
+   reason=message;entry.ticket.pending(message);paintStagedCutouts();
+  }
+  async function apply(entry){
+   try{
+    // Keep the URL on the staged entry until the form acknowledges it.
+    await entry.ticket.complete(entry.url);
+    const pos=stagedCutouts.indexOf(entry);
+    if(pos>=0)stagedCutouts.splice(pos,1);
+    entry.uploading=false;success++;paintStagedCutouts();
+   }catch(error){keep(entry,explain(error));}
+  }
   try{
-   const ready=batch.filter(entry=>entry.ticket.uploading());
-   const pending=ready.filter(entry=>!entry.url);
-   if(pending.length){
+   // M4 serializes GitHub writes. Send the next image as soon as the previous
+   // write returns, without waiting for the product form's separate receipt.
+   for(const [index,entry] of batch.entries()){
+    if(uploadError&&!entry.url){keep(entry,uploadError);continue;}
     try{
-     $('status').textContent='正在透過 M4 上傳 '+pending.length+' 張圖片。';
-     const results=await window.jiwuTools.saveProductImages(pending,(i,saved)=>{
-      pending[i].url=saved.url;
-      $('status').textContent='GitHub 已收到 '+(i+1)+'／'+pending.length+' 張。';
-     });
-     reason=results.error||'';
-    }catch(error){reason=error?.message||'GitHub 上傳未完成。';}
-   }
-   const uploadError=reason;
-   for(const entry of batch){
-    try{
-     if(!ready.includes(entry))throw Error('原商品卡已關閉，請先下載備份。');
-     if(!entry.url)throw Error(uploadError||'GitHub 上傳未完成。');
-     await entry.ticket.complete(entry.url);
-     // The originating product form has acknowledged this exact URL.
-     const pos=stagedCutouts.indexOf(entry);
-     if(pos>=0)stagedCutouts.splice(pos,1);
-     success++;
+     if(!window.jiwuTools?.authenticated)throw Error('請重新登入');
+     if(!entry.ticket.uploading(index+1,batch.length,!!entry.url,index===0?batchIds:undefined))throw Error('原商品卡已關閉，請先下載備份。');
+     const step=(index+1)+'／'+batch.length;
+     $('status').textContent=(entry.url?'回填中 ':entry.ticket.saveLocal?'區網上傳中 ':'上傳中 ')+step+'，已回填 '+success+' 張。';
+     if(!entry.url){
+      if(entry.ticket.saveLocal)entry.url=await entry.ticket.saveLocal(entry);
+      else{
+       const results=await window.jiwuTools.saveProductImages([entry]);
+       if(!results[0])throw Error(results.error||'GitHub 上傳未完成。');
+       entry.url=results[0];
+      }
+     }
+     applying.push(apply(entry));
     }catch(error){
-     entry.failed=true;
-     const message=['TypeError','NetworkError','TimeoutError','AbortError'].includes(error?.name)?
-      '無法連上後台。':String(error?.message||'回填失敗').slice(0,100);
-     reason=message;
-     entry.ticket.pending(message);
-    }finally{entry.uploading=false;paintStagedCutouts();}
+     uploadError=explain(error);keep(entry,uploadError);
+    }
    }
+   await Promise.all(applying);
   }finally{
    backgroundCutoutCount--;uploadingStaged=backgroundCutoutCount>0;paintStagedCutouts();
    const left=batch.length-success;
    $('status').textContent='已回填 '+success+'/'+batch.length+' 張。'+
-    (left?'保留 '+left+' 張，可重試或下載備份。'+reason:'請回商品卡按「確定」儲存。');
+    (left?'保留 '+left+' 張，可重試或下載備份。'+(uploadError||reason):'請回商品卡按「確定」儲存。');
   }
  });
 }

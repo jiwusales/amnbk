@@ -4008,10 +4008,10 @@ async function launchSaveClick(options={}){
 }
 const launchMoveProgressJobs=new Map();
 let launchMoveProgressTimer;
-function launchMoveProgress(id,name,state,error='',action='下架'){if(state==='失敗')error=window.jiwuShortFailureReason(error);
+function launchMoveProgress(id,name,state,error='',action='下架',cutout=null){if(state==='失敗')error=window.jiwuShortFailureReason(error);
  const previous=launchMoveProgressJobs.get(id);
  const terminal=['完成','失敗'].includes(state),restarting=previous?.state==='失敗'&&!terminal;
- const job={name,state,error,action,start:restarting?Date.now():previous?.start||Date.now(),end:terminal?Date.now():null};
+ const job={name,state,error,action,cutout,start:restarting?Date.now():previous?.start||Date.now(),end:terminal?Date.now():null};
  launchMoveProgressJobs.set(id,job);
  launchPaintMoveProgress();
  if([...launchMoveProgressJobs.values()].some(job=>!['完成','失敗'].includes(job.state))){if(!launchMoveProgressTimer)launchMoveProgressTimer=setInterval(launchPaintMoveProgress,1000);}else{clearInterval(launchMoveProgressTimer);launchMoveProgressTimer=null;}
@@ -4022,7 +4022,7 @@ function launchPaintMoveProgress(){
  if(!launchMoveProgressJobs.size){box?.remove();clearInterval(launchMoveProgressTimer);launchMoveProgressTimer=null;return;}
  if(!box){box=document.createElement('div');box.id='launchMoveProgress';box.setAttribute('role','status');box.style.cssText='position:fixed;left:16px;bottom:85px;z-index:10020;width:min(240px,85vw);max-height:50vh;overflow:auto';document.body.appendChild(box);}
  const host=document.querySelector('dialog[open]')||document.body;if(box.parentElement!==host)host.appendChild(box);
- box.innerHTML=[...launchMoveProgressJobs].map(([id,j])=>`<div class="saveProgressJob" data-progress-id="${esc(id)}"><button type="button" class="saveProgressStep" ${j.state==='失敗'?'onclick="backendRestoreFailedDialog(this.parentElement.dataset.progressId)"':''} title="${esc(j.error||'')}">${esc(j.action)}</button><progress class="saveProgressBar" aria-label="${esc(j.action)}${esc(j.state)}" ${j.state==='完成'?'max="1" value="1"':j.state==='失敗'?'max="1" value="0"':''}></progress><div class="saveProgressTime ${j.state==='失敗'?'saveProgressFailed':''}">${esc(j.state)} · ${Math.floor(((j.end||Date.now())-j.start)/1000)}秒${j.state==='失敗'&&backendFailedRetries.has(id)?` <button type="button" class="saveProgressRetry" onclick="backendRetryFailedWrite(this.closest('.saveProgressJob').dataset.progressId)">重試</button>`:''}${typeof inventoryAvailabilityBatch!=='undefined'&&inventoryAvailabilityBatch?.id===id&&!['完成','失敗'].includes(j.state)?` <button type="button" class="saveProgressStop" onclick="stopInventoryAvailabilityBatch()" ${inventoryAvailabilityBatch.stop?'disabled':''}>${inventoryAvailabilityBatch.stop?'停止中':'停止檢查'}</button>`:''}${j.state==='失敗'?` <button type="button" class="saveProgressClose" aria-label="關閉失敗提示" data-id="${esc(id)}" onclick="launchMoveProgressJobs.delete(this.dataset.id);backendDiscardFailedDialog(this.dataset.id);launchPaintMoveProgress()">×</button>`:''}</div>${j.state==='失敗'&&j.error?`<div class="saveProgressError" style="font-size:10px;line-height:1.4;color:#b54b58;white-space:normal;overflow-wrap:anywhere;margin-top:4px">${esc(j.error)}</div>`:''}</div>`).join('');
+ box.innerHTML=[...launchMoveProgressJobs].map(([id,j])=>`<div class="saveProgressJob" data-progress-id="${esc(id)}"><button type="button" class="saveProgressStep" ${j.state==='失敗'?'onclick="backendRestoreFailedDialog(this.parentElement.dataset.progressId)"':''} title="${esc(j.error||'')}">${esc(j.action)}</button>${j.cutout?`<div class="cutoutBatchCount">已回填 ${j.cutout.done}/${j.cutout.total}</div>`:''}<progress class="saveProgressBar" aria-label="${esc(j.action)}${esc(j.state)}" ${j.cutout?`max="${j.cutout.total}" value="${j.cutout.done}"`:j.state==='完成'?'max="1" value="1"':j.state==='失敗'?'max="1" value="0"':''}></progress><div class="saveProgressTime ${j.state==='失敗'?'saveProgressFailed':''}">${esc(j.state)} · ${Math.floor(((j.end||Date.now())-j.start)/1000)}秒${j.state==='失敗'&&backendFailedRetries.has(id)?` <button type="button" class="saveProgressRetry" onclick="backendRetryFailedWrite(this.closest('.saveProgressJob').dataset.progressId)">重試</button>`:''}${typeof inventoryAvailabilityBatch!=='undefined'&&inventoryAvailabilityBatch?.id===id&&!['完成','失敗'].includes(j.state)?` <button type="button" class="saveProgressStop" onclick="stopInventoryAvailabilityBatch()" ${inventoryAvailabilityBatch.stop?'disabled':''}>${inventoryAvailabilityBatch.stop?'停止中':'停止檢查'}</button>`:''}${j.state==='失敗'?` <button type="button" class="saveProgressClose" aria-label="關閉失敗提示" data-id="${esc(id)}" onclick="launchMoveProgressJobs.delete(this.dataset.id);backendDiscardFailedDialog(this.dataset.id);launchPaintMoveProgress()">×</button>`:''}</div>${j.state==='失敗'&&j.error?`<div class="saveProgressError" style="font-size:10px;line-height:1.4;color:#b54b58;white-space:normal;overflow-wrap:anywhere;margin-top:4px">${esc(j.error)}</div>`:''}</div>`).join('');
 }
 function launchMove(status){
  if(['已收單','最新開團'].includes(status)&&launchCurrent){
@@ -5525,6 +5525,46 @@ window.addEventListener('message',event=>{
  if(!saved||event.source!==saved.editor||event.origin!==saved.origin||data.url!==saved.url||Date.now()>=saved.expires||!saved.valid())return;
  saved.editor.postMessage({type:'jiwu-image-edit-ack',requestId:data.requestId,url:saved.url,applied:true},saved.origin);
 });
+// A paired print editor owns both forms. Keep one clock and one progress bar
+// per upload, even if the user switches tabs or adds more staged images.
+const launchCutoutBatches=new WeakMap();
+function launchBeginCutoutBatch(owner,batchKey,current,ids,legacyBatch){
+ const previous=launchCutoutBatches.get(owner);
+ if(previous?.pending.size)return;
+ const forms=owner.entries&&Array.isArray(owner.entries)?owner.entries.map(entry=>entry.form):[owner];
+ const available=new Set(forms.flatMap(form=>[...(form?.jiwuCutoutUploads||[])].map(key=>launchBackgroundCutoutJobs.get(key))).filter(Boolean));
+ let members;
+ if(Array.isArray(ids)&&ids.length<=40){
+  members=new Set(ids.map(id=>typeof id==='string'?'cutout-'+id:'').filter(id=>available.has(id)));
+ }else if(legacyBatch)members=available;
+ else members=new Set([current]);
+ if(!members.has(current))return;
+ const id='cutout-batch-'+batchKey;
+ if(previous){
+  launchCutoutBatches.delete(owner);
+  launchMoveProgressJobs.delete(id);
+ }
+ if(members.size<2&&!previous?.members.has(current))return;
+ const batch={id,members,pending:new Set(members),done:0};
+ launchCutoutBatches.set(owner,batch);
+ launchShowCutoutBatch(batch);
+}
+function launchShowCutoutBatch(batch){
+ const {id,done}=batch,total=batch.members.size;
+ const state=batch.pending.size?'上傳中':done===total?'完成':'失敗';
+ const message=state==='失敗'?'還有 '+(total-done)+' 張未回填，請回工具箱確認。':'';
+ launchMoveProgress(id,'',state,message,'去背上傳',{done,total});
+}
+function launchSettleCutoutBatch(owner,id,ok,removed=false){
+ const batch=launchCutoutBatches.get(owner);
+ if(!batch?.members.has(id))return false;
+ if(batch.pending.delete(id)){
+  if(ok)batch.done++;
+  launchShowCutoutBatch(batch);
+ }
+ if(removed&&!batch.pending.size&&launchMoveProgressJobs.delete(batch.id))launchPaintMoveProgress();
+ return true;
+}
 const launchCutoutBatchKeys=new WeakMap();
 let launchProductCutoutSessionId='';
 function launchCutoutFormSignature(form){return JSON.stringify([...new FormData(form).entries()]);}
@@ -5600,7 +5640,7 @@ function launchProductImageCutout(button){
  if(previous&&!previous.done&&!previous.canceled)previous.cancel('已關閉工具箱，保留原圖。');
  const tool=new URL('https://jiwusales.github.io/amnbk/cutout/remove.html');
  const requestId=typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,'0')).join('');
- tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,v:'20261212-github-m4-1'}).toString();
+ tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,v:'20261212-cutout-speed-1'}).toString();
  // Navigate the previous tool window directly, including on the LAN origin.
  let editor=launchProductCutoutWindow;
  const session=launchProductCutoutSessionId;
@@ -5654,7 +5694,9 @@ function launchProductImageCutout(button){
    const key=uploadKey;
    const accepted=active()&&job.ready&&!launchBackgroundCutoutJobs.has(key);
    const confirmApply=data.confirmApply===true;
-   editor.postMessage({type:'jiwu-image-edit-upload-start-ack',requestId,accepted,confirmApply:true},tool.origin);
+   const lanSession=accepted&&confirmApply&&data.lanUpload===true&&location.origin==='http://kidm4.local:7791'&&
+    new URL(API_URL,location.href).origin===location.origin?authToken:'';
+   editor.postMessage({type:'jiwu-image-edit-upload-start-ack',requestId,accepted,confirmApply:true,lanUpload:!!lanSession},tool.origin);
    if(!accepted)return;
    job.done=true;cleanup();
    launchProductCutoutSessionId=requestId;
@@ -5663,7 +5705,7 @@ function launchProductImageCutout(button){
    if(print)button.dataset.printStaged=staged?'1':'0';
    launchProductImageCutoutStatus(box,print?launchPrintUploadMessage(print):staged?'這張圖已暫存，可接著去背其他圖片。':'這張圖已排入背景上傳，可以接著去背其他圖片。');
    const pending=new AbortController(),progressId='cutout-'+requestId;
-   let timeout,closedCheck;
+   let timeout,closedCheck,batchStep='';
    const finish=(ok,message='',removed=false)=>{
     if(!launchBackgroundCutoutJobs.has(key))return;
     delete row.jiwuDetachCutout;
@@ -5674,7 +5716,9 @@ function launchProductImageCutout(button){
     delete button.dataset.cutoutRetry;
     if(confirmApply&&!print&&!removed&&!form.jiwuImageCutouts?.size&&box.isConnected){
      const retry=box.querySelector('[data-cutout-retry]');
-     launchProductImageCutoutStatus(box,retry?launchCutoutRetryMessage:ok?'圖片已回填，按確定套用。':message,!!retry||!ok);
+     const left=form.jiwuCutoutUploads?.size;
+     const text=left?'還有 '+left+' 張待回填。':'圖片已回填，按確定套用。';
+     launchProductImageCutoutStatus(box,retry?launchCutoutRetryMessage:ok?text:message,!!retry||!ok);
     }
     if(print&&launchPrintCutoutOpen(form)){
      launchPrintUploadSummary(print);
@@ -5687,13 +5731,15 @@ function launchProductImageCutout(button){
        launchProductImageCutoutStatus(other,pending?launchPrintUploadMessage(print):ok?'圖片已回填，按確定一起儲存。':'');
      }
     }
+    receipt=null;
+    const combined=launchSettleCutoutBatch(batchOwner,progressId,ok,removed);
     if(removed){
      if(launchMoveProgressJobs.delete(progressId))launchPaintMoveProgress();
      return;
     }
     if(button.isConnected||print&&form.contains(button)){button.textContent='去背';button.disabled=!!form.jiwuImageCutouts?.size||!launchProductImageToolSource(input.value);}
-    launchMoveProgress(progressId,target.name,ok?'完成':'失敗',message,'去背上傳');
-    if(ok&&(!print||!launchPrintUploadCount(print)))launchCompletionToast(target.name+(print||form.isConnected&&(!dialog||dialog.open)?'：圖片已回填，按確定套用':'：圖片已回填，請按 SAVE 儲存'));
+    if(!combined)launchMoveProgress(progressId,target.name,ok?'完成':'失敗',message,'去背上傳');
+    if(ok&&!(print?launchPrintUploadCount(print):form.jiwuCutoutUploads?.size))launchCompletionToast(target.name+(print||form.isConnected&&(!dialog||dialog.open)?'：圖片已回填，按確定套用':'：圖片已回填，請按 SAVE 儲存'));
    };
    row.jiwuDetachCutout=()=>finish(false,'',true);
    launchBackgroundCutoutJobs.set(key,progressId);
@@ -5715,6 +5761,7 @@ function launchProductImageCutout(button){
     }
    };
    const retain=message=>{
+    launchSettleCutoutBatch(batchOwner,progressId,false);
     button.dataset.cutoutRetry='1';
     if(print)button.dataset.printStaged='1';
     button.textContent='已暫存';button.disabled=true;
@@ -5723,17 +5770,62 @@ function launchProductImageCutout(button){
     const reason=typeof message==='string'?message.trim().slice(0,180):'';
     report((reason?reason+' ':'')+launchCutoutRetryMessage,true);
    };
+   // Only upload a new image for this accepted cutout. The tool cannot choose
+   // an API action, a replacement path, a session or an authorization value.
+   let sending=false,receipt=null;
+   async function saveOnLan(data,port){
+    if(!port)return;
+    const {stamp,dataUrl}=data;
+    const fail=error=>port.postMessage({error});
+    try{
+     if(!lanSession||lanSession!==authToken||pending.signal.aborted||sending||
+        !launchBackgroundCutoutJobs.has(key)||!button.dataset.cutoutUploading||
+        !form.contains(row)||!row.contains(input)||input.value.trim()!==inputValue||
+        launchCurrent?.id!==groupId||(print?!launchPrintCutoutOpen(form)||launchProductFormURL(form)!==productURL:
+         !fallbackTarget&&(!form.isConnected||dialog&&!dialog.open))){
+      fail('商品或登入狀態已變更，請先下載備份。');return;
+     }
+     if(typeof stamp!=='string'||!/^20\d{6}_\d{6}$/.test(stamp)||
+        typeof dataUrl!=='string'||dataUrl.length>14*1024*1024||
+        !/^data:image\/(?:png|jpe?g|webp);base64,/i.test(dataUrl)){
+      fail('圖片格式或大小不正確。');return;
+     }
+     if(receipt&&receipt.stamp===stamp&&receipt.dataUrl===dataUrl){
+      port.postMessage({url:receipt.url});return;
+     }
+     sending=true;
+     try{
+      port.postMessage({started:true});
+      const urls=await launchGitHubImages([dataUrl],{stamps:[stamp],onSetup:()=>port.postMessage({setup:true})});
+      if(!launchCutoutGitHubURL(urls[0],null))throw Error('圖庫未確認上傳。');
+      receipt={stamp,dataUrl,url:urls[0]};
+      port.postMessage({url:receipt.url});
+     }catch(error){
+      fail(error?.name==='Error'?String(error.message).slice(0,180):'區網上傳未完成，請重試。');
+     }finally{sending=false;}
+    }finally{port.close();}
+   }
    if(!staged)launchMoveProgress(progressId,target.name,'傳送中','','去背上傳');
    window.addEventListener('message',event=>{
     const data=event.data;
     if(event.source!==editor||event.origin!==tool.origin||data?.requestId!==requestId)return;
+    if(data.type==='jiwu-image-edit-lan-upload'){
+     if(lanSession)void saveOnLan(data,event.ports[0]);
+     return;
+    }
     if(confirmApply&&data.type==='jiwu-image-edit-pending'){retain(data.message);return;}
     if((staged||confirmApply)&&data.type==='jiwu-image-edit-uploading'){
      const retry=button.dataset.cutoutRetry==='1';
      delete button.dataset.cutoutRetry;delete button.dataset.printStaged;
-     renew(20);button.textContent='上傳中…';
+     const {position,total}=data;
+     if(position===1||position===undefined)launchBeginCutoutBatch(batchOwner,batchKey,progressId,data.batchIds,staged&&position===undefined);
+     batchStep=Number.isInteger(position)&&Number.isInteger(total)&&position>=1&&position<=total&&total>1&&total<=40?' '+position+'/'+total:'';
+     renew(25);button.textContent=data.applyOnly?'回填中…':'上傳中…';
      if(retry)report(print?launchPrintUploadMessage(print):box.querySelector('[data-cutout-retry]')?launchCutoutRetryMessage:'圖片上傳中…');
-     launchMoveProgress(progressId,target.name,'傳送中','','去背上傳');return;
+     const state=data.applyOnly?'回填中':'傳送中';
+     if(!launchCutoutBatches.get(batchOwner)?.members.has(progressId))launchMoveProgress(progressId,target.name,state,'','去背上傳');
+     if(batchStep)report((data.applyOnly?'正在回填':'正在上傳')+batchStep+'，完成後請按確定。');
+     return;
     }
     if(data.type==='jiwu-image-edit-error'){finish(false,data.message||'上傳失敗，已保留原圖');return;}
     if(data.type!=='jiwu-image-edit-result')return;
@@ -5746,6 +5838,7 @@ function launchProductImageCutout(button){
      else finish(false,message);
     };
     const output=launchProductImageToolSource(data.url);
+    if(lanSession&&(!receipt||receipt.url!==data.url)){reject('區網尚未確認這張圖片，請重試。');return;}
     if(!output||!output.startsWith('https:')||(confirmApply&&!launchCutoutGitHubURL(data.url,null))){reject('上傳未回傳有效圖片網址，已保留原圖');return;}
     const currentForm=print?launchPrintCutoutOpen(form)&&launchProductFormURL(form)===productURL:
      form.isConnected&&row.isConnected&&input.isConnected&&(!dialog||dialog.open);
@@ -6025,7 +6118,7 @@ const launchGitHubImages=(()=>{
     try{saved=await save();}
     catch(error){
      if(error?.code!=='GITHUB_SETUP'||prompted)throw error;
-     check();prompted=true;
+     check();prompted=true;options.onSetup?.();
      saved=await save(await setup());
     }
     urls[i]=saved.url;urls.details[i]=saved;
@@ -6445,7 +6538,8 @@ function launchPrintUploadSummary(editor){
 const launchCutoutRetryMessage='圖片已保留暫存，請回工具箱重試上傳或清除暫存。';
 function launchPrintUploadMessage(editor){
  if(editor.entries.some(entry=>entry.form?.querySelector('[data-cutout-retry]')))return launchCutoutRetryMessage;
- const staged=editor.entries.some(entry=>entry.form?.querySelector('[data-print-staged="1"]'));
+ const uploading=editor.entries.some(entry=>entry.form?.querySelector('[data-cutout-uploading="1"]:not([data-print-staged="1"])'));
+ const staged=!uploading&&editor.entries.some(entry=>entry.form?.querySelector('[data-print-staged="1"]'));
  return staged?'可切換大圖、小圖繼續去背。請在工具箱按「上傳暫存並回填」，兩邊都回填後再按確定。':'圖片上傳中，可切換大圖、小圖。兩邊都回填後再按確定。';
 }
 function launchPrintBusy(form,switching=false){
