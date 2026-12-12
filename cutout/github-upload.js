@@ -1,105 +1,61 @@
-import {putImage} from './github-api.js?v=20261212-github-direct-1';
+// KidM4 keeps the private key. Do not accept a replacement key from the opener.
+const spki='MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAiUS1EpBq7cRZomW63Yvam0R3qQOI/xAOlMcxMmlhcTxTC4HVO51hS+XuVapN+32P5VaTS53cG7R4aTI36FfVEZpM8+Ev+SSfhfbEZG8D4nyaZoBHbKiASnJgLikI2JCgpFhfhxnM6EzdYm+8Bw4qKBpFqRXlerltHM7LX61E4VSJb1plKzdBrg/AiNzY2aTwwhYolBv9YXETwHMX6p4IsV2uznVfJqnbIRbW3hyX2EzrJ23UzYtfDBtd3rGEwSTmuGkIas1yDZq8/BLe5MHsdgIZtL3Tu9Ei7A6JftgI3qq/i4E7G3+5C7LX65I+zd61mRFgCgrwesRJ5ik8iH6HVPs/oMv6YAjEzC8gKD6jJGh0f7zp3MdiDEDcguc2AKemmk6+o/NfAlJGuHID5vpNQXuqdK90J7eFRVXqR/uX8AvzUZoW6M/DYC8JdGvTIE+vPgotIfJCtWqLPDiAfdSdwbs3KNZkn9V3hOInD5/PVosALHi1IkBv8A4iF0ujknkXAgMBAAE=';
 const $=id=>document.getElementById(id);
 const args=new URLSearchParams(location.hash.slice(1)),id=args.get('id'),source=args.get('source');
 const owner=window.opener;
-let channel,job,token='',idle,controller,limit=0;
-const announce=(msg,bad=false)=>{$('message').textContent=msg;$('message').classList.toggle('bad',bad);};
-function resetIdle(){
- clearTimeout(idle);
- $('state').textContent=token?'已授權 · 僅此視窗':'尚未授權';
- $('forget').hidden=!token;
- if(token)idle=setTimeout(clear,1200000);
-}
-function clear(){
- token='';$('access').value='';
- resetIdle();
- if(job&&!controller){$('login').hidden=false;$('submit').hidden=false;}
-}
-function finish(error=''){
- if(!job)return;
- const count=job.dataUrls.length;
- channel.postMessage({kind:'done',job:job.job,error});
- job=null;controller=null;
- $('photos').replaceChildren();
- $('name').hidden=$('login').hidden=$('submit').hidden=$('cancel').hidden=true;
+const message=(text,bad=false)=>{$('message').textContent=text;$('message').classList.toggle('bad',bad);};
+let port,finished=false;
+function send(data){
+ if(finished||!port)return;
+ finished=true;
  $('access').value='';
- $('heading').textContent=error?'上傳尚未完成':count+' 張已上傳';
- announce(error||'已存入 GitHub。可回原頁繼續操作，保留這個視窗就能接著上傳。',!!error);
- resetIdle();
+ $('login').hidden=true;
+ port.postMessage(data);
+ message(data.kind==='sealed'?'已加密，請回原頁查看上傳結果。':'已取消授權。');
 }
-function shutdown(){
- controller?.abort();
- clear();
- if(job)finish('已取消，尚未完成的圖片可重試。');
- channel?.close();window.close();
-}
-function validInput(m){
- return m&&m.kind==='upload'&&/^[a-f0-9]{32}$/.test(m.job)&&Array.isArray(m.dataUrls)&&m.dataUrls.length>0&&m.dataUrls.length<=40&&m.dataUrls.every(x=>typeof x==='string'&&x.length<=14*1024*1024&&/^data:image\/(?:png|jpe?g|webp);base64,/i.test(x))&&(!(m.options?.path||m.options?.sha)||m.dataUrls.length===1);
-}
-async function save(){
- if(controller||!job)return;
- const credential=token||$('access').value.trim();
+async function submit(){
+ if(!port||finished||$('submit').disabled)return;
+ const value=$('access').value.trim();
  $('access').value='';
- if(!/^github_pat_[A-Za-z0-9_]{40,200}$/.test(credential)){announce('請輸入只授權 imgh 的 GitHub 細部權限權杖。',true);$('access').focus();return;}
- if(limit>Date.now()){finish('GitHub 暫停上傳，請在 '+Math.ceil((limit-Date.now())/1000)+' 秒後重試。');return;}
- $('login').hidden=$('submit').hidden=$('forget').hidden=true;
- clearTimeout(idle);
- const current=job;
- controller=new AbortController();
- const signal=controller.signal;
+ if(!/^github_pat_[A-Za-z0-9_]{40,200}$/.test(value)){
+  message('請輸入只授權 imgh 的 GitHub 細部權限權杖。',true);
+  $('access').focus();return;
+ }
+ $('submit').disabled=true;
  try{
-  for(let i=0;i<current.dataUrls.length;i++){
-   if(signal.aborted)throw Error('已取消。');
-   announce('正在上傳第 '+(i+1)+' 張，共 '+current.dataUrls.length+' 張…');
-   const opts={signal:AbortSignal.any([signal,AbortSignal.timeout(90000)])};
-   const input=current.options||{};
-   if(input.stamps?.[i])opts.stamp=input.stamps[i];
-   if(input.path!=null||input.sha!=null){opts.path=input.path;opts.sha=input.sha;}
-   const result=await putImage(credential,current.dataUrls[i],opts);
-   if(signal.aborted||job!==current)return;
-   channel.postMessage({kind:'saved',job:current.job,i,result});
-   token=credential;
-   if(i<current.dataUrls.length-1)await new Promise(r=>setTimeout(r,1100));
-  }
-  finish();
- }catch(error){
-  if(current!==job)return;
-  if(error.retryAt)limit=error.retryAt;
-  if(error.status===401||error.status===403&&!error.retryAt)clear();
-  const message=signal.aborted?'已取消上傳，請先確認圖片記錄。':typeof error.status==='number'?error.message:'無法連線至 GitHub，請重試。';
-  finish(message);
+  const key=await crypto.subtle.importKey('spki',Uint8Array.from(atob(spki),c=>c.charCodeAt(0)),
+   {name:'RSA-OAEP',hash:'SHA-256'},false,['encrypt']);
+  const bytes=await crypto.subtle.encrypt({name:'RSA-OAEP'},key,new TextEncoder().encode(value));
+  send({kind:'sealed',sealed:btoa(String.fromCharCode(...new Uint8Array(bytes)))});
+ }catch{
+  message('無法加密授權，請用一般瀏覽器重新開啟圖片工具。',true);
+  $('submit').disabled=false;
  }
 }
-function receive({data:m}){
- if(m?.kind==='disconnect'){shutdown();return;}
- if(job||!validInput(m)){channel.postMessage({kind:'done',job:m?.job,error:'上傳作業忙碌或圖片格式不符。'});return;}
- job=m;
- const replace=m.options?.path;
- $('heading').textContent=replace?'覆蓋 1 張圖片':'上傳 '+m.dataUrls.length+' 張圖片';
- $('photos').replaceChildren();
- for(const dataUrl of m.dataUrls){
-  const img=new Image();img.src=dataUrl;img.alt='待上傳圖片';$('photos').append(img);
- }
- $('name').textContent=replace||'';$('name').hidden=!replace;
- $('cancel').hidden=false;$('login').hidden=!!token;
- $('submit').hidden=false;$('submit').textContent=replace?'確認覆蓋':'確認上傳';
- announce('');
- if(token&&!replace){void save();return;}
- channel.postMessage({kind:'focus',job:m.job});
- if(!token)$('access').focus();
-}
-$('cancel').onclick=()=>{controller?.abort();finish('已取消上傳，請保留原圖。');};
-$('forget').onclick=()=>{clear();announce('授權已清除。');};
-$('submit').onclick=save;
-$('access').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();void save();}};
-window.addEventListener('pagehide',()=>{controller?.abort();channel?.close();clear();});
 if(window===window.top&&owner&&/^[a-f0-9]{32}$/.test(id)&&['http://kidm4.local:7791','https://jiwusales.github.io'].includes(source)){
  history.replaceState(null,'',location.pathname+location.search);
  window.addEventListener('message',function connect(event){
-  if(channel||event.source!==owner||event.origin!==source||event.data?.kind!=='jiwu-gh-connect'||event.data.id!==id||!event.ports?.[0])return;
+  if(port||event.source!==owner||event.origin!==source||event.data?.kind!=='jiwu-gh-connect'||event.data.id!==id||!event.ports?.[0])return;
   window.removeEventListener('message',connect);
-  channel=event.ports[0];channel.onmessage=receive;
+  port=event.ports[0];
+  port.onmessage=({data})=>{
+   if(data?.kind==='disconnect'){window.close();return;}
+   if(data?.kind==='upload'){
+    // Previously opened editors still use the retired direct-upload protocol.
+    const error='上傳方式已更新，請保留圖片並重新整理原頁。';
+    $('login').hidden=true;message(error,true);
+    port.postMessage({kind:'done',job:data.job,error});
+   }
+  };
+  if(new URLSearchParams(location.search).get('v')!=='20261212-github-m4-1')return;
+  $('login').hidden=false;
+  message('瀏覽器不會儲存權杖。可在圖片管理頁清除 M4 上的授權。');
+  $('access').focus();
  });
  owner.postMessage({kind:'jiwu-gh-ready',id},source);
- setInterval(()=>{if(owner.closed)shutdown();},2000);
+ $('cancel').onclick=()=>send({kind:'cancel'});
+ $('submit').onclick=submit;
+ $('access').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();void submit();}};
+ window.addEventListener('pagehide',()=>{$('access').value='';port?.close();});
+ setInterval(()=>{if(owner.closed)window.close();},2000);
 }
