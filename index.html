@@ -4594,7 +4594,7 @@ function launchTalkingBindPhotoRows(form){
 }
 function launchTalkingColorKey(value){
  const key=String(value??'').normalize('NFKC').trim().toLowerCase();
- const aliases=new Map(Object.entries({ホワイト:'白',white:'白',白色:'白',アイビーグリーン:'常春藤綠',常春藤绿:'常春藤綠',ネイビー:'藏青',navy:'藏青',バーガンディ:'酒紅',burgundy:'酒紅',ダークブラウン:'深棕',ナチュラル:'米白',natural:'米白',ミックスグレー:'混灰',ブラック:'黑',black:'黑',黑色:'黑',黒:'黑',アシッドブルー:'酸洗藍'}));
+ const aliases=new Map(Object.entries({アッシュ:'淺灰',オフピンク:'淡粉',ヴィンテージナチュラル:'復古米白',ホワイト:'白',white:'白',白色:'白',アイビーグリーン:'常春藤綠',常春藤绿:'常春藤綠',ネイビー:'藏青',navy:'藏青',バーガンディ:'酒紅',burgundy:'酒紅',ダークブラウン:'深棕',ナチュラル:'米白',natural:'米白',ミックスグレー:'混灰',ブラック:'黑',black:'黑',黑色:'黑',黒:'黑',アシッドブルー:'酸洗藍'}));
  return aliases.get(key)||key;
 }
 function launchTalkingColorPreferences(){
@@ -4630,9 +4630,60 @@ function launchTalkingVerifiedHoodieMap(url,colors,mapping){
  }
  return mapping;
 }
+// Match the shop's original colour, independent of print, SKU, display label and photo order.
+function launchTalkingSavedCodes(items){
+ const codes=new Map();
+ for(const item of items){
+  const options=item?.apparelOptions;
+  if(!options?.variants?.length||!launchTalkingApparelURL(item.url))continue;
+  for(const row of options.variants){
+   const color=String(row.color||'').trim(),key=launchTalkingColorKey(color);
+   if(!key)continue;
+   const saved=options.colorPresentation?.[color];
+   const hex=launchTalkingColorHex(saved?.hex)||launchTalkingColorHex(row.colorHex);
+   if(!hex)continue;
+   // Conflicting saved codes don't give a reliable default for an uncoloured card.
+   if(codes.has(key)&&codes.get(key)?.hex!==hex)codes.set(key,null);
+   else codes.set(key,{hex,name:saved?.name||row.colorLabel||color});
+  }
+ }
+ return codes;
+}
+function launchTalkingFillCodes(item,codes,prefs){
+ const options=item?.apparelOptions;
+ if(!options?.variants?.length||!launchTalkingApparelURL(item.url))return;
+ const colors=launchTalkingColors(options);
+ for(const color of colors){
+  const key=launchTalkingColorKey(color),saved=options.colorPresentation?.[color];
+  const rows=options.variants.filter(row=>String(row.color??'').trim()===color);
+  if(launchTalkingColorHex(saved?.hex)||rows.some(row=>launchTalkingColorHex(row.colorHex)))continue;
+  const fallback=colors.length===1&&key==='白'?{name:'白',hex:'#EEEFF1'}:colors.length>1?prefs?.[key]:null;
+  const style=codes.has(key)?codes.get(key):fallback;
+  const hex=launchTalkingColorHex(style?.hex);
+  if(!hex)continue;
+  const name=saved?.name||rows.find(row=>row.colorLabel)?.colorLabel||style.name||color;
+  // Never move a picture or a source URL between products.
+  options.colorPresentation={...options.colorPresentation,[color]:{...saved,name,hex}};
+  for(const row of rows){row.colorHex=hex;row.colorLabel=name;}
+ }
+}
+function launchTalkingShareCodes(group,edited){
+ const codes=launchTalkingSavedCodes(edited);
+ if(!codes.size)return;
+ for(const item of group.items)launchTalkingFillCodes(item,codes);
+}
+function launchTalkingImportCodes(group,items){
+ const codes=launchTalkingSavedCodes(group.items.filter(item=>!items.includes(item)));
+ const prefs=launchTalkingColorPreferences();
+ for(const item of items)launchTalkingFillCodes(item,codes,prefs);
+}
+
 function launchTalkingStoredHex(options,color,saved,remembered,multi){
  const row=options.variants.find(v=>String(v.color??'').trim()===color&&v.colorHex);
- return launchTalkingColorHex(saved?.hex??row?.colorHex??(multi?remembered?.hex:''));
+ const explicit=launchTalkingColorHex(saved?.hex)||launchTalkingColorHex(row?.colorHex);
+ if(explicit)return explicit;
+ if(!multi&&launchTalkingColorKey(color)==='白')return '#EEEFF1';
+ return multi?launchTalkingColorHex(remembered?.hex):'';
 }
 function launchTalkingPaintColors(form,url,options){
  const colors=launchTalkingApparelURL(url)?launchTalkingColors(options):[];
@@ -4643,7 +4694,9 @@ function launchTalkingPaintColors(form,url,options){
   const saved=Object.hasOwn(options.colorPresentation||{},color)?options.colorPresentation[color]:null;
   const remembered=prefs[launchTalkingColorKey(color)];
   const hex=launchTalkingStoredHex(options,color,saved,remembered,colors.length>1);
-  return [color,(saved?.name||remembered?.name||color)+(hex?' '+hex.toLowerCase():'')];
+  const name=saved?.name||options.variants.find(row=>row.color===color&&row.colorLabel)?.colorLabel||
+   (colors.length===1&&launchTalkingColorKey(color)==='白'?'白':remembered?.name||color);
+  return [color,name+(hex?' '+hex.toLowerCase():'')];
  }));
  const mapping=launchTalkingVerifiedHoodieMap(url,colors,launchTalkingPhotoColorMap(options));
  if(old?.key===key){for(const [url,color] of old.mapping)if(!mapping.has(url)&&colors.includes(color))mapping.set(url,color);}
@@ -4667,10 +4720,12 @@ function launchTalkingApplyColors(product,form){
  if(!state||state.key!==launchApparelURLKey(product.url)||!launchTalkingApparelURL(product.url)||!options?.variants)return true;
  const presentation=new Map(Object.entries(options.colorPresentation||{})),prefs=launchTalkingColorPreferences();
  for(const original of state.colors){
-  if(presentation.has(original))continue;
-  const known=prefs[launchTalkingColorKey(original)];
-  const hex=launchTalkingStoredHex(options,original,null,known,state.colors.length>1);
-  if(known||hex)presentation.set(original,{name:known?.name||original,hex});
+  const saved=presentation.get(original),known=prefs[launchTalkingColorKey(original)];
+  if(launchTalkingColorHex(saved?.hex))continue;
+  const hex=launchTalkingStoredHex(options,original,saved,known,state.colors.length>1);
+  const name=saved?.name||options.variants.find(row=>row.color===original&&row.colorLabel)?.colorLabel||
+   (state.colors.length===1&&launchTalkingColorKey(original)==='白'?'白':known?.name||original);
+  if(hex||known&&!saved)presentation.set(original,{...saved,name,hex});
  }
  for(const row of form.querySelectorAll('.launchProductImageRow[data-talking-photo-color]')){
   let color=row.dataset.talkingPhotoColor;const field=row.querySelector('[data-talking-photo-color]'),url=launchSafeURL(row.querySelector('[data-product-image-url]')?.value||'');
@@ -5993,6 +6048,7 @@ async function launchSaveProductPrints(editor){
    group.items[entry.index]=item;
    if(String(previous.price??'')!==String(item.price??''))launchApplyProductPrice(item,item.price);
   }
+  launchTalkingShareCodes(group,changes.map(entry=>updates.get(entry)));
   launchMark();
   launchFinishProductEditor(true);
   const save=group.items[active.index].isDraft
@@ -6376,6 +6432,8 @@ async function launchProcessProductForm(form,index,mode,preparedItems=null){
  if(index>=0)group.items.splice(index,1,...items);
  else if(f.get('insertPosition')==='front')group.items.unshift(...items);
  else group.items.push(...items);
+ if(mode==='multi')launchTalkingImportCodes(group,items);
+ else if(mode==='single')launchTalkingShareCodes(group,items);
  const canvasIds=group.panels?.[launchPanelIndex]?.productIds;
  if(index<0&&!addingToPrizeGroup&&Array.isArray(canvasIds)){
   const inserted=items.filter(item=>!canvasIds.includes(item.id)&&(addingToLiveCanvas||preparedItems||items.munyuCanvasProductIds?.has(item.id)||items.rakutenCanvasProductIds?.has(item.id)||items.odmCanvasProductIds?.has(item.id)||(drawEdit&&item.visible!==false))).map(item=>item.id);
