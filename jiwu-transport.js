@@ -117,7 +117,7 @@
   try{if(prepared.text===null||prepared.length>12*1024*1024)return {retry:false,read:false};data=JSON.parse(prepared.text.replace(/^\uFEFF/,''));}catch{return {retry:false,read:false};}
   if(!data||Array.isArray(data)||typeof data!=='object')return {retry:false,read:false};
   const action=data.action;
-  if(entry.slug==='jiwu-admin-test')return {read:adminReads.has(action),longRead:adminReads.has(action)&&!fastAdminReads.has(action)?(action==='launchAnnouncementPreview'?120000:90000):0,retry:adminReads.has(action)||adminWrites.has(action)&&typeof data.requestId==='string'&&/^[a-zA-Z0-9_-]{16,100}$/.test(data.requestId)};
+  if(entry.slug==='jiwu-admin-test')return {read:adminReads.has(action),longRead:adminReads.has(action)&&!fastAdminReads.has(action)?(action==='launchAnnouncementPreview'?120000:90000):0,retry:adminReads.has(action)||(adminWrites.has(action)||(action==='launchUpload'&&data.host!=='image-library'))&&typeof data.requestId==='string'&&/^[a-zA-Z0-9_-]{16,100}$/.test(data.requestId)};
   if(entry.slug==='jiwu-public')return {read:['cartQuote','publicGroupWork'].includes(action),retry:['cartQuote','publicGroupWork'].includes(action)||action==='webOrder'&&typeof data.requestId==='string'&&/^[a-zA-Z0-9_-]{16,96}$/.test(data.requestId)};
   if(entry.slug==='jiwu-launch-register')return {read:['authLogin','jiwuHelperGroups'].includes(action),retry:['authLogin','jiwuHelperGroups'].includes(action)};
   return {retry:false,read:false};

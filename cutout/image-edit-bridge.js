@@ -19,6 +19,7 @@ export function createImageEditBridge({onSource,onError,onApplied},root=window){
  const opener=root.opener;
  const active=params.get('edit')==='launch'&&/^[A-Za-z0-9_-]{16,128}$/.test(requestId)&&isProductEditorOrigin(parentOrigin)&&!!opener;
  let sourceLoading=false,sourceLoaded=false,resultUrl='',pendingUpload=null;
+ const awaiting=new Map();
  function post(type,extra={},id=requestId){
   if(!active)return false;
   try{if(opener.closed)return false;opener.postMessage({type,requestId:id,...extra},parentOrigin);return true;}catch{return false;}
@@ -31,14 +32,21 @@ export function createImageEditBridge({onSource,onError,onApplied},root=window){
  async function receive(event){
   if(!active||event.origin!==parentOrigin||event.source!==opener)return;
   const data=event.data;
-  if(!data||typeof data!=='object'||data.requestId!==requestId)return;
+  if(!data||typeof data!=='object')return;
+  // Earlier staged images keep their own ticket across print and source switches.
+  if(data.type==='jiwu-image-edit-ack'&&awaiting.has(data.requestId)){
+   const ack=awaiting.get(data.requestId);
+   if(data.url===ack.url&&typeof data.applied==='boolean')ack.finish(data.applied,data.message);
+   return;
+  }
+  if(data.requestId!==requestId)return;
   if(data.type==='jiwu-image-edit-switch'){
    if(sourceLoading||pendingUpload||typeof data.nextRequestId!=='string'||!/^[A-Za-z0-9_-]{16,128}$/.test(data.nextRequestId))return;
    requestId=data.nextRequestId;sourceLoaded=false;resultUrl='';
    ready();return;
   }
   if(data.type==='jiwu-image-edit-upload-start-ack'){
-   if(pendingUpload){const resolve=pendingUpload;pendingUpload=null;resolve(data.accepted===true);}
+   if(pendingUpload){const resolve=pendingUpload;pendingUpload=null;resolve(data.accepted===true?{confirmed:data.confirmApply===true}:false);}
    return;
   }
   if(data.type==='jiwu-image-edit-ack'){
@@ -69,11 +77,29 @@ export function createImageEditBridge({onSource,onError,onApplied},root=window){
    const accepted=await new Promise(resolve=>{
     const timeout=setTimeout(()=>{pendingUpload=null;resolve(false);},2500);
     pendingUpload=ok=>{clearTimeout(timeout);resolve(ok);};
-    if(!post('jiwu-image-edit-upload-start',{staged}))pendingUpload(false);
+    if(!post('jiwu-image-edit-upload-start',{staged,confirmApply:true}))pendingUpload(false);
    });
    return accepted?Object.freeze({
     uploading(){return post('jiwu-image-edit-uploading',{},id);},
-    complete(url){return post('jiwu-image-edit-result',{url},id);},
+    pending(message){return post('jiwu-image-edit-pending',{message:String(message||'尚未回填').slice(0,180)},id);},
+    complete(url){
+     if(!accepted.confirmed){
+      post('jiwu-image-edit-result',{url},id);
+      return Promise.reject(Error('舊版後台未提供回填確認，請先核對商品圖片。'));
+     }
+     return new Promise((resolve,reject)=>{
+      if(awaiting.has(id))return reject(Error('仍在等候回填確認'));
+      const finish=(applied,reason)=>{
+       clearTimeout(timer);
+       awaiting.delete(id);
+       if(applied)resolve();
+       else reject(Error(String(reason||'後台尚未確認回填').slice(0,180)));
+      };
+      const timer=setTimeout(()=>finish(false,'未收到回填確認，重試不會重複上傳。'),6000);
+      awaiting.set(id,{url,finish});
+      if(!post('jiwu-image-edit-result',{url},id))finish(false,'原商品卡已關閉，請下載備份。');
+     });
+    },
     fail(message){return post('jiwu-image-edit-error',{message:String(message||'上傳失敗').slice(0,220)},id);}
    }):null;
   },

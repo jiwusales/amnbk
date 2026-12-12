@@ -3,11 +3,11 @@
 <head>
 <script src="../jiwu-image-gateway.js?v=20261212-public-3"></script>
 <!-- JIWU_FAILOVER:BEGIN -->
-<script id="jiwu-failover-config">window.JIWU_FAILOVER_CONFIG={"primaryOrigin":"https://jiwu-mac-relay.jiwusales.workers.dev","backupOrigin":"https://jiwu-api.eu1.netbird.services","preferredRoute":"primary"};</script>
+<script id="jiwu-failover-config">window.JIWU_FAILOVER_CONFIG={"primaryOrigin":"https://jiwu-mac-relay.jiwusales.workers.dev","backupOrigin":"https://jiwu-api.eu1.netbird.services","preferredRoute":"backup"};</script>
 <script id="jiwu-failover-transport" src="jiwu-transport.js?v=20261107-image-tools-netbird-1"></script>
 <!-- JIWU_FAILOVER:END -->
 <script>try{const t=sessionStorage.getItem('jiwu_image_tools_session');if(t&&Number(t.split('.')[0])>Date.now())document.documentElement.classList.add('tools-restoring');}catch(_){}</script>
-<link rel="stylesheet" href="./shared.css?v=20261208-create-1"><script src="./shared.js?v=20261024-2" defer></script>
+<link rel="stylesheet" href="./shared.css?v=20261208-create-1"><script src="./shared.js?v=20261212-retain-upload-1" defer></script>
 <meta charset="UTF-8">
 <title>圖片去背｜JIWU</title>
 <meta name="jiwu-release" content="20261210-launch-image-bridge">
@@ -437,6 +437,7 @@ button:disabled{opacity:.52;cursor:not-allowed}
  *,*::before,*::after{scroll-behavior:auto!important}
 }
 </style>
+<style>#backupTools{display:grid;grid-template-columns:1fr 1fr;gap:6px;width:100%}#backupTools[hidden]{display:none}</style>
 </head>
 
 <body class="remove-page">
@@ -573,7 +574,7 @@ button:disabled{opacity:.52;cursor:not-allowed}
      </div>
      <button id="stageCutBtn" type="button" hidden disabled aria-keyshortcuts="Meta+S Control+S" title="暫存這張（⌘S / Ctrl+S）">暫存這張</button>
      <button id="uploadStagedBtn" type="button" hidden disabled>全部上傳並回填</button>
-     <button id="discardStagedBtn" type="button" hidden disabled>清除暫存</button>
+     <div id="backupTools" hidden><button id="saveBatchBtn" type="button" hidden>下載備份</button><button id="discardStagedBtn" type="button" hidden disabled>清除暫存</button></div>
      <button id="uploadCutBtn" class="primary" type="button" disabled>上傳去背圖</button>
     </div>
    </section>
@@ -623,7 +624,7 @@ button:disabled{opacity:.52;cursor:not-allowed}
 <script type="module">
 
 import{removeBackground,preload}from'https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.7.0/+esm';
-import{createImageEditBridge}from'./image-edit-bridge.js?v=20261211-background-cutout-batch';
+import{createImageEditBridge}from'./image-edit-bridge.js?v=20261212-retain-upload-1';
 
 const $=id=>document.getElementById(id);
 const canvas=$('editCanvas'),ctx=canvas.getContext('2d',{alpha:true});
@@ -2039,9 +2040,8 @@ function canvasToBlob(c,type,quality){
 
 let backgroundCutoutTail=Promise.resolve(),cutoutHandoffVersion=-1,backgroundCutoutCount=0;
 const stagedCutouts=[];
-let cutoutBatchKey='',stagedBatchKey='',stagingCutout=false,uploadingStaged=false,stagedSourceVersion=-1;
+let cutoutBatchKey='',cutoutSourceUrl='',stagingCutout=false,uploadingStaged=false,stagedSourceVersion=-1;
 function currentStagedCutout(){
- if(stagedBatchKey!==cutoutBatchKey)return null;
  return stagedCutouts.find(entry=>entry.version===loadVersion);
 }
 function paintStagedCutouts(){
@@ -2053,94 +2053,125 @@ function paintStagedCutouts(){
  button.title=button.textContent+'（⌘S / Ctrl+S）';
  button.disabled=!canStage||!finalDataUrl||stagingCutout||
   (entry?entry.uploading||entry.dataUrl===finalDataUrl:cutoutHandoffVersion===loadVersion);
+ const retry=stagedCutouts.some(item=>item.failed);
  $('uploadStagedBtn').hidden=!canStage&&!count&&!uploadingStaged;
- $('uploadStagedBtn').textContent=(uploadingStaged?'上傳中':'上傳暫存並回填')+(count?'（'+count+'）':'');
- $('uploadStagedBtn').disabled=!count||uploadingStaged||stagingCutout;
+ $('uploadStagedBtn').textContent=(uploadingStaged?'上傳中':retry?'重試未回填':'上傳暫存並回填')+(count?'（'+count+'）':'');
+ $('uploadStagedBtn').disabled=!count||uploadingStaged||stagingCutout||!!backgroundCutoutCount;
  $('discardStagedBtn').hidden=!count;
- $('discardStagedBtn').disabled=uploadingStaged||stagingCutout;
+ $('discardStagedBtn').disabled=uploadingStaged||stagingCutout||!!backgroundCutoutCount;
+ $('saveBatchBtn').hidden=!count;
+ $('backupTools').hidden=!count;
+ if(cutoutHandoffVersion===loadVersion)$('uploadCutBtn').disabled=true;
+}
+function sendBackup(entries){
+ const items=entries.map(({sourceUrl,dataUrl,backupPng})=>({sourceUrl,dataUrl:backupPng||dataUrl}));
+ if(!items.length)return;
+ const blob=new Blob([JSON.stringify({format:'jiwu-cutouts-v1',items})],{type:'application/json'});
+ const a=document.createElement('a');
+ a.href=URL.createObjectURL(blob);a.download='jiwu-cutouts-'+items.length+'-'+Date.now()+'.json';
+ document.body.append(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+}
+$('saveBatchBtn').onclick=()=>sendBackup(stagedCutouts);
+function updateCutout(entry,dataUrl){
+ // Backups use the same 600px PNG format even if the user sent a full-size original.
+ entry.backupPng=dataUrl===originalDataUrl&&originalWork?make600Image(originalWork):'';
+ entry.dataUrl=dataUrl;entry.url='';entry.uploadId=crypto.randomUUID();entry.failed=false;
+}
+async function registerCutout(dataUrl,staged){
+ if(stagingCutout||cutoutHandoffVersion===loadVersion)return;
+ if(stagedCutouts.some(item=>item.batchKey!==cutoutBatchKey)){
+  $('status').textContent='請先處理上一張商品卡的暫存，或下載備份再清除。';return;
+ }
+ if(stagedCutouts.length>=40){$('status').textContent='已暫存 40 張，請先上傳這一批。';return;}
+ const entry={version:loadVersion,batchKey:cutoutBatchKey,sourceUrl:cutoutSourceUrl};
+ updateCutout(entry,dataUrl);
+ stagingCutout=true;cutoutHandoffVersion=entry.version;paintStagedCutouts();
+ try{
+  const ticket=await imageEditBridge.backgroundTicket({staged});
+  if(!ticket){
+   if(entry.version===loadVersion){
+    cutoutHandoffVersion=-1;$('uploadCutBtn').disabled=false;
+    $('status').textContent='後台未連線，請先另存成品，再從商品卡開啟去背。';
+   }
+   return;
+  }
+  entry.ticket=ticket;stagedCutouts.push(entry);
+  if(staged&&entry.version===loadVersion)$('status').textContent='已暫存，可回商品卡點下一張去背。';
+  return entry;
+ }finally{stagingCutout=false;paintStagedCutouts();}
 }
 $('stageCutBtn').onclick=async()=>{
  if(!cutoutBatchKey||stagedSourceVersion!==loadVersion||replaceTarget||!finalDataUrl||previewUpdating()||splitUploading||stagingCutout)return;
  const entry=currentStagedCutout();
  if(entry){
   if(entry.uploading||entry.dataUrl===finalDataUrl)return;
-  // Keep the original return ticket and position in the pending batch.
-  entry.dataUrl=finalDataUrl;
-  paintStagedCutouts();
-  $('status').textContent='已覆蓋這張的暫存。';
-  return;
+  updateCutout(entry,finalDataUrl);
+  paintStagedCutouts();$('status').textContent='已覆蓋這張的暫存。';return;
  }
- if(cutoutHandoffVersion===loadVersion)return;
- if(stagedCutouts.length&&stagedBatchKey!==cutoutBatchKey){$('status').textContent='請先上傳或清除上一張商品卡的暫存。';return;}
- if(stagedCutouts.length>=40){$('status').textContent='已暫存 40 張，請先上傳這一批。';return;}
- const version=loadVersion,dataUrl=finalDataUrl;
- stagingCutout=true;cutoutHandoffVersion=version;paintStagedCutouts();
- try{
-  const ticket=await imageEditBridge.backgroundTicket({staged:true});
-  if(!ticket){cutoutHandoffVersion=-1;$('status').textContent='無法暫存，請回後台重新開啟這張圖。';return;}
-  stagedBatchKey=cutoutBatchKey;stagedCutouts.push({ticket,dataUrl,version});
-  if(version===loadVersion){$('uploadCutBtn').disabled=true;$('status').textContent='已暫存，可回商品卡點下一張去背。';}
- }finally{stagingCutout=false;paintStagedCutouts();}
+ await registerCutout(finalDataUrl,true);
 };
-$('uploadStagedBtn').onclick=()=>{
- if(!stagedCutouts.length||uploadingStaged||stagingCutout)return;
- const batch=[...stagedCutouts];
+function runCutouts(batch){
  for(const entry of batch)entry.uploading=true;
- uploadingStaged=true;paintStagedCutouts();
- backgroundCutoutCount++;
+ backgroundCutoutCount++;uploadingStaged=true;paintStagedCutouts();
  backgroundCutoutTail=backgroundCutoutTail.then(async()=>{
-  let success=0;
+  let success=0,reason='';
   try{
    for(const entry of batch){
-    entry.ticket.uploading();
     try{
-     const result=await window.jiwuTools.request('/upload',{dataUrl:entry.dataUrl});
-     if(!result.url)throw Error('上傳未回傳圖片網址');
-     entry.ticket.complete(result.url);success++;
-    }catch(error){entry.ticket.fail(error?.message);}
-    const pos=stagedCutouts.indexOf(entry);
-    if(pos>=0)stagedCutouts.splice(pos,1);
-    paintStagedCutouts();
+     if(!entry.ticket.uploading())throw Error('原商品卡已關閉，請下載備份。');
+     if(!entry.url){
+      const result=await window.jiwuTools.saveProductImage(entry.dataUrl,entry.uploadId);
+      if(!result?.url)throw Error('上傳未回傳圖片網址');
+      entry.url=result.url;
+     }
+     await entry.ticket.complete(entry.url);
+     // The originating product form has acknowledged this exact URL.
+     const pos=stagedCutouts.indexOf(entry);
+     if(pos>=0)stagedCutouts.splice(pos,1);
+     success++;
+    }catch(error){
+     entry.failed=true;
+     const message=['TypeError','NetworkError','TimeoutError','AbortError'].includes(error?.name)?
+      '無法連上後台。':String(error?.message||'回填失敗').slice(0,100);
+     reason=message;
+     entry.ticket.pending(message);
+    }finally{entry.uploading=false;paintStagedCutouts();}
    }
   }finally{
-   uploadingStaged=false;backgroundCutoutCount--;paintStagedCutouts();
-   $('status').textContent='已上傳 '+success+'/'+batch.length+' 張。'+(success<batch.length?'失敗的圖片保留原圖，請回商品卡重試。':'請回商品卡確認回填。');
+   backgroundCutoutCount--;uploadingStaged=backgroundCutoutCount>0;paintStagedCutouts();
+   const left=batch.length-success;
+   $('status').textContent='已回填 '+success+'/'+batch.length+' 張。'+
+    (left?'保留 '+left+' 張，可重試或下載備份。'+reason:'請回商品卡按「確定」儲存。');
   }
  });
+}
+$('uploadStagedBtn').onclick=()=>{
+ if(!stagedCutouts.length||uploadingStaged||stagingCutout||backgroundCutoutCount)return;
+ runCutouts([...stagedCutouts]);
 };
 $('discardStagedBtn').onclick=()=>{
- if(!stagedCutouts.length||uploadingStaged||stagingCutout||!confirm('清除全部暫存的去背結果？原圖不會更動。'))return;
- for(const entry of stagedCutouts.splice(0))entry.ticket.fail('已清除暫存，保留原圖');
+ if(!stagedCutouts.length||uploadingStaged||stagingCutout||backgroundCutoutCount||
+  !confirm('確定清除尚未回填的 '+stagedCutouts.length+' 張去背圖？清除後無法復原，建議先下載備份。'))return;
+ for(const entry of stagedCutouts.splice(0)){
+  if(entry.version===loadVersion)$('stageCutBtn').disabled=true;
+  entry.ticket.fail('已清除暫存，保留原圖');
+ }
  paintStagedCutouts();$('status').textContent='已清除暫存，原圖不變。';
 };
 window.addEventListener('beforeunload',event=>{
- if(!stagedCutouts.length)return;
+ if(!stagedCutouts.length&&!stagingCutout)return;
  event.preventDefault();event.returnValue='';
 });
 async function upload(dataUrl){
  if(!dataUrl||!window.jiwuTools?.authenticated)return;
  if(imageEditBridge.active&&!replaceTarget){
-  const version=loadVersion;
-  if(cutoutHandoffVersion===version)return;
-  cutoutHandoffVersion=version;
-  const ticket=await imageEditBridge.backgroundTicket();
-  if(ticket){
-   backgroundCutoutCount++;
-   if(version===loadVersion)$('status').textContent='已排入背景上傳，可回後台處理下一張。';
-   backgroundCutoutTail=backgroundCutoutTail.then(async()=>{
-    try{
-     const result=await window.jiwuTools.request('/upload',{dataUrl});
-     if(!result.url)throw Error('上傳未回傳圖片網址');
-     ticket.complete(result.url);
-    }catch(error){ticket.fail(error?.message);}
-    finally{backgroundCutoutCount--;}
-   });
-   return;
+  const entry=await registerCutout(dataUrl,false);
+  if(entry){
+   if(entry.version===loadVersion)$('status').textContent='已排入背景上傳，可回後台處理下一張。';
+   runCutouts([entry]);
   }
-  cutoutHandoffVersion=-1;
-  if(version!==loadVersion)return;
-  if(backgroundCutoutCount)await backgroundCutoutTail;
-  if(version!==loadVersion)return;
+  return;
  }
  if(window.jiwuTools.busy)return;
  const target=replaceTarget,version=loadVersion;
@@ -2270,7 +2301,8 @@ function loadImage(src){
 }
 
 const imageEditBridge=createImageEditBridge({
- async onSource({dataUrl,batchKey}){
+ async onSource({dataUrl,batchKey,sourceUrl}){
+  cutoutSourceUrl=sourceUrl;
   cutoutBatchKey=batchKey||'';
   if(!window.jiwuTools?.authenticated)throw Error('請先登入吉物工具箱');
   const blob=await (await fetch(dataUrl)).blob();
