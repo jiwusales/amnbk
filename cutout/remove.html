@@ -925,6 +925,69 @@ async function handleFile(f,target=null){
  }
 }
 
+// White-on-white cutouts can leave faint, detached patches far from the product.
+// Mark substantial objects first, then retain their original antialiased edges.
+function cleanWhiteCutout({width:w,height:h,data:d}){
+ const n=w*h;
+ let solid=0,white=0;
+ for(let i=0;i<d.length;i+=4){
+  if(d[i+3]<192)continue;
+  solid++;
+  const low=Math.min(d[i],d[i+1],d[i+2]);
+  if(low>=175&&Math.max(d[i],d[i+1],d[i+2])-low<=42)white++;
+ }
+ if(solid<n*.005||white<solid*.4)return false;
+
+ const state=new Uint8Array(n),queue=new Uint32Array(n);
+ const minCore=Math.max(8,Math.round(solid*.0004));
+ const minDetail=Math.max(4,Math.round(minCore*.2));
+ let head=0,tail=0,retained=0;
+ function expand(p,alpha,mark){
+  const x=p%w,left=x===0?0:-1,right=x<w-1?1:0;
+  for(let row=p>=w?p-w:p;row<=p+w&&row<n;row+=w){
+   for(let q=row+left;q<=row+right;q++){
+    if(state[q]>=mark||d[4*q+3]<alpha)continue;
+    state[q]=mark;queue[tail++]=q;
+   }
+  }
+ }
+ // Weak haze must not bridge specks to the garment. Keep separate products,
+ // small dark/coloured accessories and thin features on connected objects.
+ for(let start=0;start<n;start++){
+  if(state[start]||d[4*start+3]<72)continue;
+  state[start]=1;queue[0]=start;head=0;tail=1;
+  let core=0,detail=0,opaque=0;
+  while(head<tail){
+   const p=queue[head++],i=4*p;
+   if(d[i+3]>=192){
+    opaque++;
+    if(p>=w&&p<n-w&&p%w!==0&&p%w!==w-1&&
+       d[i-1]>=160&&d[i+7]>=160&&d[i-4*w+3]>=160&&d[i+4*w+3]>=160)core++;
+   }
+   const low=Math.min(d[i],d[i+1],d[i+2]);
+   if(low<155||Math.max(d[i],d[i+1],d[i+2])-low>52)detail++;
+   expand(p,72,1);
+  }
+  if(core<minCore&&detail<minDetail&&opaque<minCore*6)continue;
+  retained+=opaque;
+  for(let k=0;k<tail;k++)state[queue[k]]=2;
+ }
+ if(retained<solid*.8)return false;
+
+ head=0;tail=0;
+ for(let p=0;p<n;p++)if(state[p]===2)queue[tail++]=p;
+ const fringe=Math.max(2,Math.ceil(4*Math.max(w,h)/600));
+ for(let step=0;step<fringe&&head<tail;step++){
+  const end=tail;
+  while(head<end)expand(queue[head++],1,2);
+ }
+ let changed=false;
+ for(let p=0;p<n;p++){
+  if(state[p]!==2&&d[4*p+3]){d[4*p+3]=0;changed=true}
+ }
+ return changed;
+}
+
 async function autoCut(){
  if(!originalWork||autoBusy||splitUploading||drawing)return;
  if(finalTimer)updateFinal();
@@ -945,8 +1008,14 @@ async function autoCut(){
   try{cut=await loadImage(url)}finally{URL.revokeObjectURL(url)}
   if(version!==loadVersion)return;
   if(cut.naturalWidth!==input.width||cut.naturalHeight!==input.height)throw Error('去背結果尺寸不符，請重試');
+  // Reuse the model input canvas so the editor stays untouched until ready.
+  const work=input.getContext('2d');
+  work.clearRect(0,0,input.width,input.height);
+  work.drawImage(cut,0,0,input.width,input.height);
+  const result=work.getImageData(0,0,input.width,input.height);
+  if(cleanWhiteCutout(result))work.putImageData(result,0,0);
   saveHistory();
-  ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(cut,0,0);
+  ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(input,0,0);
   resetBaseline=cloneCanvas(canvas);baselineIsCut=true;
   updateFinal();
   $('status').textContent='✔ 自動去背完成';
