@@ -5487,15 +5487,21 @@ function launchProductImageCutout(button){
    launchProductImageCutoutStatus(box,staged?'這張圖已暫存，可接著去背其他圖片。':'這張圖已排入背景上傳，可以接著去背其他圖片。');
    const pending=new AbortController(),progressId='cutout-'+requestId;
    let timeout,closedCheck;
-   const finish=(ok,message='')=>{
+   const finish=(ok,message='',removed=false)=>{
     if(!launchBackgroundCutoutJobs.has(key))return;
+    delete row.jiwuDetachCutout;
     launchBackgroundCutoutJobs.delete(key);pending.abort();clearTimeout(timeout);clearInterval(closedCheck);
     form.jiwuCutoutUploads?.delete(key);
     delete button.dataset.cutoutUploading;
+    if(removed){
+     if(launchMoveProgressJobs.delete(progressId))launchPaintMoveProgress();
+     return;
+    }
     if(button.isConnected){button.textContent='去背';button.disabled=!!form.jiwuImageCutouts?.size||!launchProductImageToolSource(input.value);}
     launchMoveProgress(progressId,target.name,ok?'完成':'失敗',message,'去背上傳');
     if(ok)launchCompletionToast(target.name+(form.isConnected&&(!dialog||dialog.open)?'：圖片已回填，按確定套用':'：圖片已回填，請按 SAVE 儲存'));
    };
+   row.jiwuDetachCutout=()=>finish(false,'',true);
    launchBackgroundCutoutJobs.set(key,progressId);
    (form.jiwuCutoutUploads??=new Set()).add(key);
    if(!staged)launchMoveProgress(progressId,target.name,'傳送中','','去背上傳');
@@ -5616,7 +5622,30 @@ function launchProductImagePaste(button){
  const urls=value.trim().split(/[、\s]+/).filter(Boolean);if(urls.some(url=>!launchSafeURL(url))){alert('請使用有效的 http/https 圖片網址');return;}
  const box=button.closest('.launchProductImages');launchProductImageEdited(box);launchProductImageRender(box,[...launchProductImageValues(box).filter(Boolean),...urls]);
 }
-function launchProductImageRemove(button){const box=button.closest('.launchProductImages'),rows=[...box.querySelectorAll('.launchProductImageRow')],index=rows.indexOf(button.closest('.launchProductImageRow')),images=launchProductImageValues(box);images.splice(index,1);launchProductImageEdited(box);launchProductImageRender(box,images);box.querySelector('.launchProductImageTools button').focus();}
+function launchProductImageRemove(button){
+ const row=button.closest('.launchProductImageRow'),box=row.closest('.launchProductImages');
+ const active=launchProductCutoutJob;
+ const refresh=active?.box===box&&active.row!==row&&active.contextCurrent?.();
+ launchProductImageEdited(box);
+ // Keep the other inputs alive: each in-flight upload belongs to its original row.
+ row.jiwuDetachCutout?.();
+ row.remove();
+ const rows=box.querySelectorAll('.launchProductImageRow');
+ if(!rows.length)launchProductImageRender(box,[]);
+ else{
+  rows.forEach((item,i)=>{
+   const number='第 '+(i+1)+' 張';
+   for(const control of item.querySelectorAll('.launchProductImageDragHandle,[data-product-image-url],[data-launch-image-cutout],.launchProductImageDelete')){
+    const label=control.getAttribute('aria-label');
+    if(label)control.setAttribute('aria-label',label.replace(/第 \d+ 張/,number));
+   }
+   item.querySelector('.launchProductImagePreview img').alt=number+'商品圖片';
+  });
+  launchProductImageSync(box);
+ }
+ if(refresh)active.refreshContext();
+ box.querySelector('.launchProductImageTools button').focus();
+}
 function launchProductImageDrag(event){
  if(event.button!==0||event.isPrimary===false)return;
  event.preventDefault();const handle=event.currentTarget,row=handle.closest('.launchProductImageRow'),box=row.closest('.launchProductImages'),list=row.parentElement,original=launchProductImageValues(box),pointer=event.pointerId;
