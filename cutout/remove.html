@@ -279,7 +279,7 @@ button:disabled{opacity:.52;cursor:not-allowed}
 .output-tools button{padding-inline:4px}
 .preview-actions{display:grid;gap:var(--panel-gap);align-content:end}
 @media(min-width:961px){
- .preview-actions{min-height:calc(2 * var(--button-height) + var(--panel-gap))}
+ #panelResult .preview-actions{min-height:calc(2 * var(--button-height) + var(--panel-gap))}
 }
 #selectionRect{position:fixed;display:none;border:2px dashed var(--accent-ink);background:#5d4a3a22;pointer-events:none;z-index:99}
 #brushCursor{position:fixed;display:none;border:2px solid white;border-radius:50%;box-shadow:0 0 0 1px #111;pointer-events:none;transform:translate(-50%,-50%);z-index:99}
@@ -383,7 +383,6 @@ button:disabled{opacity:.52;cursor:not-allowed}
  .preview .panel{--panel-gap:4px;display:none;padding:6px}
  #panelOriginal,#panelEdit,#panelResult{grid-area:current}
  .preview .panel.mobile-active{display:flex}
- #panelOriginal .preview-actions:has(#uploadOriginalBtn[hidden]){display:none}
  #panelEdit.mobile-active{display:grid}
  .editor-head{flex-direction:column;align-items:stretch;gap:0}
  .editor-heading{flex:auto}
@@ -437,7 +436,12 @@ button:disabled{opacity:.52;cursor:not-allowed}
  *,*::before,*::after{scroll-behavior:auto!important}
 }
 </style>
-<style>#pasteProductBtn,#pasteWholeBtn{color:#604b3b;background:#f7f1eb}#quickCutBtn{color:#fff;background:#604b3b}#backupTools{display:grid;grid-template-columns:1fr 1fr;gap:6px;width:100%}#backupTools[hidden]{display:none}</style>
+<style>
+#panelOriginal .preview-actions:has(#pasteProductBtn[hidden]){display:none}
+#pasteProductBtn,#pasteWholeBtn,#stageCutBtn{color:#604b3b;background:#f7f1eb}
+#quickCutBtn,#uploadStagedBtn{color:#fff;background:#604b3b}
+#backupTools:not([hidden]),#cutoutActions:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;width:100%}
+</style>
 <style>
 .workspace .tools{grid-template-columns:minmax(134px,2fr) minmax(0,5fr) minmax(0,3fr)}
 .tool-auto{grid-template-columns:1fr 1.9fr}
@@ -632,8 +636,6 @@ button:disabled{opacity:.52;cursor:not-allowed}
     </div>
     <div class="preview-actions">
      <button id="pasteProductBtn" type="button" hidden title="從 Gemini 複製圖片後，可直接按 ⌘V 或 Ctrl+V">貼上去背圖</button>
-     <button id="pasteWholeBtn" type="button" hidden title="改用整張貼圖的顏色與構圖，可復原">使用整張貼圖</button>
-     <button id="uploadOriginalBtn" type="button" disabled>上傳原圖</button>
     </div>
    </section>
 
@@ -655,10 +657,13 @@ button:disabled{opacity:.52;cursor:not-allowed}
       <button id="outputSmallBtn" type="button" aria-pressed="false" title="長邊 400px，水平置中、底部留 40px">小</button>
       <button id="outputCenterBtn" type="button" aria-pressed="false" title="置中／回到對應底線">置中</button>
      </div>
+     <button id="pasteWholeBtn" type="button" hidden title="改用整張貼圖的顏色與構圖，可復原">使用整張貼圖</button>
      <button type="button" id="quickCutBtn" class="primary" title="從原圖在本機去背，立即上傳並回填這一張" hidden disabled>一鍵去背回填</button>
-     <button id="stageCutBtn" type="button" hidden disabled aria-keyshortcuts="Meta+S Control+S" title="暫存這張（⌘S / Ctrl+S）">暫存這張</button>
-     <button id="uploadStagedBtn" type="button" hidden disabled>全部上傳並回填</button>
      <div id="backupTools" hidden><button id="saveBatchBtn" type="button" hidden>下載備份</button><button id="discardStagedBtn" type="button" hidden disabled>清除暫存</button></div>
+     <div id="cutoutActions" hidden>
+      <button id="stageCutBtn" type="button" disabled aria-keyshortcuts="Meta+S Control+S">暫存</button>
+      <button id="uploadStagedBtn" class="primary" type="button" disabled aria-keyshortcuts="Meta+Shift+S">上傳</button>
+     </div>
      <button id="uploadCutBtn" class="primary" type="button" disabled>上傳去背圖</button>
     </div>
    </section>
@@ -907,7 +912,6 @@ new ResizeObserver(()=>{
  if(splitResults.open)fitSplitGrid();
 }).observe(splitGrid);
 $('uploadCutBtn').onclick=()=>{if(finalDataUrl&&!previewUpdating()&&!splitUploading)upload(finalDataUrl)};
-$('uploadOriginalBtn').onclick=()=>upload(originalDataUrl);
 $('resetBtn').onclick=resetAll;
 $('copyBtn').onclick=()=>copyUrl($('url').value);
 $('url').onclick=e=>e.currentTarget.select();
@@ -1056,7 +1060,6 @@ async function handleFile(f,target=null,repairDataUrl){
  resetAll();
  replaceTarget=target;
  $('uploadCutBtn').textContent=target?'覆蓋原圖（去背結果）':imageEditBridge.active?'上傳並回填商品圖片':'上傳去背圖';
- $('uploadOriginalBtn').hidden=!!target;
  const version=loadVersion;
  $('resetBtn').disabled=false;
  $('status').textContent='正在載入圖片…';
@@ -1080,7 +1083,6 @@ async function handleFile(f,target=null,repairDataUrl){
   $('originalImg').src=originalDataUrl;
   $('originalImg').hidden=false;
   $('originalPh').style.display='none';
-  $('uploadOriginalBtn').disabled=false;
   setupEditor();
   resetBaseline=ctx.getImageData(0,0,canvas.width,canvas.height);baselineIsCut=false;
   ['restoreBtn','eraseBtn','shapeCircleBtn','shapeBoxBtn','shapeWandBtn','shapeMoveBtn','clearSelectionBtn','resetCutBtn','autoCutBtn','geminiCutBtn',
@@ -1566,7 +1568,7 @@ async function autoCut(kind='auto',snapshot=null,getFile=null){
  const current=()=>version===loadVersion&&window.jiwuTools?.authenticated;
  const wand=kind==='wand';
  autoBusy=true;
- const controls=[...document.querySelectorAll('.tools button,.tools input,.view-tools button,.output-tools button,#uploadCutBtn,#uploadOriginalBtn,#stageCutBtn,#quickCutBtn')];
+ const controls=[...document.querySelectorAll('.tools button,.tools input,.view-tools button,.output-tools button,#uploadCutBtn,#uploadStagedBtn,#stageCutBtn,#quickCutBtn')];
  const states=controls.map(el=>el.disabled);
  controls.forEach(el=>el.disabled=true);
  editBox.style.pointerEvents='none';
@@ -1615,7 +1617,7 @@ async function autoCut(kind='auto',snapshot=null,getFile=null){
    return;
   }
   if(kind==='paste'){
-   report('已貼上整張去背圖，確認預覽後按「'+(currentStagedCutout()?'覆蓋暫存':'暫存這張')+'」或 ⌘S。');return;
+   report('已貼上整張去背圖，確認預覽後按「暫存」或「上傳」。');return;
   }
   report(kind==='web'?'已套用整張 Gemini 去背圖':(wand?'魔術棒完成':'自動去背完成')+'（本機）');
  }catch(e){
@@ -1931,10 +1933,9 @@ document.addEventListener('keydown',event=>{
  const id=cutoutShortcut(event);
  if(!id)return;
  if(id==='uploadShortcut'){
-  const current=stagedCutouts.length===0;
-  if(current&&!productPasteTarget())return;
+  if(!stagedCutouts.length&&!productPasteTarget())return;
   event.preventDefault();
-  if(!event.repeat)uploadByShortcut(current);
+  if(!event.repeat)uploadCutoutBatch();
   return;
  }
  const button=$(id);
@@ -2575,8 +2576,11 @@ function canQuickCut(){
 function currentStagedCutout(){
  return stagedCutouts.find(entry=>entry.version===loadVersion);
 }
+function productCutoutReady(){
+ return !!cutoutBatchKey&&stagedSourceVersion===loadVersion&&!replaceTarget;
+}
 function paintStagedCutouts(){
- const canStage=!!cutoutBatchKey&&stagedSourceVersion===loadVersion&&!replaceTarget;
+ const canStage=productCutoutReady();
  const count=stagedCutouts.length;
  const entry=currentStagedCutout(),button=$('stageCutBtn');
  $('pasteProductBtn').hidden=!canStage||!cutoutSourceUrl;
@@ -2585,22 +2589,15 @@ function paintStagedCutouts(){
  $('pasteWholeBtn').disabled=autoBusy;
  $('quickCutBtn').hidden=!canStage||!cutoutSourceUrl||cutoutHandoffVersion===loadVersion||!!history.length||baselineIsCut;
  $('quickCutBtn').disabled=!canQuickCut();
- button.hidden=!canStage;
- button.textContent=entry?'覆蓋暫存':'暫存這張';
- button.title=button.textContent+'（⌘S / Ctrl+S）';
+ const actions=$('cutoutActions'),send=$('uploadStagedBtn');
+ actions.hidden=!canStage&&!count&&!uploadingStaged;
+ $('uploadCutBtn').hidden=!actions.hidden;
+ button.title=(entry?'覆蓋這張暫存':'暫存這張')+'（⌘S / Ctrl+S）';
+ const fresh=canStage&&cutoutHandoffVersion!==loadVersion&&!!finalDataUrl;
  button.disabled=autoBusy||!canStage||!finalDataUrl||stagingCutout||
-  (entry?entry.uploading||entry.dataUrl===finalDataUrl:cutoutHandoffVersion===loadVersion);
- const retry=stagedCutouts.some(item=>item.failed);
- $('uploadStagedBtn').hidden=!canStage&&!count&&!uploadingStaged;
- $('uploadStagedBtn').textContent=(uploadingStaged?'上傳中':retry?'重試未回填':'上傳暫存並回填')+(count?'（'+count+'）':'');
- const shortcut=count?'uploadStagedBtn':canStage&&cutoutHandoffVersion!==loadVersion?'uploadCutBtn':'';
- for(const id of ['uploadStagedBtn','uploadCutBtn']){
-  const action=$(id);
-  if(id===shortcut)action.setAttribute('aria-keyshortcuts','Meta+Shift+S');
-  else action.removeAttribute('aria-keyshortcuts');
-  action.title=action.textContent+(id===shortcut?'（⌘⇧S）':'');
- }
- $('uploadStagedBtn').disabled=!count||uploadingStaged||stagingCutout||!!backgroundCutoutCount;
+  (entry?entry.uploading||entry.dataUrl===finalDataUrl:!fresh);
+ send.title='上傳並回填目前及暫存圖片，共 '+(count+Number(fresh))+' 張（⌘⇧S）';
+ send.disabled=(!count&&!fresh)||uploadingStaged||stagingCutout||autoBusy||!!backgroundCutoutCount;
  $('discardStagedBtn').hidden=!count;
  $('discardStagedBtn').disabled=uploadingStaged||stagingCutout||!!backgroundCutoutCount;
  $('saveBatchBtn').hidden=!count;
@@ -2629,7 +2626,7 @@ async function registerCutout(dataUrl,staged){
  if(stagedCutouts.some(item=>item.batchKey!==cutoutBatchKey)){
   $('status').textContent='請先處理上一張商品卡的暫存，或下載備份再清除。';return;
  }
- if(stagedCutouts.length>=40){$('status').textContent='已暫存 40 張，請先上傳這一批。';return;}
+ if(staged&&stagedCutouts.length>=40){$('status').textContent='已暫存 40 張，請先上傳這一批。';return;}
  const entry={version:loadVersion,batchKey:cutoutBatchKey,sourceUrl:cutoutSourceUrl};
  updateCutout(entry,dataUrl);
  stagingCutout=true;cutoutHandoffVersion=entry.version;paintStagedCutouts();
@@ -2710,19 +2707,21 @@ function runCutouts(batch){
   }
  });
 }
-// A single shortcut targets either the batch or the current preview, never
-// both. Do not fall through when a batch is uploading or waiting for a retry.
-function uploadByShortcut(current){
+// Register the current preview once, then send one snapshot of the queue.
+// Reuse a staged ticket and its uploaded URL when retrying an unchanged preview.
+async function uploadCutoutBatch(){
  if(stagingCutout||uploadingStaged||backgroundCutoutCount||!window.jiwuTools?.authenticated||
-    document.querySelector('dialog[open]'))return;
- if(current){
-  if(stagedCutouts.length||!productPasteTarget()||cutoutHandoffVersion===loadVersion||
-     drawing||autoBusy||splitUploading)return;
+    drawing||autoBusy||splitUploading||document.querySelector('dialog[open]'))return;
+ if(productCutoutReady()){
   if(finalTimer)updateFinal();
-  if(!finalDataUrl||previewUpdating())return;
- }else if(!stagedCutouts.length)return;
- const button=$(current?'uploadCutBtn':'uploadStagedBtn');
- if(!button.hidden&&!button.disabled&&button.getClientRects().length)button.click();
+  const entry=currentStagedCutout();
+  if(entry){
+   if(finalDataUrl&&entry.dataUrl!==finalDataUrl)updateCutout(entry,finalDataUrl);
+  }else if(cutoutHandoffVersion!==loadVersion&&finalDataUrl){
+   if(!await registerCutout(finalDataUrl,false))return;
+  }
+ }
+ if(stagedCutouts.length)runCutouts([...stagedCutouts]);
 }
 
 // The reusable editor may have switched rows while a message was in flight.
@@ -2743,14 +2742,12 @@ window.addEventListener('message',event=>{
   const g=originalWork.getContext('2d');
   g.clearRect(0,0,originalWork.width,originalWork.height);g.drawImage(removedSource,0,0);
  }
- if(data.type==='jiwu-upload-staged-shortcut')uploadByShortcut(false);
- if(data.type==='jiwu-upload-current-shortcut'&&shortcutRequestId&&data.requestId===shortcutRequestId)uploadByShortcut(true);
+ if(!shortcutRequestId||data.requestId!==shortcutRequestId)return;
+ if(data.type==='jiwu-upload-staged-shortcut'&&stagedCutouts.length)uploadCutoutBatch();
+ if(data.type==='jiwu-upload-current-shortcut'&&productPasteTarget())uploadCutoutBatch();
 });
 
-$('uploadStagedBtn').onclick=()=>{
- if(!stagedCutouts.length||uploadingStaged||stagingCutout||backgroundCutoutCount)return;
- runCutouts([...stagedCutouts]);
-};
+$('uploadStagedBtn').onclick=uploadCutoutBatch;
 $('discardStagedBtn').onclick=()=>{
  if(!stagedCutouts.length||uploadingStaged||stagingCutout||backgroundCutoutCount||
   !confirm('確定清除尚未回填的 '+stagedCutouts.length+' 張去背圖？清除後無法復原，建議先下載備份。'))return;
@@ -2821,7 +2818,6 @@ function resetAll(){
  clearSplitPieces();$('splitBtn').disabled=true;
  replaceTarget=null;
  $('uploadCutBtn').textContent='上傳去背圖';
- $('uploadOriginalBtn').hidden=false;
  if($('geminiDialog').open)$('geminiDialog').close();
  document.querySelectorAll('.output-tools button').forEach(el=>el.disabled=false);
  pastedPhoto=null;loadVersion++;autoBusy=false;resetBaseline=null;baselineIsCut=false;
@@ -2860,7 +2856,7 @@ function resetAll(){
 
  [
   'restoreBtn','eraseBtn','shapeCircleBtn','shapeBoxBtn','shapeWandBtn','shapeMoveBtn','clearSelectionBtn',
-  'undoBtn','resetCutBtn','autoCutBtn','geminiCutBtn','uploadCutBtn','uploadOriginalBtn','resetBtn',
+  'undoBtn','resetCutBtn','autoCutBtn','geminiCutBtn','uploadCutBtn','resetBtn',
   'panBtn','zoomOutBtn','zoomResetBtn','zoomInBtn','bgCheckBtn'
  ].forEach(id=>$(id).disabled=true);
 
@@ -2917,7 +2913,7 @@ const imageEditBridge=createImageEditBridge({
    $('status').textContent=alignedRepair?'已對齊去背前原圖，按「⊕」可用筆刷或選取補回。':'原圖已變更或無法讀取，目前只能修補這張去背圖。';
    return;
   }
-  $('status').textContent=cutoutBatchKey?'可直接貼上去背圖（⌘V），再按「暫存這張」。':'已載入商品圖片，完成後按「上傳並回填商品圖片」';
+  $('status').textContent=cutoutBatchKey?'可直接貼上去背圖（⌘V），再按「暫存」或「上傳」。':'已載入商品圖片，完成後按「上傳並回填商品圖片」';
  },
  onError(message){$('status').textContent='❌ '+message;},
  onApplied(url){if($('url').value===url)$('status').textContent='✔ 已回填商品圖片，請回後台按「確定」儲存';}

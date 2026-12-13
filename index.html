@@ -17,6 +17,8 @@ window.jiwuShortFailureReason=function(error){
  const status=Number(error?.status||raw.match(/(?:HTTP\s*|[（(])([45]\d{2})\b/i)?.[1]);
  if(globalThis.navigator?.onLine===false||/ERR_INTERNET_DISCONNECTED|\b(?:device|browser) is offline\b|^(?:沒有網路|網路已中斷)/i.test(raw))return '網站暫時罷工ㄌ，小法師維修中請稍等இдஇ';
  if(/請按開始啟用商品貨況更新|商品貨況更新(?:已關閉|未啟用)/.test(raw))return '商品貨況更新未啟用';
+ const productConflict=raw.match(/^商品「(.+?)」的「(圖片|服飾選項)」已被其他作業修改/);
+ if(productConflict)return '「'+productConflict[1]+'」的'+productConflict[2]+'已有其他修改，這次未儲存';
  if(/已被其他作業修改|版本.*衝突|同一欄位已被其他人修改/.test(raw))return '資料版本衝突';
  if(/登入已失效|登入狀態已改變|請先登入/.test(raw)||status===401)return '請重新登入';
  if(status===429||/too many requests|Relay is busy|請求過多/i.test(raw))return '請求過多（429）';
@@ -1947,9 +1949,9 @@ body[data-page="launch"] .launchAdd{display:none!important}.launchPreviewGrid{gr
  body[data-page="launch"] .launchMobileEditorTools{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:5px;width:100%;margin-bottom:12px}
  body[data-page="launch"] .launchMobileEditorTools .btn{min-width:0;min-height:36px;padding:6px 3px;font-size:12px;white-space:nowrap;justify-content:center}
  body[data-page="launch"] .launchMobileEditorTools .launchPanelTabs{grid-column:1/-1;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));width:100%;margin:0}
- .launchMobileDraftRow{grid-column:1/-1;display:grid;grid-auto-flow:column;justify-content:stretch;gap:5px}
+ .launchMobileDraftRow{grid-column:1/-1;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
  body[data-page="launch"] .launchMobileDraftRow>.btn{font-size:14px}
- body[data-page="launch"] .launchMobileDraftRow:first-child>.btn{font-size:16px}
+ body[data-page="launch"] .launchMobileDraftRow:first-child>.btn{font-size:clamp(14px,4.5vw,16px)}
  body[data-page="launch"] .launchMobileActions{margin-left:auto}
  .launchAllHeading{gap:6px;flex-wrap:nowrap}.launchAllHeading h2{font-size:18px;white-space:nowrap}.launchAllActions{gap:4px}.launchAllActions .btn{padding:7px 8px;font-size:12px}.launchSelectAll{font-size:0;gap:0}.launchSelectAll input{width:16px!important;height:16px;margin:0!important}
  .launchAllGrid{grid-template-columns:1fr;gap:7px}.launchAllItem{min-height:52px;padding:8px!important;align-items:center!important;font-size:13px}.launchAllItem input{flex:none;margin:0!important}.launchAllEdit{line-height:1.35}
@@ -4122,7 +4124,9 @@ async function launchSaveClick(options={}){
  launchNormalizeGroupURLs(source);
  launchPreserveEmptyPanels(source);
  if(source.items?.some(p=>p.catalogCover?.family||(!p.apparelOptions&&p.japaneseName&&p.url?.includes("odm-shop.talking.design"))))launchPrepareCatalogCovers(source);
- let snapshot=structuredClone(source);const id=snapshot.id,submittedBase=structuredClone(readBackendSnapshot('launchGroup_'+id)||null);
+ let snapshot=structuredClone(source);const id=snapshot.id;
+ const submittedBase=launchEditorBase&&launchEditorBase.id===id&&launchEditorBase.revision===snapshot.revision
+  ?JSON.parse(launchEditorBase.payload):readBackendSnapshot('launchGroup_'+id);
  const submittedRepairs=launchRepairPending.get(source);
  const editorSnapshot=structuredClone(snapshot),signature=launchSaveSignature;
  const savedSignature=signature(snapshot);
@@ -4749,7 +4753,31 @@ function launchTalkingUploadedPhoto(url){
  if(typeof url==='string' && url.startsWith('https://img88.jiwusales.workers.dev/media/') && /\.png(?:[?#]|$)/i.test(url))return true;
  return /^https:\/\/raw\.githubusercontent\.com\/jiwusales\/imgh\/(?:refs\/heads\/)?main\/images(?:_1350)?\/[^/?#]+\.png(?:[?#]|$)/i.test(url);
 }
+// A supplier refresh used to detach a complete row of ordered cutouts from its swatches.
+// Only repair one-to-one rows in the form copy. Extra detail photos, size sets, manual
+// captions and any known color in a different position rule out positional recovery.
+function launchTalkingRecoverColorSlots(state,options,current){
+ const colors=state.colors;
+ if(colors.length<2||current.length!==colors.length||new Set(current).size!==current.length||
+    options.variants.length!==colors.length||options.manualPhotoColors?.length||
+    colors.some((color,i)=>options.colors?.[i]!==color))return;
+ const original=launchTalkingColorImages(options);
+ if(original.length!==colors.length||new Set(original).size!==colors.length)return;
+ const restore=[];
+ for(const [i,image] of current.entries()){
+  const color=colors[i];
+  if(image===original[i])continue;
+  if(!launchCutoutGitHubURL(image)||!launchTalkingPhotoKey(original[i])||state.mapping.has(image)||
+     state.mapping.get(original[i])!==color||state.manualPhotos.has(image))return;
+  restore.push([color,image]);
+ }
+ for(const [color,image] of restore){
+  state.mapping.set(image,color);
+  launchTalkingSetCutout(options,color,image);
+ }
+}
 function launchTalkingRecoverCutouts(state,options,current){
+ launchTalkingRecoverColorSlots(state,options,current);
  // Legacy nine-colour hoodie cards put the whole cutout set before the supplier copies.
  const palette=['白','常春藤綠','藏青','酒紅','深棕','米白','混灰','黑','酸洗藍'];
  if(!state||state.colors.length!==palette.length||current.length<palette.length)return;
@@ -5122,6 +5150,14 @@ function launchTalkingApplyColors(product,form){
 function launchTalkingCarryColors(options,previous){
  if(!options||!previous?.colorPresentation)return options;
  const saved=options.colorPresentation=structuredClone(previous.colorPresentation);
+ // A new URL or print can reuse a color label, never the other product's cutout.
+ if(previous.variants)for(const [color,style] of Object.entries(saved)){
+  if(!style.image)continue;
+  const matches=options.variants.filter(row=>row.color===color);
+  if(!matches.length||!matches.every(row=>launchTalkingColorRowImage(row)===style.image)){
+   delete style.image;delete style.sourceImage;
+  }
+ }
  for(const row of options.variants){
   const color=String(row.color??'').trim();
   if(!Object.hasOwn(saved,color))continue;
@@ -5273,6 +5309,18 @@ function launchApparelSplitPriceCards(product){
  });
 }
 
+// Older saves retained a cutout on the variant but not on colorPresentation.
+function launchTalkingKeepVariantPhotos(next,previous){
+ if(!previous?.variants?.length||!launchTalkingApparelURL(next.productUrl)||
+    launchApparelURLKey(previous.productUrl)!==launchApparelURLKey(next.productUrl)||
+    (previous.sourcePosition||previous.position||'')!==(next.sourcePosition||next.position||''))return;
+ const byId=new Map(previous.variants.map(row=>[String(row.variantId),row]));
+ for(const row of next.variants){
+  const old=byId.get(String(row.variantId));
+  if(!old||old.color!==row.color||old.size!==row.size||!launchTalkingUploadedPhoto(launchTalkingColorRowImage(old)))continue;
+  row.images=old.images?.length?[...old.images]:[old.image];row.image=row.images[0];
+ }
+}
 function launchApparelMetadataMerge(next,previous){
  const value=launchApparelMetadata({apparelOptions:next});if(!value)return null;
  if(previous?.productUrl===value.productUrl&&launchTalkingApparelURL(value.productUrl)&&
@@ -5296,6 +5344,7 @@ function launchApparelMetadataMerge(next,previous){
   if(subset.length!==ids.size)return launchApparelMetadata({apparelOptions:previous});
   value.variants=subset;value.priceCardVariantIds=[...ids];value.sizes=previous.sizes;value.colors=previous.colors;value.measurements=previous.measurements;
  }
+ launchTalkingKeepVariantPhotos(value,previous);
  const prices=new Map((previous?.variants||[]).map(variant=>[String(variant.variantId),variant.price]));
  value.variants=value.variants.map(variant=>prices.get(String(variant.variantId))?{...variant,price:prices.get(String(variant.variantId))}:variant);return launchTalkingCarryColors(launchTalkingKeepOverrides(value,previous),previous);
 }
@@ -5653,6 +5702,12 @@ function launchAutoProductInfo(form,{expandMunyu=false}={}){
  const inheritsImages=()=>form.jiwuDrawEdit?.type==='box'&&!imagesControl?.value&&!!form.elements.namedItem('drawPeerImages')?.value;
  const needsImage=(url=launchProductFormURL(form))=>!!imagesBox&&!productInfoIsTmallURL(url)&&!inheritsImages()&&form.jiwuManualImageURL!==url&&!launchSplitProductImages(imagesControl?.value).length;
  form.jiwuNeedsProductInfoImage=needsImage;
+ // Existing blanks are not a reason to refetch the supplier after a photo edit.
+ const lookupFields=()=>JSON.stringify(['url','drawPeerUrl','format','role','code','original','size','japaneseName']
+  .map(key=>form.elements.namedItem(key)?.value));
+ const initialFields=lookupFields(),initialImages=imagesControl?.value;
+ form.jiwuImagesOnly=()=>form.jiwuManualImageURL===launchProductFormURL(form)&&
+  imagesControl?.value!==initialImages&&lookupFields()===initialFields;
  let automaticImage;
  function syncAutomaticImageURL(){
   const url=launchProductFormURL(form);
@@ -5889,7 +5944,8 @@ function launchBeginCutoutBatch(owner,batchKey,current,ids,legacyBatch){
  const forms=owner.entries&&Array.isArray(owner.entries)?owner.entries.map(entry=>entry.form):[owner];
  const available=new Set(forms.flatMap(form=>[...(form?.jiwuCutoutUploads||[])].map(key=>launchBackgroundCutoutJobs.get(key))).filter(Boolean));
  let members;
- if(Array.isArray(ids)&&ids.length<=40){
+ // Up to 40 staged images plus the current preview.
+ if(Array.isArray(ids)&&ids.length<=41){
   members=new Set(ids.map(id=>typeof id==='string'?'cutout-'+id:'').filter(id=>available.has(id)));
  }else if(legacyBatch)members=available;
  else members=new Set([current]);
@@ -6013,8 +6069,7 @@ document.addEventListener('keydown',event=>{
  if(!pending&&(!current?.ready||current.form!==form||!current.contextCurrent()||!launchProductCutoutSessionId))return;
  event.preventDefault();
  if(event.repeat)return;
- const message=pending?{type:'jiwu-upload-staged-shortcut',batchKey}:
-  {type:'jiwu-upload-current-shortcut',batchKey,requestId:launchProductCutoutSessionId};
+ const message={type:pending?'jiwu-upload-staged-shortcut':'jiwu-upload-current-shortcut',batchKey,requestId:launchProductCutoutSessionId};
  launchProductCutoutWindow.postMessage(message,'https://jiwusales.github.io');
 });
 
@@ -6728,7 +6783,7 @@ function launchProductImageCutout(button,quick=false){
  if(previous&&!previous.done&&!previous.canceled)previous.cancel('已關閉工具箱，保留原圖。');
  const tool=new URL('https://jiwusales.github.io/amnbk/cutout/remove.html');
  const requestId=typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,'0')).join('');
- tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,v:'20261214-cutout-restore-1'}).toString();
+ tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,v:'20261214-cutout-actions-1'}).toString();
  // Navigate the previous tool window directly, including on the LAN origin.
  let editor=launchProductCutoutWindow;
  const session=launchProductCutoutSessionId;
@@ -6793,7 +6848,7 @@ function launchProductImageCutout(button,quick=false){
    job.done=true;cleanup();
    launchProductCutoutSessionId=requestId;
    const staged=data.staged===true;
-   button.textContent=staged?'已暫存':'上傳中…';button.disabled=true;button.dataset.cutoutUploading='1';
+   button.textContent=staged?'已暫存':'上傳中';button.disabled=true;button.dataset.cutoutUploading='1';
    if(print)button.dataset.printStaged=staged?'1':'0';
    launchSyncCutoutRow(row);
    launchProductImageCutoutStatus(box,print?launchPrintUploadMessage(print):staged?'這張圖已暫存，可接著去背其他圖片。':'這張圖已排入背景上傳，可以接著去背其他圖片。');
@@ -6914,9 +6969,9 @@ function launchProductImageCutout(button,quick=false){
      delete button.dataset.cutoutRetry;delete button.dataset.printStaged;
      const {position,total}=data;
      if(position===1||position===undefined)launchBeginCutoutBatch(batchOwner,batchKey,progressId,data.batchIds,staged&&position===undefined);
-     batchStep=Number.isInteger(position)&&Number.isInteger(total)&&position>=1&&position<=total&&total>1&&total<=40?' '+position+'/'+total:'';
-     renew(25);button.textContent=data.applyOnly?'回填中…':'上傳中…';
-     if(retry)report(print?launchPrintUploadMessage(print):box.querySelector('[data-cutout-retry]')?launchCutoutRetryMessage:'圖片上傳中…');
+     batchStep=Number.isInteger(position)&&Number.isInteger(total)&&position>=1&&position<=total&&total>1&&total<=41?' '+position+'/'+total:'';
+     renew(25);button.textContent=data.applyOnly?'回填中':'上傳中';
+     if(retry)report(print?launchPrintUploadMessage(print):box.querySelector('[data-cutout-retry]')?launchCutoutRetryMessage:'圖片上傳中');
      const state=data.applyOnly?'回填中':'傳送中';
      if(!launchCutoutBatches.get(batchOwner)?.members.has(progressId))launchMoveProgress(progressId,target.name,state,'','去背上傳');
      if(batchStep)report((data.applyOnly?'正在回填':'正在上傳')+batchStep+'，完成後請按確定。');
@@ -7687,12 +7742,12 @@ function launchPrintUploadMessage(editor){
  if(editor.entries.some(entry=>entry.form?.querySelector('[data-cutout-retry]')))return launchCutoutRetryMessage;
  const uploading=editor.entries.some(entry=>entry.form?.querySelector('[data-cutout-uploading="1"]:not([data-print-staged="1"])'));
  const staged=!uploading&&editor.entries.some(entry=>entry.form?.querySelector('[data-print-staged="1"]'));
- return staged?'可切換大圖、小圖繼續去背。請在工具箱按「上傳暫存並回填」，兩邊都回填後再按確定。':'圖片上傳中，可切換大圖、小圖。兩邊都回填後再按確定。';
+ return staged?'可切換大圖、小圖繼續去背。請在工具箱按「上傳」，兩邊都回填後再按確定。':'圖片上傳中，可切換大圖、小圖。兩邊都回填後再按確定。';
 }
 function launchPrintBusy(form,switching=false){
  const editor=form.jiwuPrintEditor,box=form.querySelector('.launchProductImages');
  if(form.jiwuImageCutouts?.size){
-  launchProductImageCutoutStatus(box,'請先在工具箱暫存這張，或取消目前的操作。');
+  launchProductImageCutoutStatus(box,'請先在工具箱按「暫存」，或取消目前的操作。');
   return true;
  }
  if(switching||!launchPrintUploadCount(editor))return false;
@@ -8014,6 +8069,7 @@ async function launchProcessProductForm(form,index,mode,preparedItems=null){
   index=group?.items.findIndex(item=>item.id===draftId&&item.isDraft)??-1;
   if(index<0){alert('商品草稿已更新，請重新開啟確認。');return;}
  }
+ const imagesOnly=mode==='single'&&index>=0&&form.jiwuImagesOnly?.();
  const kind=mode==='single'?String(f.get('kind')||'').trim():'';
  const ordinaryKind=kind&&kind!=='抽抽';
  const drawForm=mode==='single'?form.jiwuDrawEdit:null;
@@ -8070,7 +8126,7 @@ async function launchProcessProductForm(form,index,mode,preparedItems=null){
  const talkingURL=String(p.url||'').trim();
  const oldProduct=group.items[index], talkingKnown=launchApparelURLKey(form.jiwuApparelSourceURL)===launchApparelURLKey(talkingURL)?form.jiwuApparelOptions:
   launchApparelURLKey(oldProduct?.url)===launchApparelURLKey(talkingURL)?oldProduct?.apparelOptions:null;
- if(!drawForm&&launchTalkingApparelURL(talkingURL)&&(!String(p.original||'').trim()||launchTalkingNeedsPrices({url:talkingURL,apparelOptions:talkingKnown}))&&!form.jiwuTalkingSubmit){
+ if(!imagesOnly&&!drawForm&&launchTalkingApparelURL(talkingURL)&&(!String(p.original||'').trim()||launchTalkingNeedsPrices({url:talkingURL,apparelOptions:talkingKnown}))&&!form.jiwuTalkingSubmit){
   form.jiwuTalkingSubmit=true;
   const button=form.querySelector('[type="submit"]'),label=button?.textContent;
   if(button){button.disabled=true;button.textContent='核對官網原價…';}
@@ -8209,7 +8265,7 @@ async function launchProcessProductForm(form,index,mode,preparedItems=null){
  launchSyncDrawImages(group);launchMark();
  const product=mode==='single'?structuredClone(item):null;
  const needsImage=product&&form.jiwuNeedsProductInfoImage?.();
- const needsInfo=product?.url&&(needsImage||productInfoMetalboxNeedsImages(product)||launchProductInfoMissingFields(product).length||(/^https:\/\/www\.pokemoncenter-online\.com\//i.test(product.url)&&launchPokemonSizeFormat(product.format)));
+ const needsInfo=!imagesOnly&&product?.url&&(needsImage||productInfoMetalboxNeedsImages(product)||launchProductInfoMissingFields(product).length||(/^https:\/\/www\.pokemoncenter-online\.com\//i.test(product.url)&&launchPokemonSizeFormat(product.format)));
  const info=!savePeerOnly&&needsInfo&&form.jiwuReadProductInfo?form.jiwuReadProductInfo():null;
  launchFinishProductEditor(true,{submitting:true});void launchAutoDomesticShipping();
  const importWarnings=mode==='multi'&&Array.isArray(items.importWarnings)?items.importWarnings:[];
@@ -13623,7 +13679,12 @@ const button=document.querySelector('.rainToggle[data-rain-date="'+date+'"]');
 if(button)button.setAttribute('aria-pressed',String(rainy));
 }
 function readBackendSnapshot(key){try{return JSON.parse(sessionStorage.getItem('jiwu_supabase_test_snapshot_'+key)||localStorage.getItem('jiwu_supabase_test_snapshot_'+key)||'null');}catch(_){return null;}}
-function saveBackendSnapshot(key,data){try{const payload=JSON.stringify(data);sessionStorage.setItem('jiwu_supabase_test_snapshot_'+key,payload);localStorage.setItem('jiwu_supabase_test_snapshot_'+key,payload);}catch(_){}}
+// A large launch can exceed browser storage. Keep the exact editor baseline for guarded saves.
+let launchEditorBase=null;
+function saveBackendSnapshot(key,data){try{
+ const payload=JSON.stringify(data);
+ if(data?.id&&key==='launchGroup_'+data.id)launchEditorBase={id:data.id,revision:data.revision,payload};
+ sessionStorage.setItem('jiwu_supabase_test_snapshot_'+key,payload);localStorage.setItem('jiwu_supabase_test_snapshot_'+key,payload);}catch(_){}}
 async function renderStoreSales(force=false){
 if(!storeSalesData){const cached=readBackendSnapshot('storeSales');if(cached)storeSalesData=cached;}
 syncStoreSalesDefaultDate();
