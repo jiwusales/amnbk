@@ -1717,6 +1717,9 @@ body[data-page="ship"] .page{height:calc(100dvh - 114px)}
 .launchProductImageActions{display:flex;flex-direction:column;gap:4px;align-items:stretch;min-width:0}
 .launchProductImageActions>.btn{padding:5px 6px;font-size:12px;white-space:nowrap;line-height:1.25;margin:0}
 .launchProductImageActions>.btn:disabled{opacity:.5}
+.launchProductImageActions>[data-quick-cutout]{background:#614c3c;color:#fff;border-color:#614c3c}
+.launchProductImageActions>[data-launch-image-cutout]:disabled+[data-quick-cutout]{display:none}
+@media(max-width:600px){.launchProductImageActions>[data-quick-cutout]{order:-1}.launchProductImageActions{gap:3px}.launchProductImageActions>.btn{padding:4px 5px}}
 .launchProductImageActions>.btn[aria-busy="true"]{cursor:wait}
 @media(min-width:601px){.launchProductImageActions{flex-direction:row;gap:4px;align-items:center}}
 .launchProductImageStatus{margin:8px 0 0;font-size:12px;line-height:1.5;color:#666;overflow-wrap:anywhere}
@@ -5773,7 +5776,410 @@ window.addEventListener('beforeunload',event=>{
  event.preventDefault();event.returnValue='';
 });
 
-function launchProductImageCutout(button){
+// Only the background model runs in the sandbox. Feed it a PNG through a
+// private port. Never give it the form, the image URL or a login session.
+function launchMaskWorker(){
+ window.addEventListener('message',async event=>{
+  if(event.source!==parent||!event.ports[0])return;
+  const port=event.ports[0];
+  try{
+   const {removeBackground}=await import('https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.7.0/+esm');
+   const mask=await removeBackground(event.data,{model:'small',output:{format:'image/png',quality:1}});
+   port.postMessage(mask);
+  }catch(error){
+   console.warn('本機去背模型無法載入',error?.name,error?.message?.slice(0,128));
+   port.postMessage(null);
+  }finally{port.close();}
+ },{once:true});
+}
+function launchBackgroundMask(photo,signal){
+ return new Promise((resolve,reject)=>{
+  const frame=document.createElement('iframe');
+  const {port1,port2}=new MessageChannel();
+  const stop=()=>finish(null,'已取消去背。');
+  const finish=(mask,message)=>{
+   clearTimeout(timer);
+   signal.removeEventListener('abort',stop);
+   frame.onload=null;frame.remove();port1.close();port2.close();
+   if(message)reject(Error(message));else resolve(mask);
+  };
+  const timer=setTimeout(()=>finish(null,'下載去背模型逾時，請稍後重試。'),120000);
+  if(signal.aborted){stop();return;}
+  signal.addEventListener('abort',stop,{once:true});
+  port1.onmessage=({data})=>{
+   if(data instanceof Blob&&data.type==='image/png'&&data.size&&data.size<=24*1024*1024)finish(data);
+   else finish(null,'無法使用本機去背模型，請檢查網路或稍後再試。');
+  };
+  frame.hidden=true;frame.title='本機去背';frame.referrerPolicy='no-referrer';
+  frame.setAttribute('sandbox','allow-scripts');
+  // The model runtime compiles kernels in this opaque, script-only frame.
+  const policy="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: https://cdn.jsdelivr.net https://staticimgly.com; connect-src blob: data: https://cdn.jsdelivr.net https://staticimgly.com; worker-src blob:; img-src blob: data:";
+  frame.srcdoc='<!doctype html><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="'+policy+'"><script>('+launchMaskWorker.toString()+')()<\/script>';
+  frame.onload=()=>{
+   try{frame.contentWindow.postMessage(photo,'*',[port2]);}
+   catch{finish(null,'無法啟動去背，請再試一次。');}
+  };
+  document.body.append(frame);
+ });
+}
+async function launchQuickPNG(inputUrl,signal){
+ if(typeof inputUrl!=='string'||inputUrl.length>15*1024*1024||!/^data:image\/(?:png|jpe?g|webp|gif|avif);base64,/i.test(inputUrl))throw Error('商品圖片格式或大小不符。');
+ async function decode(src){
+  const image=new Image();image.src=src;
+  try{await image.decode();}catch{throw Error('圖片無法讀取，請檢查來源。');}
+  return image;
+ }
+ const photo=await decode(inputUrl);
+ const ratio=Math.min(1,2048/Math.max(photo.naturalWidth,photo.naturalHeight));
+ const W=Math.max(1,Math.round(photo.naturalWidth*ratio)),H=Math.max(1,Math.round(photo.naturalHeight*ratio));
+ const originalSource={naturalWidth:W,naturalHeight:H};
+ const canvas=document.createElement('canvas'),side=Math.max(600,W,H);
+ canvas.width=canvas.height=side;
+ const ctx=canvas.getContext('2d',{willReadFrequently:true});
+ ctx.imageSmoothingQuality='high';ctx.drawImage(photo,Math.floor((side-W)/2),Math.floor((side-H)/2),W,H);
+ const before=ctx.getImageData(0,0,side,side);
+ const subject=paleSubjectSamples(before,originalSource);
+ const pale=subject||lightProduct(before,originalSource);
+ if(subject)boostPaleContrast(ctx,before);
+ const png=await new Promise(res=>canvas.toBlob(res,'image/png'));
+ if(!png)throw Error('圖片轉換失敗。');
+ const mask=await launchBackgroundMask(png,signal);
+ const url=URL.createObjectURL(mask);
+ let image;
+ try{image=await decode(url);}finally{URL.revokeObjectURL(url);}
+ if(image.naturalWidth!==side||image.naturalHeight!==side)throw Error('去背尺寸不符，已保留原圖。');
+ ctx.clearRect(0,0,side,side);ctx.drawImage(image,0,0);
+ const result=ctx.getImageData(0,0,side,side);
+ if(!applyCutMask(result,before,pale,false)||!quickCutSafe(result,before))
+  throw Error('無法確認完整輪廓，請按「去背」手動修補。');
+ ctx.putImageData(result,0,0);
+ const VISIBLE_ALPHA=10,editScale=()=>side/600,outputColor='red',outputCentered=false;
+ const output=make600Image(canvas);
+ if(!output||!output.startsWith('data:image/png;base64,'))throw Error('無法產生透明成品。');
+ return output;
+
+ // Reuse the editor's exact alpha guards, edge refinement and 600px framing.
+ function cleanWhiteCutout({width:w,height:h,data:d}){
+ const n=w*h;
+ let solid=0,white=0;
+ for(let i=0;i<d.length;i+=4){
+  if(d[i+3]<192)continue;
+  solid++;
+  const low=Math.min(d[i],d[i+1],d[i+2]);
+  if(low>=175&&Math.max(d[i],d[i+1],d[i+2])-low<=42)white++;
+ }
+ if(solid<n*.005||white<solid*.4)return false;
+
+ const state=new Uint8Array(n),queue=new Uint32Array(n);
+ const minCore=Math.max(8,Math.round(solid*.0004));
+ const minDetail=Math.max(4,Math.round(minCore*.2));
+ // 1 = visited, 2 = protected item, 3+ = distinct light products (at most 200 by area).
+ let head=0,tail=0,retained=0,lastId=2;
+ function expand(p,alpha,mark){
+  const x=p%w,left=x===0?0:-1,right=x<w-1?1:0;
+  for(let row=p>=w?p-w:p;row<=p+w&&row<n;row+=w){
+   for(let q=row+left;q<=row+right;q++){
+    if(state[q]>=mark||d[4*q+3]<alpha)continue;
+    state[q]=mark===2?state[p]:mark;queue[tail++]=q;
+   }
+  }
+ }
+ // Weak haze must not bridge specks to the garment. Keep separate products,
+ // small dark/coloured accessories and thin features on connected objects.
+ for(let start=0;start<n;start++){
+  if(state[start]||d[4*start+3]<72)continue;
+  state[start]=1;queue[0]=start;head=0;tail=1;
+  let core=0,detail=0,opaque=0;
+  while(head<tail){
+   const p=queue[head++],i=4*p;
+   if(d[i+3]>=192){
+    opaque++;
+    if(p>=w&&p<n-w&&p%w!==0&&p%w!==w-1&&
+       d[i-1]>=160&&d[i+7]>=160&&d[i-4*w+3]>=160&&d[i+4*w+3]>=160)core++;
+   }
+   const low=Math.min(d[i],d[i+1],d[i+2]);
+   if(low<155||Math.max(d[i],d[i+1],d[i+2])-low>52)detail++;
+   expand(p,72,1);
+  }
+  if(core<minCore&&detail<minDetail&&opaque<minCore*6)continue;
+  retained+=opaque;
+  const smooth=core>=n*.005&&core>=opaque*.65&&detail<opaque*.5;
+  const id=smooth?++lastId:2;
+  for(let k=0;k<tail;k++)state[queue[k]]=id;
+ }
+ if(retained<solid*.8)return false;
+
+ head=0;tail=0;
+ for(let p=0;p<n;p++)if(state[p]>=2)queue[tail++]=p;
+ const fringe=Math.max(2,Math.ceil(4*Math.max(w,h)/600));
+ for(let step=0;step<fringe&&head<tail;step++){
+  const end=tail;
+  while(head<end)expand(queue[head++],1,2);
+ }
+ for(let p=0;p<n;p++)if(state[p]<2)d[4*p+3]=0;
+ return lastId>2?state:null;
+}
+
+// Three running box passes approximate a Gaussian on the silhouette only.
+// Rebuild a narrow antialiased boundary instead of softening the product RGB.
+function smoothLightContour({width:w,height:h,data:d},source,regions){
+ const n=w*h,mask=new Uint8Array(n),tmp=new Uint8Array(n);
+ const radius=Math.max(1,Math.round(Math.max(w,h)/310));
+ const span=2*radius+1;
+ for(let p=0;p<n;p++)mask[p]=regions[p]>=3&&d[4*p+3]>=128?255:0;
+ function blur(input,out,lines,length,stride,step){
+  for(let line=0;line<lines;line++){
+   const start=line*step;
+   let sum=input[start]*radius;
+   for(let k=0;k<=radius;k++)sum+=input[start+Math.min(k,length-1)*stride];
+   for(let k=0;k<length;k++){
+    out[start+k*stride]=Math.round(sum/span);
+    sum+=input[start+Math.min(k+radius+1,length-1)*stride]
+        -input[start+Math.max(k-radius,0)*stride];
+   }
+  }
+ }
+ for(let pass=0;pass<3;pass++){
+  blur(mask,tmp,h,w,1,w);
+  blur(tmp,mask,w,h,w,1);
+ }
+ // Distinct products must not acquire a connecting pixel at the end of a gap.
+ function betweenItems(x,y){
+  const reach=2*radius+1;
+  let owner=0;
+  for(let j=Math.max(0,y-reach);j<=Math.min(h-1,y+reach);j++){
+   for(let k=Math.max(0,x-reach);k<=Math.min(w-1,x+reach);k++){
+    const id=regions[j*w+k];
+    if(id<2)continue;
+    if(owner&&id!==owner)return true;
+    owner=id;
+   }
+  }
+  return false;
+ }
+ const slope=(radius+.5)/.46;
+ for(let p=0;p<n;p++){
+  const i=4*p,a=d[i+3],m=mask[p];
+  if(regions[p]===2||(m===0&&!a)||m===255)continue;
+  // Preserve solid dark or coloured threads attached to the light object.
+  if(a>=192&&m<128){
+   const low=Math.min(d[i],d[i+1],d[i+2]);
+   if(low<155||Math.max(d[i],d[i+1],d[i+2])-low>52)continue;
+  }
+  let next=Math.max(0,Math.min(255,127.5+(m-128)*slope));
+  if(next>a){
+   // Only fill a notch along a clear edge. Opposing edges in a narrow
+   // gap have cancelling gradients and must remain separate for splitting.
+   const x=p%w,y=(p/w)|0;
+   const dx=mask[p+Math.min(radius,w-x-1)]-mask[p-Math.min(radius,x)];
+   const dy=mask[p+w*Math.min(radius,h-y-1)]-mask[p-w*Math.min(radius,y)];
+   if(dx*dx+dy*dy<105*105||(a<72&&betweenItems(x,y)))continue;
+   next=Math.min(next,source[i+3]);
+   d[i]=source[i];d[i+1]=source[i+1];d[i+2]=source[i+2];
+  }
+  d[i+3]=next;
+ }
+}
+
+// Refine the model mask only. Sample a fixed neighbourhood scaled to output size.
+function refineCutEdges({width:w,height:h,data:d}){
+ const alpha=new Uint8Array(w*h);
+ let peak=0;
+ for(let p=0;p<alpha.length;p++){
+  alpha[p]=d[4*p+3];
+  peak=Math.max(peak,alpha[p]);
+ }
+ if(peak<192)return;
+ const step=Math.max(1,Math.round(Math.max(w,h)/1100));
+ for(let p=0;p<alpha.length;p++){
+  const a=alpha[p];
+  if(!a||a===255)continue;
+  const x=p%w,y=Math.floor(p/w);
+  let sum=0;
+  for(let j=-2;j<=2;j++){
+   const row=Math.max(0,Math.min(h-1,y+j*step))*w;
+   for(let k=-2;k<=2;k++)sum+=alpha[row+Math.max(0,Math.min(w-1,x+k*step))];
+  }
+  const mean=sum/25;
+  if(a>=72&&Math.abs(mean-a)<2)continue;
+  // Narrow the soft fringe while keeping strong thin lines and antialiasing.
+  const t=Math.max(0,Math.min(1,(mean*.8+a*.2-86)/116));
+  d[4*p+3]=Math.max(a>=224?a:0,Math.min(a+Math.abs(mean-a),255*t*t*(3-2*t)));
+ }
+}
+
+// Identify broad, pale foreground colour in a nearly white photo. Sample the
+// actual image rectangle, excluding the editor's transparent square padding.
+function paleSubjectSamples({width:w,height:h,data:d},photo){
+ const width=photo.naturalWidth,height=photo.naturalHeight;
+ const x0=Math.floor((w-width)/2),y0=Math.floor((h-height)/2);
+ if(x0<0||y0<0||Math.min(width,height)<32)return null;
+ const area=()=>({total:0,pixels:[],light:0,rg:0,bg:0});
+ const border=area(),middle=area();
+ for(let y=0;y<96;y++)for(let x=0;x<96;x++){
+  const edge=Math.min(x,y,95-x,95-y);
+  if(edge>=8&&edge<24)continue;
+  const region=edge<8?border:middle;
+  region.total++;
+  const px=x0+Math.floor((x+.5)*width/96),py=y0+Math.floor((y+.5)*height/96);
+  const i=4*(py*w+px),r=d[i],g=d[i+1],b=d[i+2],low=Math.min(r,g,b);
+  if(d[i+3]<250||low<210||Math.max(r,g,b)-low>18)continue;
+  region.pixels.push(i);
+  region.light+=(r+2*g+b)/4;
+  region.rg+=r-g;region.bg+=b-g;
+ }
+ if(border.pixels.length<border.total*.93||middle.pixels.length<middle.total*.68)return null;
+ for(const region of [border,middle]){
+  for(const key of ['light','rg','bg'])region[key]/=region.pixels.length;
+ }
+ // Ignore ordinary contrast, and ignore small prints on uniform white paper.
+ const dl=middle.light-border.light,dr=middle.rg-border.rg,db=middle.bg-border.bg;
+ if(Math.abs(dl)>8||Math.hypot(dr,db,dl/3)<1.5)return null;
+ // Require a coherent tint, not just a few outliers pulling the mean.
+ const distance=(i,region)=>Math.abs((d[i]+2*d[i+1]+d[i+2])/4-region.light)/3+
+  Math.abs(d[i]-d[i+1]-region.rg)+Math.abs(d[i+2]-d[i+1]-region.bg);
+ const subject=middle.pixels.filter(i=>distance(i,middle)<distance(i,border));
+ return subject.length>=middle.pixels.length*.65?subject:null;
+}
+
+// Boost faint colour differences on the model's private input only.
+function boostPaleContrast(work,{width,height,data:src}){
+ const proxy=work.createImageData(width,height),d=proxy.data;
+ for(let i=0;i<src.length;i+=4){
+  const light=(src[i]+2*src[i+1]+src[i+2])*.25;
+  const shade=195+3*(light-244);
+  for(let c=0;c<3;c++)d[i+c]=shade+22*(src[i+c]-light);
+  d[i+3]=src[i+3];
+ }
+ work.putImageData(proxy,0,0);
+}
+
+// Accept transparency only. Never paint generated colours onto a product.
+function applyCutMask(result,before,pale,cloud){
+ const d=result.data,src=before.data;
+ for(let i=0;i<d.length;i+=4){
+  d[i]=src[i];d[i+1]=src[i+1];d[i+2]=src[i+2];
+  d[i+3]=Math.min(d[i+3],src[i+3]);
+ }
+ if(!cloud){
+  const regions=cleanWhiteCutout(result);
+  if(regions)smoothLightContour(result,src,regions);
+  else refineCutEdges(result);
+ }
+ let solid=0,visible=0,removed=0;
+ for(let i=3;i<d.length;i+=4){
+  d[i]=Math.min(src[i],pale&&d[i]>=220?255:d[i]);
+  if(src[i]<192)continue;
+  solid++;
+  if(d[i]>=192)visible++;
+  if(d[i]<72)removed++;
+ }
+ if(!solid||!visible||!removed)return false;
+ if(cloud&&(visible<solid*.01||removed<solid*.005))return false;
+ if(!pale)return true;
+ let kept=0;
+ for(const i of pale)if(d[i+3]>=192)kept++;
+ if(kept<pale.length*.55||visible<solid*.075||removed<solid*.06)return false;
+ // Reject a white background left in place, or an inverted mask.
+ const W=originalSource.naturalWidth,H=originalSource.naturalHeight;
+ const x=Math.floor((before.width-W)/2),y=Math.floor((before.height-H)/2);
+ let rim=0;
+ for(let j=0;j<32;j++){
+  const px=x+Math.floor((j+.5)*W/32),py=y+Math.floor((j+.5)*H/32);
+  for(const p of [y*before.width+px,(y+H-1)*before.width+px,py*before.width+x,py*before.width+x+W-1]){
+   if(d[p*4+3]>128)rim++;
+  }
+ }
+ return rim<32;
+}
+
+// Broad light garment on a near-white studio background. Use samples from
+// the photo, not the editor padding. Very low contrast whites also get the
+// stronger local model proxy selected by paleSubjectSamples.
+function lightProduct(before,photo){
+ const {width:w,height:h,data:d}=before;
+ const W=photo.naturalWidth,H=photo.naturalHeight;
+ const left=Math.floor((w-W)/2),top=Math.floor((h-H)/2);
+ if(Math.min(W,H)<64||left<0||top<0)return null;
+ let white=0,sum=0,total=0;
+ const middle=[];
+ for(let y=0;y<48;y++)for(let x=0;x<48;x++){
+  const rim=Math.min(x,y,47-x,47-y);
+  if(rim>=3&&rim<14)continue;
+  const i=4*((top+Math.floor((y+.5)*H/48))*w+left+Math.floor((x+.5)*W/48));
+  const low=Math.min(d[i],d[i+1],d[i+2]),high=Math.max(d[i],d[i+1],d[i+2]);
+  if(rim<3){
+   total++;
+   if(d[i+3]>=225&&low>=218&&high-low<=20){white++;sum+=(d[i]+d[i+1]+d[i+2])/3;}
+  }else if(d[i+3]>=245&&low>=165&&high-low<=75){
+   middle.push(i);
+  }
+ }
+ if(white<total*.88||middle.length<400*.52)return null;
+ // A small coloured logo on white paper is not a pale garment.
+ const mean=sum/white;
+ const fabric=middle.filter(i=>Math.max(d[i],d[i+1],d[i+2])-Math.min(d[i],d[i+1],d[i+2])>=5||
+    Math.abs(mean-(d[i]+d[i+1]+d[i+2])/3)>5);
+ return fabric.length>=400*.44?fabric:null;
+}
+
+// Automatic uploads need measurable foreground AND background. A few flecks
+// or an isolated logo should not be committed in place of the whole product.
+function quickCutSafe(result,before){
+ const mask=result.data,source=before.data;
+ let visible=0,clear=0,solid=0;
+ for(let i=3;i<mask.length;i+=4){
+  if(source[i]<192)continue;
+  solid++;
+  if(mask[i]>=192)visible++;
+  if(mask[i]<72)clear++;
+ }
+ return solid>0&&visible>=solid*.025&&clear>=solid*.02;
+}
+function make600Image(source){
+ // Inspect source pixels so downsampling cannot erase faint, thin details.
+ const sw0=source.width,sh0=source.height;
+ const pixels=source.getContext('2d').getImageData(0,0,sw0,sh0).data;
+ let minX=sw0,minY=sh0,maxX=-1,maxY=-1;
+
+ for(let y=0;y<sh0;y++)for(let x=0;x<sw0;x++){
+  if(pixels[(y*sw0+x)*4+3]>VISIBLE_ALPHA){
+   if(x<minX)minX=x;if(x>maxX)maxX=x;
+   if(y<minY)minY=y;if(y>maxY)maxY=y;
+  }
+ }
+
+ if(maxX<0)return '';
+
+ const pad=Math.ceil(3*editScale());
+ const x1=Math.max(0,minX-pad);
+ const y1=Math.max(0,minY-pad);
+ const x2=Math.min(sw0,maxX+1+pad);
+ const y2=Math.min(sh0,maxY+1+pad);
+ const sw=x2-x1,sh=y2-y1;
+ const longSide=outputColor==='small'?400:outputColor==='blue'?560:520;
+ const alignment=outputCentered?'center':outputColor;
+ const margin=outputColor==='small'?40:outputColor==='blue'?20:40;
+ const scale=longSide/Math.max(sw,sh);
+ const dw=Math.round(sw*scale),dh=Math.round(sh*scale);
+
+ const out=document.createElement('canvas');
+ out.width=600;out.height=600;
+ const c=out.getContext('2d');
+ c.imageSmoothingEnabled=true;
+ c.imageSmoothingQuality='high';
+
+ const dx=Math.round((600-dw)/2);
+ const dy=alignment==='center'?Math.round((600-dh)/2):600-margin-dh;
+ c.drawImage(source,x1,y1,sw,sh,dx,dy,dw,dh);
+
+ return out.toDataURL('image/png');
+}
+
+
+}
+
+function launchProductImageCutout(button,quick=false){
  const form=button.closest('form'),box=button.closest('.launchProductImages'),row=button.closest('.launchProductImageRow');
  const input=row?.querySelector('[data-product-image-url]'),inputValue=input?.value.trim()||'',sourceUrl=launchProductImageToolSource(inputValue);
  if(!form||!box||!row||!input||launchProductImageCutoutPending(form))return;
@@ -5786,6 +6192,7 @@ function launchProductImageCutout(button){
  const fallbackTarget=!print&&form.jiwuCutoutInitialForm===launchCutoutFormSignature(form)?savedTarget:null;
  if(launchBackgroundCutoutJobs.has(uploadKey)){launchProductImageCutoutStatus(box,'這張圖正在背景上傳。');return;}
  const previous=launchProductCutoutJob;
+ if(previous?.quick&&!previous.done&&!previous.canceled){launchProductImageCutoutStatus(box,'請先完成或取消目前的去背。');return;}
  if(previous&&!previous.done&&!previous.canceled&&launchProductCutoutWindow&&!launchProductCutoutWindow.closed){
   try{launchProductCutoutWindow.focus();}catch{}
   launchProductImageCutoutStatus(box,'已有一張圖片在去背，請先完成或取消，避免蓋掉未儲存的修改。');
@@ -5794,18 +6201,20 @@ function launchProductImageCutout(button){
  if(previous&&!previous.done&&!previous.canceled)previous.cancel('已關閉工具箱，保留原圖。');
  const tool=new URL('https://jiwusales.github.io/amnbk/cutout/remove.html');
  const requestId=typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,'0')).join('');
- tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,v:'20261213-gemini-web-1'}).toString();
+ tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,v:'20261213-quick-cutout-1'}).toString();
  // Navigate the previous tool window directly, including on the LAN origin.
- let editor=launchProductCutoutWindow;
+ let editor=quick?null:launchProductCutoutWindow;
  const session=launchProductCutoutSessionId;
  const useSwitch=!!(session&&editor&&!editor.closed);
  if(editor&&!editor.closed&&!useSwitch){try{editor.location.href=tool.href;}catch{editor=null;}}
  else if(!useSwitch)editor=null;
+ if(!quick){
  if(!editor)editor=window.open(tool.href,launchProductCutoutWindowName);
  if(!editor){launchProductImageCutoutStatus(box,'請允許彈出視窗後，再按去背。',true);return;}
  launchProductCutoutWindow=editor;
  if(!useSwitch)launchProductCutoutSessionId='';
  try{editor.focus();}catch{}
+ }
  const dialog=form.closest('dialog');
  let identity=launchProductImageCutoutIdentity(form,box),images=JSON.stringify(launchProductImageValues(box));
  const groupId=typeof launchCurrent==='undefined'?null:launchCurrent?.id;
@@ -5815,7 +6224,7 @@ function launchProductImageCutout(button){
  const disabled=[...form.querySelectorAll('button[type="submit"],input[type="submit"],[data-launch-image-cutout]')].map(control=>[control,control.disabled]);
  const controller=new AbortController();let observer,timer,sourceTask;
  const cancel=document.createElement('button');cancel.type='button';cancel.className='btn light';cancel.textContent='取消去背';cancel.dataset.launchCutoutCancel='';
- const job={box,form,row,done:false,canceled:false,ready:false};
+ const job={box,form,row,quick,done:false,canceled:false,ready:false};
  launchProductCutoutJob=job;
  const context=()=>form.isConnected&&row.isConnected&&row.closest('form')===form&&input.isConnected&&input.value.trim()===inputValue&&(!dialog||dialog.open)&&(!dialog||document.getElementById('launchDialog')===dialog)&&(typeof launchCurrent==='undefined'?null:launchCurrent?.id)===groupId&&launchProductImageCutoutIdentity(form,box)===identity&&JSON.stringify(launchProductImageValues(box))===images;
  job.contextCurrent=context;
@@ -5835,11 +6244,48 @@ function launchProductImageCutout(button){
  (form.jiwuImageCutouts??=new Set()).add(job);
  for(const [control]of disabled)control.disabled=true;
  button.textContent='工具箱編輯中…';button.setAttribute('aria-busy','true');
- launchProductImageCutoutStatus(box,'魔術棒與 Auto 在本機去背。Gemini 網頁版可匯回透明 PNG，上傳後會自動回填。');
+ if(!quick)launchProductImageCutoutStatus(box,'去背工具可直接貼上 Gemini 去背圖，再暫存一起上傳。');
  cancel.addEventListener('click',()=>job.cancel());box.append(cancel);
  dialog?.addEventListener('close',()=>job.cancel(''),{signal:controller.signal});
  form.addEventListener('input',changed,{capture:true,signal:controller.signal});form.addEventListener('change',changed,{capture:true,signal:controller.signal});
  observer=new MutationObserver(changed);observer.observe(form,{subtree:true,childList:true});
+ // Work on one original image without navigating away, saving the form or
+ // flushing an existing batch. The same cancellation and identity checks
+ // protect both the local inference step and the asynchronous receipt.
+ if(quick){
+  const session=authToken;
+  const same=()=>active()&&session&&session===authToken&&
+   (!print||launchPrintCutoutOpen(form))&&input.closest('.launchProductImageRow')===row;
+  const stale=()=>job.cancel('商品、圖片或登入狀態已變更，未回填。',true);
+  timer=setInterval(changed,700);
+  document.getElementById('logout')?.addEventListener('click',stale,{signal:controller.signal});
+  window.addEventListener('pagehide',stale,{signal:controller.signal});
+  button.textContent='去背中…';
+  launchProductImageCutoutStatus(box,'本機去背中，首次使用需下載模型。');
+  void (async()=>{
+   try{
+    const source=await launchProductImageToolData(sourceUrl);
+    if(!same()){stale();return;}
+    const result=await launchQuickPNG(source?.dataUrl,controller.signal);
+    if(!same()){stale();return;}
+    button.textContent='回填中…';
+    cancel.textContent='取消回填';
+    launchProductImageCutoutStatus(box,'已去背，正在上傳這張成品。');
+    const urls=await launchGitHubImages([result]);
+    if(!same()){stale();return;}
+    if(!launchCutoutGitHubURL(urls[0],'png'))throw Error(urls.error||'圖庫未確認上傳。');
+    job.done=true;cleanup();
+    launchFillCutoutImage(input,urls[0]);
+    launchProductImageCutoutStatus(box,'已去背並回填這張圖片，按「確定」儲存。');
+   }catch(error){
+    if(job.canceled)return;
+    const reason=error?.name==='Error'?error.message.slice(0,140):'去背或上傳失敗，請稍後重試。';
+    if(job.done)launchProductImageCutoutStatus(box,'請確認這張圖片是否已回填。',true);
+    else job.cancel('未回填，保留原圖。'+reason,true);
+   }
+  })();
+  return;
+ }
  timer=setInterval(()=>{changed();if(!job.done&&!job.canceled&&editor.closed)job.cancel('已關閉工具箱，保留原圖。');},700);
  window.addEventListener('message',async event=>{
   const data=event.data;
@@ -6095,7 +6541,7 @@ function launchProductImageRowsMarkup(images){
 }
 function launchProductImageRow(url,index){
  const safe=launchSafeURL(url);
- return `<div class="launchProductImageRow"><button type="button" class="launchProductImageDragHandle" aria-label="拖移第 ${index+1} 張圖片排序" title="拖移排序，也可用上下方向鍵" onpointerdown="launchProductImageDrag(event)" onkeydown="launchProductImageDragKey(event)">≡</button><div class="launchProductImagePreview"><img data-launch-image-menu src="${safe?launchImage(safe):''}" alt="第 ${index+1} 張商品圖片" ${safe?'':'hidden'} loading="lazy" decoding="async" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span ${safe?'hidden':''}>無預覽</span></div><input type="url" data-product-image-url aria-label="第 ${index+1} 張圖片網址" placeholder="貼上圖片網址" value="${esc(url)}" oninput="launchProductImageInput(this)"><div class="launchProductImageActions"><button type="button" class="btn light launchProductImageCutout" data-launch-image-cutout aria-label="第 ${index+1} 張圖片去背" onclick="launchProductImageCutout(this)" ${safe?'':'disabled'}>去背</button><button type="button" class="btn light launchProductImageDelete" aria-label="刪除第 ${index+1} 張圖片" onclick="launchProductImageRemove(this)">刪除</button></div></div>`;
+ return `<div class="launchProductImageRow"><button type="button" class="launchProductImageDragHandle" aria-label="拖移第 ${index+1} 張圖片排序" title="拖移排序，也可用上下方向鍵" onpointerdown="launchProductImageDrag(event)" onkeydown="launchProductImageDragKey(event)">≡</button><div class="launchProductImagePreview"><img data-launch-image-menu src="${safe?launchImage(safe):''}" alt="第 ${index+1} 張商品圖片" ${safe?'':'hidden'} loading="lazy" decoding="async" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span ${safe?'hidden':''}>無預覽</span></div><input type="url" data-product-image-url aria-label="第 ${index+1} 張圖片網址" placeholder="貼上圖片網址" value="${esc(url)}" oninput="launchProductImageInput(this)"><div class="launchProductImageActions"><button type="button" class="btn light launchProductImageCutout" data-launch-image-cutout aria-label="第 ${index+1} 張圖片去背" onclick="launchProductImageCutout(this)" ${safe?'':'disabled'}>去背</button><button type="button" class="btn light" data-quick-cutout aria-label="第 ${index+1} 張圖片一鍵去背回填" title="免費本機去背，自動上傳並回填這張圖片" onclick="const manual=this.previousElementSibling;if(!manual.disabled)launchProductImageCutout(manual,true)">去背回填</button><button type="button" class="btn light launchProductImageDelete" aria-label="刪除第 ${index+1} 張圖片" onclick="launchProductImageRemove(this)">刪除</button></div></div>`;
 }
 function launchProductImageValues(box){return [...box.querySelectorAll('[data-product-image-url]')].map(input=>input.value.trim());}
 function launchProductImageSync(box){box.querySelector('input[type="hidden"]').value=launchProductImageValues(box).filter(Boolean).join('、');launchTalkingBindPhotoRows(box.closest('form'));}
@@ -6109,7 +6555,7 @@ function launchProductImageRender(box,images){
   const replacement=[...box.querySelectorAll('.launchProductImageRow')].find(node=>
    !node.jiwuDetachCutout&&node.querySelector('[data-product-image-url]').value.trim()===value);
   if(!replacement){row.jiwuDetachCutout();continue;}
-  for(const selector of ['.launchProductImageDragHandle','[data-product-image-url]','[data-launch-image-cutout]','.launchProductImageDelete']){
+  for(const selector of ['.launchProductImageDragHandle','[data-product-image-url]','[data-launch-image-cutout]','[data-quick-cutout]','.launchProductImageDelete']){
    row.querySelector(selector).setAttribute('aria-label',replacement.querySelector(selector).getAttribute('aria-label'));
   }
   row.querySelector('img').alt=replacement.querySelector('img').alt;
@@ -6448,7 +6894,7 @@ function launchProductImageRemove(button){
  else{
   rows.forEach((item,i)=>{
    const number='第 '+(i+1)+' 張';
-   for(const control of item.querySelectorAll('.launchProductImageDragHandle,[data-product-image-url],[data-launch-image-cutout],.launchProductImageDelete')){
+   for(const control of item.querySelectorAll('.launchProductImageDragHandle,[data-product-image-url],[data-launch-image-cutout],[data-quick-cutout],.launchProductImageDelete')){
     const label=control.getAttribute('aria-label');
     if(label)control.setAttribute('aria-label',label.replace(/第 \d+ 張/,number));
    }
