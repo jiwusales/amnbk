@@ -12,6 +12,7 @@
 <script id="jiwu-friendly-errors">
 // Display wording only: original errors remain available to retry/offline logic.
 window.jiwuShortFailureReason=function(error){
+ if(error==='儲存逾時，請保留分頁並按 SAVE 重試，不用重傳圖片')return error;
  const raw=String(error?.message??error??'').trim();
  const status=Number(error?.status||raw.match(/(?:HTTP\s*|[（(])([45]\d{2})\b/i)?.[1]);
  if(globalThis.navigator?.onLine===false||/ERR_INTERNET_DISCONNECTED|\b(?:device|browser) is offline\b|^(?:沒有網路|網路已中斷)/i.test(raw))return '網站暫時罷工ㄌ，小法師維修中請稍等இдஇ';
@@ -3948,6 +3949,23 @@ async function launchPublishDraftBatch(){
   launchRefreshDraftBatchButtons();
  }
 }
+// A timed-out operation might already have committed. Only reuse its request ID
+// for the exact same group, baseline and account, never after a subsequent edit.
+const launchFailedRequests=new WeakMap();
+function launchPrepareSaveRequest(id,payload,progressId){
+ const failed=launchFailedSaves.get(id);
+ const prior=failed&&launchFailedRequests.get(failed);
+ const requestId=prior&&prior.auth===authToken&&JSON.stringify(failed)===JSON.stringify(payload.group)&&
+  JSON.stringify(prior.base)===JSON.stringify(payload.baseGroup)?prior.requestId:crypto.randomUUID();
+ payload.requestId=requestId;
+ return {requestId,base:payload.baseGroup,auth:authToken,progressId};
+}
+function launchClearFailedProgress(id){
+ const failed=launchFailedSaves.get(id),request=failed&&launchFailedRequests.get(failed);
+ if(request&&launchMoveProgressJobs.get(request.progressId)?.state==='失敗'){
+  launchMoveProgressJobs.delete(request.progressId);launchPaintMoveProgress();
+ }
+}
 async function launchSaveClick(options={}){
  const source=options.group||launchCurrent;
  // Background moves clear launchCurrent immediately; capture their snapshot before yielding.
@@ -3959,8 +3977,14 @@ async function launchSaveClick(options={}){
  let snapshot=structuredClone(source);const id=snapshot.id,submittedBase=structuredClone(readBackendSnapshot('launchGroup_'+id)||null);
  const editorSnapshot=structuredClone(snapshot),signature=launchSaveSignature;
  const savedSignature=signature(snapshot);
+ // Repeated SAVE clicks while this exact canvas is queued share one write.
+ const ordinary=!options.previousStatus&&!options.publishItemIds?.length;
+ const pending=launchQueuedSaveContexts.get(id);
+ if(ordinary&&!Object.keys(options).length&&pending?.ordinary&&pending.auth===authToken&&
+    launchSubmittedSignatures.get(id)===savedSignature&&JSON.stringify(pending.snapshot)===JSON.stringify(snapshot))return launchSaveTail;
+ let submittedRequest;
  launchSubmittedSignatures.set(id,savedSignature);
- const predecessor=launchSavePendingByGroup.get(id)?launchQueuedSaveContexts.get(id):null,saveContext={snapshot:structuredClone(snapshot),savedRevision:null,predecessor};
+ const predecessor=launchSavePendingByGroup.get(id)?launchQueuedSaveContexts.get(id):null,saveContext={snapshot:structuredClone(snapshot),savedRevision:null,predecessor,ordinary,auth:authToken};
  launchQueuedSaveContexts.set(id,saveContext);
  if(!launchSavePendingByGroup.get(id)){launchSavedRevisions.set(id,snapshot.revision);launchSavedBases.set(id,submittedBase?.revision===snapshot.revision?submittedBase:null);}
  launchSavePendingByGroup.set(id,(launchSavePendingByGroup.get(id)||0)+1);
@@ -3970,7 +3994,9 @@ async function launchSaveClick(options={}){
  }
  const completed=parts.length?parts.join('、'):'畫布修改';
  const progressId=options.progressId||(options.previousStatus?null:'save-'+launchId());
- const saveProgress=(state,error='')=>{if(progressId)launchMoveProgress(progressId,snapshot.name,state,error,options.actionLabel||'儲存・'+completed);};
+ const saveProgress=(state,error='')=>{
+  if(state==='失敗'&&submittedRequest&&(error?.name==='AbortError'||error?.name==='TimeoutError'||[408,504].includes(error?.status)))error='儲存逾時，請保留分頁並按 SAVE 重試，不用重傳圖片';
+  if(progressId)launchMoveProgress(progressId,snapshot.name,state,error,options.actionLabel||'儲存・'+completed);};
  saveProgress('排隊中');
  launchPendingSaves++;
  launchSaveTail=launchSaveTail.then(async()=>{
@@ -3998,12 +4024,14 @@ async function launchSaveClick(options={}){
   }else{
    const payload={group:snapshot,baseGroup:launchSavedBases.get(id)};
    if(options.publishItemIds?.length)payload.publishItemIds=options.publishItemIds;
+   if(ordinary)submittedRequest=launchPrepareSaveRequest(id,payload,progressId);
    d=await launchPost('launchSave',payload,progressId);
   }
   if(options.publishItemIds?.some(itemId=>!d.group?.items?.some(item=>item.id===itemId&&item.isDraft!==true))){
    throw Error('資料庫尚未確認商品上架');
   }
   if(options.previousStatus&&d.group?.status!==snapshot.status)throw new Error('資料庫尚未確認'+(options.actionLabel||'狀態變更')+'完成');
+  launchClearFailedProgress(id);
   saveContext.savedRevision=d.group.revision;
   launchSavedRevisions.set(id,d.group.revision);launchSavedBases.set(id,structuredClone(d.group));launchFailedSaves.delete(id);
   saveBackendSnapshot('launchGroup_'+id,d.group);launchClearListCache();
@@ -4015,7 +4043,11 @@ async function launchSaveClick(options={}){
    if(clean){launchDirty=false;const b=document.getElementById('launchSave');if(b)b.textContent='SAVE';document.querySelectorAll('[data-launch-save]').forEach(x=>x.textContent='SAVE');if(options.render!==false&&document.body.dataset.page==='launch'){const scroll=options.preserveScroll?launchOrderScrollState():null;launchRenderEditor();if(scroll)launchRestoreProductScroll(scroll);}}
   }
   saveProgress('完成');if(options.onSuccess)options.onSuccess(d.group);launchCompletionToast(editorMergeError?'已儲存；'+editorMergeError.message:options.successMessage||'已完成：'+completed,!!editorMergeError);
- }).catch(error=>{saveProgress('失敗',error);if(options.onFailure)options.onFailure(error);launchFailedSaves.set(id,snapshot);launchSubmittedSignatures.delete(id);if(launchCurrent?.id===id){launchDirty=true;if(options.previousStatus&&launchCurrent.status===snapshot.status){launchCurrent.status=options.previousStatus;if(document.body.dataset.page==='launch')launchRenderEditor();}}if(options.showFailureToast!==false)launchCompletionToast(error,true,'，修改仍保留，請重新儲存');}).finally(()=>{launchPendingSaves--;const remaining=(launchSavePendingByGroup.get(id)||1)-1;if(remaining)launchSavePendingByGroup.set(id,remaining);else{launchSavePendingByGroup.delete(id);launchQueuedSaveContexts.delete(id);}});
+ }).catch(error=>{saveProgress('失敗',error);if(options.onFailure)options.onFailure(error);if(submittedRequest){
+   launchClearFailedProgress(id);
+   launchFailedRequests.set(snapshot,submittedRequest);
+  }
+  launchFailedSaves.set(id,snapshot);launchSubmittedSignatures.delete(id);if(launchCurrent?.id===id){launchDirty=true;if(options.previousStatus&&launchCurrent.status===snapshot.status){launchCurrent.status=options.previousStatus;if(document.body.dataset.page==='launch')launchRenderEditor();}}if(options.showFailureToast!==false)launchCompletionToast(error,true,'，修改仍保留，請重新儲存');}).finally(()=>{launchPendingSaves--;const remaining=(launchSavePendingByGroup.get(id)||1)-1;if(remaining)launchSavePendingByGroup.set(id,remaining);else{launchSavePendingByGroup.delete(id);launchQueuedSaveContexts.delete(id);}});
  return launchSaveTail;
 }
 const launchMoveProgressJobs=new Map();
@@ -4916,6 +4948,11 @@ function launchTalkingApplyColors(product,form){
    bound.add(color);
   }
   const mapped=launchTalkingPhotoMatch(state.mapping,url)||launchTalkingSharedPhotoColor(url,state.colors);
+  if(!mapped&&launchTalkingUploadedPhoto(url)&&row.dataset.talkingPhotoColor===color){
+   launchTalkingSetCutout(options,color,url);
+   const restored=options.colorPresentation?.[color];
+   if(restored)presentation.set(color,{...presentation.get(color),...restored});
+  }
   if(state.drafts.has(color)||state.drafts.has(url)||url&&!mapped) presentation.set(color,{...presentation.get(color),...data,...(url?{image:url}:{})});
  }
  if(manual.size)options.manualPhotoColors=[...manual.values()];
@@ -6315,7 +6352,7 @@ function launchProductImageCutout(button,quick=false){
     if(confirmApply&&!print&&!removed&&!form.jiwuImageCutouts?.size&&box.isConnected){
      const retry=box.querySelector('[data-cutout-retry]');
      const left=form.jiwuCutoutUploads?.size;
-     const text=left?'還有 '+left+' 張待回填。':'圖片已回填，按確定套用。';
+     const text=left?'還有 '+left+' 張待回填。':'圖片已上傳，按「確定」儲存商品。';
      launchProductImageCutoutStatus(box,retry?launchCutoutRetryMessage:ok?text:message,!!retry||!ok);
     }
     if(print&&launchPrintCutoutOpen(form)){
@@ -6326,7 +6363,7 @@ function launchProductImageCutout(button,quick=false){
       if(!other||entry.form.jiwuImageCutouts?.size)continue;
       if(!removed&&!ok&&entry.form===form)launchProductImageCutoutStatus(other,message,true);
       else if(other.querySelector('[data-launch-cutout-status]')?.dataset.error!=='true')
-       launchProductImageCutoutStatus(other,pending?launchPrintUploadMessage(print):ok?'圖片已回填，按確定一起儲存。':'');
+       launchProductImageCutoutStatus(other,pending?launchPrintUploadMessage(print):ok?'圖片已上傳，按「確定」儲存商品。':'');
      }
     }
     receipt=null;
@@ -6337,7 +6374,7 @@ function launchProductImageCutout(button,quick=false){
     }
     if(button.isConnected||print&&form.contains(button)){button.textContent='修圖';button.disabled=!!form.jiwuImageCutouts?.size||!launchProductImageToolSource(input.value);}
     if(!combined)launchMoveProgress(progressId,target.name,ok?'完成':'失敗',message,'去背上傳');
-    if(ok&&!(print?launchPrintUploadCount(print):form.jiwuCutoutUploads?.size))launchCompletionToast(target.name+(print||form.isConnected&&(!dialog||dialog.open)?'：圖片已回填，按確定套用':'：圖片已回填，請按 SAVE 儲存'));
+    if(ok&&!(print?launchPrintUploadCount(print):form.jiwuCutoutUploads?.size))launchCompletionToast(target.name+(print||form.isConnected&&(!dialog||dialog.open)?'：圖片已上傳，按「確定」儲存商品':'：圖片已回填，請按 SAVE 儲存'));
    };
    row.jiwuDetachCutout=()=>finish(false,'',true);
    launchBackgroundCutoutJobs.set(key,progressId);
@@ -6486,7 +6523,7 @@ function launchProductImageCutout(button,quick=false){
    if(!output){job.cancel('工具箱未回傳有效圖片網址，已保留原圖。',true);return;}
    job.done=true;cleanup();
    launchFillCutoutImage(input,output);
-   launchProductImageCutoutStatus(box,'去背圖片已回填，按確定套用。');
+   launchProductImageCutoutStatus(box,'去背圖片已上傳，按「確定」儲存商品。');
    editor.postMessage({type:'jiwu-image-edit-ack',requestId,url:output},tool.origin);
   }else if(data.type==='jiwu-image-edit-error'){
    job.cancel('工具箱無法載入圖片，已保留原圖，請重新按「修圖」。',true);
@@ -7189,6 +7226,18 @@ function launchPrintFields(form){
  const extra=[...form.querySelectorAll('input[data-talking-field],input[data-talking-photo-color]')];
  return JSON.stringify([fields,extra.map(input=>[input.value,input.dataset.manual]),form.jiwuManualImageURL]);
 }
+// A successful upload edits form fields. Only a changed form needs a product save.
+// Reopening an unchanged card after a failed save can retry the existing canvas.
+function launchCloseUnchangedProduct(){
+ const group=launchCurrent;
+ launchFinishProductEditor();
+ if(group&&group===launchCurrent&&launchFailedSaves.has(group.id)&&!launchSavePendingByGroup.has(group.id))return launchSaveProductCard();
+}
+function launchSingleFormState(form){
+ const fields=form.elements;
+ return JSON.stringify([launchPrintFields(form),fields.namedItem('name')?.value,fields.namedItem('role')?.value,
+  form.jiwuApparelOptions,form.jiwuManualColors?.enabled]);
+}
 async function launchSaveProductPrints(editor){
  if(editor.saving||!launchPrintEditorCurrent(editor))return;
  const {entries,group,active}=editor;
@@ -7200,7 +7249,10 @@ async function launchSaveProductPrints(editor){
   const item=group.items[index];
   return launchOdmPrintName(item)!==label+editor.title||(item.role||'')!==editor.role;
  });
- if(!changes.length&&!shared)changes.push(active);
+ if(!changes.length&&!shared){
+  if(!group.items[active.index].isDraft)return launchCloseUnchangedProduct();
+  changes.push(active);
+ }
  const updates=new Map();
  const submitted=launchPrintFields(active.form);
  editor.saving=true;
@@ -7291,6 +7343,7 @@ function launchRenderProductForm(index,mode,editor){
   launchAutoProductInfo(form,{expandMunyu:index<0});launchSuggestFormKind(form);void launchLoadProductKinds(root);launchLoadPriceHistory();
   form.jiwuCutoutInitialForm=launchCutoutFormSignature(form);
   if(editor)editor.active.initial=launchPrintFields(form);
+  else if(index>=0&&!p.isDraft&&!draw&&!odm)form.jiwuInitialProductState=launchSingleFormState(form);
   form.addEventListener('input',event=>{if(event.target.name==='price')launchPaintPriceHistory();else if(['kind','original'].includes(event.target.name))launchLoadPriceHistory();});
  }
 }
@@ -7436,7 +7489,11 @@ function launchWaitForBulkConnection(dialog,active,delay){
 async function launchProductSubmit(e,index,mode,preparedItems=null){
  e.preventDefault();
  if(e.target.jiwuPrintEditor)return launchSaveProductPrints(e.target.jiwuPrintEditor);
- return launchProcessProductForm(e.target,index,mode,preparedItems);
+ const form=e.target;
+ if(mode==='single'&&index>=0&&!preparedItems&&form.jiwuInitialProductState&&
+    !form.jiwuImageCutouts?.size&&!form.jiwuCutoutUploads?.size&&!form.jiwuTalkingSubmit&&!form.jiwuDrawEdit&&
+    form.jiwuInitialProductState===launchSingleFormState(form))return launchCloseUnchangedProduct();
+ return launchProcessProductForm(form,index,mode,preparedItems);
 }
 async function launchProcessProductForm(form,index,mode,preparedItems=null){
  if(launchProductImageCutoutPending(form)||form.jiwuTalkingSubmit)return;if(form.jiwuCutoutUploads?.size){alert('請先在去背視窗上傳已暫存的圖片，並等回填後再按確定。');return;}const group=launchCurrent,f=new FormData(form);
@@ -9815,6 +9872,46 @@ async function tmallRemoteBrowserRead(url){
  throw Error('Mac 天貓讀取逾時：請保持 Mac Chrome 開啟、登入天貓及吉物後台，並重新載入訂購狀態同步外掛');
 }
 
+// Encode only the two group snapshots, never authentication or routing fields.
+// The existing relay and backup still receive JSON and the same requestId.
+const launchWireLimit=9*1024*1024;
+async function launchPackGroup(value){
+ const raw=new TextEncoder().encode(JSON.stringify(value));
+ if(raw.byteLength<128*1024||raw.byteLength>launchWireLimit)return null;
+ const stream=new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip'));
+ const bytes=new Uint8Array(await new Response(stream).arrayBuffer());
+ if(bytes.length*4/3>=raw.byteLength)return null;
+ const chunks=[];
+ for(let pos=0;pos<bytes.length;pos+=16384)chunks.push(String.fromCharCode(...bytes.subarray(pos,pos+16384)));
+ return btoa(chunks.join(''));
+}
+async function launchUnpackGroup(encoded){
+ if(typeof encoded!=='string'||!encoded||encoded.length>launchWireLimit)throw Error('商品資料大小異常');
+ const binary=atob(encoded),bytes=new Uint8Array(binary.length);
+ for(let i=0;i<bytes.length;i++)bytes[i]=binary.charCodeAt(i);
+ const reader=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+ const decoder=new TextDecoder('utf-8',{fatal:true}),parts=[];
+ let size=0;
+ try{
+  for(;;){
+   const {value,done}=await reader.read();if(done)break;
+   size+=value.byteLength;
+   if(size>launchWireLimit)throw Error('商品資料超過大小限制');
+   parts.push(decoder.decode(value,{stream:true}));
+  }
+  parts.push(decoder.decode());
+ }catch(error){await reader.cancel().catch(()=>{});throw error;}
+ return JSON.parse(parts.join(''));
+}
+async function launchSaveWireParams(params){
+ if(!params.group||typeof params.group!=='object'||typeof CompressionStream!=='function'||typeof DecompressionStream!=='function')return params;
+ const {group,baseGroup,...rest}=params;
+ try{
+  const launchGzip=await launchPackGroup({group,baseGroup});
+  if(launchGzip)return {...rest,launchGzip};
+ }catch{/* Older browsers can still use the existing JSON format. */}
+ return params;
+}
 async function apiRequest(action,params={}){
 let browserURL='';
 if(action==='launchProductInfo')browserURL=params.item?.url||'';
@@ -9832,7 +9929,8 @@ if(browserHost==='munyugurumi.jp'&&['launchProductInfo','launchScrape'].includes
 const requestAuth=authToken,requestId=params.requestId||crypto.randomUUID(),controller=new AbortController();
 const timer=setTimeout(()=>controller.abort(),['authCheck','launchGet'].includes(action)?20000:action==='launchAnnouncementPreview'?120000:90000);
 try{
-const r=await fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...(requestAuth?{token:requestAuth}:{}),...params,requestId}),signal:controller.signal});
+const wire=action==='launchSave'?await launchSaveWireParams(params):params;
+const r=await fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...(requestAuth?{token:requestAuth}:{}),...wire,requestId}),signal:controller.signal});
 const retryHeader=r.status===429?r.headers.get('Retry-After'):null;
 const retryAfter=retryHeader?(Number(retryHeader)||Math.max(1,Math.ceil((Date.parse(retryHeader)-Date.now())/1000))):undefined;
 const responseText=await r.text();let data;
@@ -9844,6 +9942,13 @@ if(!r.ok||data?.ok===false){
   showLogin();
  }
  throw Object.assign(new Error(data?.error||'資料讀取失敗'),{status:r.status,retryAfter:data?.retryAfter??retryAfter,retryAt:data?.retryAt,code:data?.code});
+}
+if(action==='launchSave'){
+ if(data?.launchGzip){
+  data.group=await launchUnpackGroup(data.launchGzip);
+  delete data.launchGzip;
+ }
+ if(!data?.group?.revision||data.group.id!==params.group?.id||!Array.isArray(data.group.items))throw Error('尚未確認商品儲存結果');
 }
 return data;
 }finally{clearTimeout(timer);}
