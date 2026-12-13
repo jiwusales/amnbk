@@ -5912,7 +5912,99 @@ function launchBackgroundMask(photo,signal){
   else{frame.onload=send;document.body.append(frame);}
  });
 }
-async function launchQuickPNG(inputUrl,signal){
+// Sample the photo bounds, never the transparent padding of the square canvas.
+// A finished transparent product can be kept as-is in a page-wide run.
+function inspectProductPhoto({width:w,height:h,data:d},photo){
+ const W=photo.naturalWidth,H=photo.naturalHeight;
+ const left=Math.floor((w-W)/2),top=Math.floor((h-H)/2);
+ if(Math.min(W,H)<32)return {};
+ let rim=0,clearRim=0,whiteRim=0,clear=0,solid=0,dark=0,faded=0;
+ for(let y=0;y<64;y++)for(let x=0;x<64;x++){
+  const i=4*((top+Math.floor((y+.5)*H/64))*w+left+Math.floor((x+.5)*W/64));
+  const a=d[i+3];
+  if(a<=10)clear++;
+  if(a>=192)solid++;
+  if(a>=220&&a<255)faded++;
+  if(Math.min(x,y,63-x,63-y)<2){
+   rim++;
+   if(a<=10)clearRim++;
+   if(a>=250&&Math.min(d[i],d[i+1],d[i+2])>=215)whiteRim++;
+  }
+  if(x>=16&&x<48&&y>=16&&y<48&&darkFabricPixel(d,i))dark++;
+ }
+ return {
+  transparent:clearRim>=rim*.94&&clear>=4096*.14&&solid>=4096*.025,
+  faded:faded>solid*.35,
+  studio:whiteRim>=rim*.94, dark:dark>=1024*.35
+ };
+}
+
+function darkFabricPixel(d,i){
+ return d[i+3]===255&&d[i]+2*d[i+1]+d[i+2]<4*155;
+}
+
+// Anchor corrections in a large, connected area of original dark fabric
+// already recognized by the model. Never bridge across a light or transparent
+// gap, add loose specks, or paint the model's RGB onto the product.
+function protectDarkFabric({width:w,height:h,data:mask},source,photo){
+ const n=w*h,minimum=photo.naturalWidth*photo.naturalHeight*.08;
+ const fabric=new Uint8Array(n),queue=new Uint32Array(n);
+ for(let p=0;p<n;p++)if(darkFabricPixel(source,4*p))fabric[p]=1;
+ for(let start=0;start<n;start++){
+  if(fabric[start]!==1)continue;
+  let head=0,tail=1,recognized=0;
+  queue[0]=start;fabric[start]=2;
+  while(head<tail){
+   const p=queue[head++],x=p%w;
+   if(mask[4*p+3]>=192)recognized++;
+   if(x&&fabric[p-1]===1){fabric[p-1]=2;queue[tail++]=p-1;}
+   if(x<w-1&&fabric[p+1]===1){fabric[p+1]=2;queue[tail++]=p+1;}
+   if(p>=w&&fabric[p-w]===1){fabric[p-w]=2;queue[tail++]=p-w;}
+   if(p<n-w&&fabric[p+w]===1){fabric[p+w]=2;queue[tail++]=p+w;}
+  }
+  if(tail<minimum)continue;
+  // If the model and the original disagree substantially, do not auto-upload.
+  if(recognized<tail*.85)return false;
+  for(let k=0;k<tail;k++){
+   const p=queue[k],i=4*p+3;
+   if(mask[i]===255)continue;
+   const interior=p>=w&&p<n-w&&p%w!==0&&p%w!==w-1&&
+      fabric[p-1]&&fabric[p+1]&&fabric[p-w]&&fabric[p+w];
+   // Preserve antialiasing at the genuine edge. Where the mask has cut into
+   // the sleeve, use the source contrast against white for partial coverage.
+   if(interior)mask[i]=255;
+   else if(mask[i]<192){
+    const light=(source[i-3]+2*source[i-2]+source[i-1])/4;
+    mask[i]=Math.max(mask[i],255-light);
+   }
+  }
+ }
+ return true;
+}
+
+// A studio garment and its print should be opaque in the interior.
+// Measure distance to the nearest low-alpha pixel with two linear passes,
+// leaving a 3px band at actual boundaries (including cut-outs) untouched.
+function finishStudioMask({width:w,height:h,data:d},source){
+ const n=w*h,reach=Math.ceil(Math.max(w,h)*3/600);
+ const distance=new Uint8Array(n);
+ let solid=0,faint=0;
+ for(let p=0;p<n;p++){
+  const a=d[4*p+3];
+  if(a>=220)solid++;
+  else if(a>=128)faint++;
+  if(a<128)continue;
+  distance[p]=Math.min(reach+1,p%w?1+distance[p-1]:1,p>=w?1+distance[p-w]:1);
+ }
+ if(solid<n*.06||faint>solid*.08)return;
+ for(let p=n-1;p>=0;p--){
+  if(!distance[p])continue;
+  distance[p]=Math.min(distance[p],p%w!==w-1?1+distance[p+1]:1,p<n-w?1+distance[p+w]:1);
+  if(distance[p]>reach)d[4*p+3]=source[4*p+3];
+ }
+}
+
+async function launchQuickPNG(inputUrl,signal,keepTransparent=false,supplier="",previousPNG=""){
  if(typeof inputUrl!=='string'||inputUrl.length>15*1024*1024||!/^data:image\/(?:png|jpe?g|webp|gif|avif);base64,/i.test(inputUrl))throw Error('商品圖片格式或大小不符。');
  async function decode(src){
   const image=new Image();image.src=src;
@@ -5928,6 +6020,16 @@ async function launchQuickPNG(inputUrl,signal){
  const ctx=canvas.getContext('2d',{willReadFrequently:true});
  ctx.imageSmoothingQuality='high';ctx.drawImage(photo,Math.floor((side-W)/2),Math.floor((side-H)/2),W,H);
  const before=ctx.getImageData(0,0,side,side);
+ const profile=inspectProductPhoto(before,originalSource);
+ if(keepTransparent&&profile.transparent){
+  if(!supplier||W!==600||H!==600||!profile.faded)return null;
+  // Do not segment a transparent garment twice. Only retry from a linked
+  // original. The recursive call must reproduce the old PNG byte for byte.
+  const original=await launchProductImageToolData(supplier,signal);
+  if(signal.aborted)throw Error('已取消去背。');
+  return launchQuickPNG(original?.dataUrl,signal,false,'',inputUrl);
+ }
+ let filtered=false;
  const subject=paleSubjectSamples(before,originalSource);
  const pale=subject||lightProduct(before,originalSource);
  if(subject)boostPaleContrast(ctx,before);
@@ -5940,16 +6042,31 @@ async function launchQuickPNG(inputUrl,signal){
  if(image.naturalWidth!==side||image.naturalHeight!==side)throw Error('去背尺寸不符，已保留原圖。');
  ctx.clearRect(0,0,side,side);ctx.drawImage(image,0,0);
  const result=ctx.getImageData(0,0,side,side);
+ const VISIBLE_ALPHA=10,editScale=()=>side/600,outputColor='red',outputCentered=false;
  if(!applyCutMask(result,before,pale)||!quickCutSafe(result,before))
   throw Error('無法確認完整輪廓，請按「修圖」手動修補。');
+ // A previous automatic 600px PNG can be repaired using its supplier image.
+ // If anything differs (a manual edit, another source or model), keep it.
+ if(previousPNG){
+  ctx.putImageData(result,0,0);
+  if(make600Image(canvas)!==previousPNG)return null;
+ }
+ if(profile.studio){
+  // Run the same component filter on non-white studio products, but do
+  // not smooth coloured fabric as though it were a white garment.
+  if(!filtered)cleanStudioCutout(result,true);
+  if(profile.dark&&!pale&&!protectDarkFabric(result,before.data,originalSource))
+   throw Error('深色衣料缺損過多，已保留原圖。請按「修圖」檢查。');
+  finishStudioMask(result,before.data);
+ }
  ctx.putImageData(result,0,0);
- const VISIBLE_ALPHA=10,editScale=()=>side/600,outputColor='red',outputCentered=false;
  const output=make600Image(canvas);
+ if(previousPNG&&output===previousPNG)return null;
  if(!output||!output.startsWith('data:image/png;base64,'))throw Error('無法產生透明成品。');
  return output;
 
  // Reuse the editor's exact alpha guards, edge refinement and 600px framing.
- function cleanWhiteCutout({width:w,height:h,data:d}){
+ function cleanStudioCutout({width:w,height:h,data:d},allowColor=false){
  const n=w*h;
  let solid=0,white=0;
  for(let i=0;i<d.length;i+=4){
@@ -5958,7 +6075,8 @@ async function launchQuickPNG(inputUrl,signal){
   const low=Math.min(d[i],d[i+1],d[i+2]);
   if(low>=175&&Math.max(d[i],d[i+1],d[i+2])-low<=42)white++;
  }
- if(solid<n*.005||white<solid*.4)return false;
+ if(solid<n*.005||(!allowColor&&white<solid*.4))return false;
+ filtered=true;
 
  const state=new Uint8Array(n),queue=new Uint32Array(n);
  const minCore=Math.max(8,Math.round(solid*.0004));
@@ -6152,7 +6270,7 @@ function applyCutMask(result,before,pale){
   d[i]=src[i];d[i+1]=src[i+1];d[i+2]=src[i+2];
   d[i+3]=Math.min(d[i+3],src[i+3]);
  }
- const regions=cleanWhiteCutout(result);
+ const regions=cleanStudioCutout(result);
  if(regions)smoothLightContour(result,src,regions);
  else refineCutEdges(result);
  let solid=0,visible=0,removed=0,uncertain=0;
@@ -6334,7 +6452,7 @@ function launchProductImageCutout(button,quick=false){
  if(previous&&!previous.done&&!previous.canceled)previous.cancel('已關閉工具箱，保留原圖。');
  const tool=new URL('https://jiwusales.github.io/amnbk/cutout/remove.html');
  const requestId=typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,'0')).join('');
- tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,v:'20261213-current-shortcut-1'}).toString();
+ tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,v:'20261213-dark-batch-1'}).toString();
  // Navigate the previous tool window directly, including on the LAN origin.
  let editor=launchProductCutoutWindow;
  const session=launchProductCutoutSessionId;
@@ -6874,7 +6992,7 @@ async function launchPageCutout(button,selected=null){
  progress.className='launchPageProgress';progress.max=work.length;progress.value=0;
  progress.setAttribute('aria-label',label+'去背進度');
  const remaining=new Set(work),failures=[];
- let lastUpload=0,observer;
+ let lastUpload=0,observer,preserved=0;
  function mark(r,state,text){
   r.row.dataset.pageState=state;
   r.action.disabled=true;r.action.textContent=text;
@@ -6936,8 +7054,9 @@ async function launchPageCutout(button,selected=null){
    box.jiwuPageRetry={identity,rows:unfinished};
    button.textContent='重試未完成（'+unfinished.length+'）';button.title='只處理未完成的圖片，保留已回填的結果';
   }
-  const done=work.length-remaining.size;
-  let message=prefix+label+'已回填 '+done+' / '+work.length+' 張。';
+  const done=work.length-remaining.size-preserved;
+  let message=prefix+label+(preserved?'共 '+work.length+' 張，已回填 '+done+' 張，保留已去背圖 '+preserved+' 張。':
+   '已回填 '+done+' / '+work.length+' 張。');
   if(remaining.size)message+='未完成的圖片保留原圖。';
   if(failures.length)message+='第 '+failures.map(f=>f.n).join('、')+' 張未完成。'+failures[0].reason;
   if(form.jiwuImageCutouts?.size)message+='可繼續在工具箱修圖。';
@@ -6951,7 +7070,7 @@ async function launchPageCutout(button,selected=null){
  };
  const prevent=event=>{event.preventDefault();event.stopImmediatePropagation();};
  const report=(i,text)=>{
-  say(label+text+' '+(i+1)+' / '+work.length+'，已回填 '+(work.length-remaining.size)+' 張。');
+  say(label+text+' '+(i+1)+' / '+work.length+'，已回填 '+(work.length-remaining.size-preserved)+' 張。'+(preserved?'已保留 '+preserved+' 張去背圖。':''));
   if(!selected&&i===0&&text==='讀取圖片')box.querySelector('[data-launch-cutout-status]')?.scrollIntoView({block:'nearest'});
  };
  box.jiwuPageJob=job;
@@ -6986,8 +7105,17 @@ async function launchPageCutout(button,selected=null){
     const source=await launchProductImageToolData(url,signal);
     if(!guard())return;
     report(i,'本機去背中');
-    const png=await launchQuickPNG(source?.dataUrl,signal);
+    const style=r.color&&form.jiwuApparelOptions?.colorPresentation?.[r.color];
+    const supplier=!selected&&style?.image===r.value&&launchTalkingUploadedPhoto(r.value)&&
+     launchTalkingPhotoKey(style.sourceImage)?launchProductImageToolSource(style.sourceImage):'';
+    const png=await launchQuickPNG(source?.dataUrl,signal,!selected,supplier);
     if(!guard())return;
+    if(png===null){
+     preserved++;remaining.delete(r);
+     mark(r,'done','已去背');
+     progress.value=i+1;
+     continue;
+    }
     mark(r,'working','回填中');
     report(i,'上傳中');
     // Preserve the existing uploader's pacing without delaying inference.
