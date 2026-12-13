@@ -1305,6 +1305,20 @@ body[data-page="online"] .topStarButton{display:inline-flex}
 .launchCountLabel{display:block;width:100%;border:0;background:none;padding:3px 0;color:inherit;font:inherit;cursor:pointer}.launchCountLabel:focus-visible{outline:2px solid var(--main)}.launchSummarySortHint{font-size:11px;color:#888;margin:10px 0 0}.launchSummaryDragHandle{position:absolute;right:2px;top:2px;z-index:2;width:22px;height:24px;border:0;background:rgba(255,255,255,.85);border-radius:4px;color:#888;font:20px/1 system-ui;padding:0;cursor:grab;touch-action:none;user-select:none}.launchSummaryDragHandle:disabled{opacity:.3;cursor:wait}.isSummaryDragging{opacity:.55;outline:2px solid var(--main)}.launchOrderSummaryGrid[data-saving="true"] .launchSummaryDragHandle{opacity:.4;cursor:wait}
 .launchOrderSummaryGrid.purchaseProductGrid{grid-template-columns:repeat(8,minmax(0,1fr));gap:10px;margin:14px 0}.launchOrderSummaryGrid .purchaseProductCard{border:1px solid #eee}.launchOrderSummaryGrid .purchaseQuantity{background:rgba(255,255,255,.9);border-radius:4px;padding:2px 4px;top:7px;left:7px}.launchOrderSummaryGrid .purchaseProductName{font-size:12px}.launchOrderSummaryPrice{font-size:12px;color:#828579;margin-top:4px}@media(max-width:600px){.launchOrderSummaryGrid.purchaseProductGrid{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}.launchOrderSummaryGrid .purchaseProductName{font-size:11px}}
 .launchOrderSummaryPurchaseStatus{color:#535b51}.launchOrderSummaryPurchaseStatus:empty{display:none}.launchPurchaseCount{display:grid;gap:2px;margin:4px 0 2px;font-size:12px;line-height:1.35;overflow-wrap:anywhere;color:#535b51}.launchPurchaseCount strong{font-size:inherit}.launchPurchaseCount .isShort{color:#a24b3b}.launchPurchaseCount .isExtra{color:#367747}
+.launchOrderSummaryGrid .purchaseProductCard{container-type:inline-size}
+.launchPurchaseCount{min-width:0;grid-template-columns:minmax(0,1fr)}
+.launchPurchaseCount .launchPurchaseAmount{color:#4F555A;font:700 12px/1.35 Arial,"PingFang TC",sans-serif;font-size:clamp(11px,calc((100cqi + 8px) / 5.1),12px);letter-spacing:-.025em;white-space:nowrap;margin-inline:-4px;cursor:default;font-variant-numeric:tabular-nums}
+.launchPurchaseCount .launchPurchasePreorder,.onlineSummaryBuyerAmounts .isPreorder{color:#989FC0}
+.launchPurchaseCount .launchPurchaseShared{font-size:11px;font-weight:400}
+@media(max-width:420px){
+ .dialogCard.launchOrderSummary{padding:10px}
+ .launchOrderSummary .groupCardItems{padding:0 8px}
+}
+@media(max-width:350px){
+ .dialogOverlay:has(>.launchOrderSummary){padding:8px}
+ .dialogCard.launchOrderSummary{padding:6px}
+ .launchOrderSummary .groupCardItems{padding:0 5px}
+}
 .launchAvailabilityBadge.isUnknown{background:#dfa637;order:-1}
 .launchAllItem.launchAvailabilityOut{border-color:#ca889d!important;box-shadow:inset 0 0 0 1px #ca889d}
 .launchAllItem.launchAvailabilityRestocked{border-color:#8da994!important;box-shadow:inset 0 0 0 1px #8da994}
@@ -1724,7 +1738,18 @@ body[data-page="ship"] .page{height:calc(100dvh - 114px)}
 .launchOrderSummaryGrid .onlineSummaryBuyerTrigger .purchaseQuantity{pointer-events:none}
 .onlineSummaryBuyers{box-sizing:border-box;width:min(460px,calc(100% - 28px));max-height:80dvh;padding:16px;border:1px solid var(--border);color:inherit}
 .onlineSummaryBuyers::backdrop{background:rgba(0,0,0,.26)}
-.onlineSummaryBuyers h3{overflow-wrap:anywhere}
+.onlineSummaryBuyerHeading{display:flex;align-items:center;gap:6px 10px;margin-bottom:14px}
+.onlineSummaryBuyers .onlineSummaryBuyerHeading h3{min-width:0;overflow-wrap:anywhere;margin:0}
+.onlineSummaryBuyerAmounts{margin-left:auto;text-align:right;font-size:13px;font-weight:700;white-space:nowrap;color:#E7625F;font-variant-numeric:tabular-nums}
+.onlineSummaryBuyerAmounts .isPreorder{margin-left:12px}
+@media(max-width:480px){
+ .onlineSummaryBuyers .onlineSummaryBuyerHeading h3{font-size:16px}
+ .onlineSummaryBuyerAmounts .isPreorder{margin-left:8px}
+}
+@media(max-width:350px){
+ .onlineSummaryBuyers .onlineSummaryBuyerHeading h3{font-size:15px}
+ .onlineSummaryBuyerAmounts{font-size:12px}
+}
 .onlineSummaryBuyerList{list-style:none;margin:0;padding:0}
 .onlineSummaryBuyerList li{padding:5px 0;border-bottom:1px solid var(--border)}
 .onlineSummaryBuyerRow{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-height:38px}
@@ -2870,7 +2895,13 @@ function launchPurchaseIdentity(product){
  const code=launchPurchaseSku(product);
  return code?'code:'+code:product.id?'id:'+product.id:'name:'+String(launchDisplayName(product)||'').normalize('NFKC').toLowerCase().replace(/\s+/g,'');
 }
-function launchPurchaseReconciliation(group,summary,products,orders,includeUnrequested=false){
+function launchPurchaseReconciliation(group,summary,products,orders,includeUnrequested=false,{purchasesOnly=false}={}){
+ // Count each accepted purchase line once. The editor keeps its separate online-order floor.
+ const addPurchase=(row,item)=>{
+  const quantity=Number(item.quantity);
+  row.ordered+=quantity;
+  if(purchasesOnly&&purchaseOrderHasPreorderTag(item))row.preorder=(row.preorder||0)+quantity;
+ };
  const norm=launchNormalizeSummaryProductName,code=launchPurchaseSku,identity=launchPurchaseIdentity;
  const groupKey=launchOrderSummaryGroupKey(group.name),linked=[];
  const japaneseProducts=new Map(),japaneseClothing=new Map(),unassignedQuantities=new Map();
@@ -2903,7 +2934,8 @@ function launchPurchaseReconciliation(group,summary,products,orders,includeUnreq
    const matches=new Set(clothing?.entries.length?clothing.entries.map(identity):names.flatMap(name=>[...(japaneseProducts.get(name)||[])]));
    if(matches.size!==1)continue;
    const [key]=matches;
-   unassignedQuantities.set(key,(unassignedQuantities.get(key)||0)+quantity);
+   if(!unassignedQuantities.has(key))unassignedQuantities.set(key,{ordered:0,preorder:0});
+   addPurchase(unassignedQuantities.get(key),item);
    countedUnassigned=true;
   }
   if(items.length)linked.push(items);
@@ -2914,8 +2946,18 @@ function launchPurchaseReconciliation(group,summary,products,orders,includeUnreq
   let found=products.filter(p=>(item.itemIds||[]).includes(String(p.id||'')));
   const codes=[...(item.codes||[]).map(launchSummarySku),code(item)].filter(Boolean);
   if(!found.length)found=products.filter(p=>code(p)&&codes.includes(code(p)));
+  // A renamed order line may carry an old product ID. Resolve conflicting IDs by the card's full name.
+  if(purchasesOnly&&found.length>1&&item.itemIds){
+   const named=found.filter(p=>launchSummaryProductNames(p).some(name=>norm(name)===norm(item.name)));
+   if(named.length)found=named;
+  }
+  if(!found.length&&purchasesOnly&&purchaseOrderHasPreorderTag(item)){
+   const base=purchaseStatisticsPreorderCode(item,code(item));
+   if(base&&base!==code(item))found=products.filter(p=>code(p)===base);
+  }
   if(!found.length)found=launchSummaryPurchaseClothing(item,japaneseClothing)?.entries||[];
   if(!found.length){const japanese=[item.japaneseName,item.originalName].filter(Boolean).map(norm);found=products.filter(p=>japanese.some(n=>aliases.get(identity(p)).has(n)));}
+  if(!found.length&&purchasesOnly&&item.role)found=products.filter(p=>norm(launchDisplayName(p))===norm(purchaseProductName(item)));
   if(!found.length)found=products.filter(p=>launchSummaryProductNames(p).some(n=>norm(n)===norm(item.name))||norm(launchDisplayName(p))===norm(purchaseProductName(item)));
   const variant=value=>{const text=String(value||'');return /抱盒|BOX|ボックス|整盒/i.test(text)?'box':/單抽|単品|單入/i.test(text)?'single':'';};
   const itemVariant=variant([item.format,item.name,item.originalName].filter(Boolean).join(' '));
@@ -2925,9 +2967,15 @@ function launchPurchaseReconciliation(group,summary,products,orders,includeUnreq
  const rows=new Map();
  if(includeUnrequested)for(const p of products){const key=identity(p);if(!rows.has(key))rows.set(key,{key,name:launchDisplayName(p),itemKeys:[],needed:0,ordered:0});}
   for(const item of summary.items){if(!(Number(item.quantity)>0))continue;const key=resolve(item)||'online-summary:'+launchSummaryItemKey(item);if(!rows.has(key))rows.set(key,{key,name:item.name,itemKeys:[],needed:0,ordered:0,onlineOrdered:0});const row=rows.get(key);row.itemKeys.push(launchSummaryItemKey(item));row.needed+=Number(item.quantity);row.onlineOrdered=(row.onlineOrdered||0)+Math.min(Number(item.quantity),Math.max(0,Number(item.ordered)||0));}
- for(const items of linked)for(const item of items){const key=resolve(item);if(rows.has(key))rows.get(key).ordered+=Number(item.quantity);}
+ for(const items of linked)for(const item of items){
+  const row=rows.get(resolve(item));
+  if(row)addPurchase(row,item);
+ }
  for(const row of rows.values()){
-  row.ordered=Math.max(row.ordered+(unassignedQuantities.get(row.key)||0),row.onlineOrdered||0);
+  const legacy=unassignedQuantities.get(row.key);
+  row.ordered+=legacy?.ordered||0;
+  if(purchasesOnly)row.preorder=(row.preorder||0)+(legacy?.preorder||0);
+  else row.ordered=Math.max(row.ordered,row.onlineOrdered||0);
  }
  const entries=[...rows.values()],needed=entries.reduce((s,x)=>s+x.needed,0),ordered=entries.reduce((s,x)=>s+x.ordered,0),extra=entries.filter(x=>x.ordered>x.needed),short=entries.filter(x=>x.needed>x.ordered);
  return {entries,needed,ordered,extra,short,orderCount};
@@ -2984,10 +3032,15 @@ async function launchLoadPurchaseReconciliation(dialog,group,state){
   const orders=await state.purchaseOrders;
   if(!grid?.isConnected||summary!==state.summary)return;
   const china=launchChinaPurchaseReconciliation(summary,orders);
-  const useChina=products.some(launchIsRMB)||china.hasMatchingOrders;
+  // A name collision in another region must not displace a linked Japan purchase.
+  const linkedJapan=group.id&&orders.some(o=>o.groupId&&String(o.groupId)===String(group.id)&&purchaseOrderRegion(o)===''&&!launchSummaryCancelled(o.status));
+  const useChina=products.some(launchIsRMB)||(china.hasMatchingOrders&&!linkedJapan);
   if(!useChina&&!products.length){status.textContent='找不到開團品項，無法核對已購數';return;}
-  const result=useChina?china:launchPurchaseReconciliation(group,summary,products,orders);
+  const result=useChina?china:launchPurchaseReconciliation(group,summary,products,orders,false,{purchasesOnly:true});
   const byKey=new Map(result.entries.flatMap(row=>row.itemKeys.map(key=>[key,row])));
+  summary.purchasesByKey=byKey;
+  const panel=dialog.querySelector('.onlineSummaryBuyers');
+  if(panel?.open)paintOnlineSummaryBuyerAmounts(panel,summary);
   status.textContent=`已購 ${result.ordered} 件${byKey.size<summary.items.length?'（有品項未配對）':''}`;
   grid.querySelectorAll('[data-sort-key]').forEach(card=>{
    const row=byKey.get(card.dataset.sortKey);
@@ -2999,14 +3052,43 @@ async function launchLoadPurchaseReconciliation(dialog,group,state){
    }
    if(!row){label.textContent='已購數未配對';return;}
    const shared=row.itemKeys.length>1,difference=row.ordered-row.needed,amount=document.createElement('strong'),balance=document.createElement('span');
-   amount.textContent=`${shared?(row.matchByName?'同名合計 ':'同貨號合計 '):''}已購 ${row.ordered}`;
+   amount.className='launchPurchaseAmount';
+   amount.textContent='訂購 '+row.ordered;
+   if(row.preorder>0){
+    const preorder=document.createElement('span');
+    preorder.className='launchPurchasePreorder';
+    preorder.textContent='('+row.preorder+')';
+    amount.appendChild(preorder);
+   }
    balance.textContent=`(${difference>=0?'+':''}${difference})`;
    balance.className=difference>0?'isExtra':difference<0?'isShort':'';
    label.replaceChildren(amount,balance);
+   if(shared){
+    const scope=document.createElement('span');
+    scope.className='launchPurchaseShared';
+    scope.textContent=row.matchByName?'同名合計':'同貨號合計';
+    label.prepend(scope);
+   }
   });
  }catch(error){if(grid?.isConnected&&summary===state.summary){status.textContent='已購數讀取失敗，請重新開啟統計';status.title=error.message;}}
 }
 
+function paintOnlineSummaryBuyerAmounts(panel,summary){
+ const target=panel.querySelector('.onlineSummaryBuyerAmounts');
+ const item=summary.items.find(item=>item.buyerKey===panel.dataset.itemKey);
+ const row=item&&summary.purchasesByKey?.get(launchSummaryItemKey(item));
+ target.hidden=!row;
+ target.textContent='';
+ if(!row)return;
+ const preorder=row.preorder||0;
+ target.textContent='現貨 '+(row.ordered-preorder);
+ if(preorder){
+  const count=document.createElement('span');
+  count.className='isPreorder';
+  count.textContent='預購 '+preorder;
+  target.appendChild(count);
+ }
+}
 function openOnlineSummaryBuyers(button){
  const dialog=button.closest('#appDialog'),panel=dialog.querySelector('.onlineSummaryBuyers'),state=dialog.onlineBuyerSummary;
  const key=button.dataset.buyerKey;
@@ -3026,6 +3108,7 @@ function openOnlineSummaryBuyers(button){
 function renderOnlineSummaryBuyers(panel,focusItemId=''){
  const {summary,headers}=panel.closest('#appDialog').onlineBuyerSummary;
  const item=summary.items.find(item=>item.buyerKey===panel.dataset.itemKey);
+ paintOnlineSummaryBuyerAmounts(panel,summary);
  const list=panel.querySelector('.onlineSummaryBuyerList'),scroll=panel.scrollTop;
  const buyers=[...(item?.buyerRows||[])].map(([name,rows])=>{
   const timedRows=rows.map(row=>({row,time:timeValue(onlineRowOrderTime(row,headers))||Infinity})).sort((a,b)=>a.time-b.time);
@@ -3087,7 +3170,7 @@ async function launchSummaryCatalogGroup(group,fromOnline=false){
 }
 async function launchShowOrderSummary(group,{fromOnline=false}={}){
  if(!group)return;
- closeDialog();document.body.insertAdjacentHTML('beforeend',`<div id="appDialog" class="dialogOverlay"><div class="dialogCard onlineDetailsDialog launchOrderSummary" role="dialog" aria-modal="true" aria-label="${fromOnline?'線上團名':'開團'}訂購統計"><div class="groupCard"><div class="groupCardCustomer"><h2 class="launchOrderSummaryTitle">${esc(group.name)}</h2><p class="launchOrderSummaryMeta" role="status">正在讀取訂購統計…</p><p class="launchOrderSummaryMeta launchOrderSummaryPurchaseStatus" role="status"></p></div><div class="groupCardItems"></div></div><div class="dialogActions"><button type="button" class="btn" onclick="closeDialog()">關閉</button></div></div><dialog class="dialogCard onlineSummaryBuyers" aria-labelledby="onlineSummaryBuyerTitle"><h3 id="onlineSummaryBuyerTitle"></h3><ul class="onlineSummaryBuyerList"></ul><form method="dialog" class="dialogActions"><button type="submit" class="btn" autofocus>返回件數統計</button></form></dialog></div>`);
+ closeDialog();document.body.insertAdjacentHTML('beforeend',`<div id="appDialog" class="dialogOverlay"><div class="dialogCard onlineDetailsDialog launchOrderSummary" role="dialog" aria-modal="true" aria-label="${fromOnline?'線上團名':'開團'}訂購統計"><div class="groupCard"><div class="groupCardCustomer"><h2 class="launchOrderSummaryTitle">${esc(group.name)}</h2><p class="launchOrderSummaryMeta" role="status">正在讀取訂購統計…</p><p class="launchOrderSummaryMeta launchOrderSummaryPurchaseStatus" role="status"></p></div><div class="groupCardItems"></div></div><div class="dialogActions"><button type="button" class="btn" onclick="closeDialog()">關閉</button></div></div><dialog class="dialogCard onlineSummaryBuyers" aria-labelledby="onlineSummaryBuyerTitle"><div class="onlineSummaryBuyerHeading"><h3 id="onlineSummaryBuyerTitle"></h3><span class="onlineSummaryBuyerAmounts" aria-live="polite" hidden></span></div><ul class="onlineSummaryBuyerList"></ul><form method="dialog" class="dialogActions"><button type="submit" class="btn" autofocus>返回件數統計</button></form></dialog></div>`);
  const dialog=document.getElementById('appDialog'),meta=dialog.querySelector('.launchOrderSummaryMeta');
  try{
   const [data,catalog]=await Promise.all([api('online',{compact:'0',fresh:'1'}),launchSummaryCatalogGroup(group,fromOnline)]);if(!dialog.isConnected)return;
@@ -10911,6 +10994,11 @@ function purchaseRoleSuffix(name,role){
 function purchaseNameWithRole(name,role){const text=String(name||'').trim();return [text,purchaseRoleSuffix(text,role)].filter(Boolean).join(' ');}
 function purchaseProductName(item){return purchaseNameWithRole(item.sharedDisplayName||item.name||item.originalName||'未找到',item.sharedDisplayName?item.sharedDisplayRole:item.role);}
 function purchaseEditProductName(item){return purchaseNameWithRole(item.name||item.originalName,item.role);}
+function purchaseLineForSave(item){
+ const role=String(item.role||'').trim();
+ if(!role)return item;
+ return {...item,name:purchaseNameWithRole(item.name||item.originalName,role),role:''};
+}
 function purchaseChangeView(view){if(view==='record')view='manage';if(view!==purchaseView){purchaseSelectedDate='';purchaseDateCollapsed=false;}purchaseView=view;renderPurchase();purchaseLoadImages();document.getElementById('app').scrollTop=0;}
 function parsePurchaseText(text){
  text=String(text||'').normalize('NFKC');
@@ -10971,7 +11059,7 @@ function purchaseChooseDraftFormat(i,select){
  }
  select.parentElement.outerHTML=purchaseDraftFormatMarkup(item,i);
 }
-function purchaseTable(items,editable=false,japan=false){return `<div style="overflow:auto"><table class="launchAuxTable"><thead><tr><th>貨號</th><th>對應名稱</th><th>原商品名</th><th>數量</th></tr></thead><tbody>${items.map((x,i)=>`<tr><td>${esc(x.code)}</td><td>${editable?(x.candidates.length?`<select aria-label="選擇對應名稱" onchange="purchaseChoose(${i},this.value,this)"><option value="">${japan?'選擇對應名稱（選填）':'請！選！擇！👐🏻！'}</option>${x.candidates.map((c,j)=>`<option value="${j}" ${x.choice===String(j)?'selected':''}>${esc([purchaseProductName(c),c.group,c.source].filter(Boolean).join(' · '))}</option>`).join('')}</select><div>${purchaseDraftFormatMarkup(x,i)}</div>`:`<input aria-label="輸入名稱" placeholder="${japan?'名稱（選填）':'輸入名稱'}" value="${esc(x.name||'')}" oninput="purchaseDraft.items[${i}].name=this.value">`):esc(purchaseProductName(x))}</td><td>${esc(x.originalName)}</td><td>${x.quantity}</td></tr>`).join('')}</tbody></table></div>`;}
+function purchaseTable(items,editable=false,japan=false){return `<div style="overflow:auto"><table class="launchAuxTable"><thead><tr><th>貨號</th><th>對應名稱</th><th>原商品名</th><th>數量</th></tr></thead><tbody>${items.map((x,i)=>`<tr><td>${esc(x.code)}</td><td>${editable?(x.candidates.length?`<select aria-label="選擇對應名稱" onchange="purchaseChoose(${i},this.value,this)"><option value="">${japan?'選擇對應名稱（選填）':'請！選！擇！👐🏻！'}</option>${x.candidates.map((c,j)=>`<option value="${j}" ${x.choice===String(j)?'selected':''}>${esc([purchaseProductName(c),c.group,c.source].filter(Boolean).join(' · '))}</option>`).join('')}</select><div>${purchaseDraftFormatMarkup(x,i)}</div>`:`<input aria-label="輸入名稱" placeholder="${japan?'名稱（選填）':'輸入名稱'}" value="${esc(purchaseNameWithRole(x.name,x.role))}" oninput="purchaseDraft.items[${i}].name=this.value;purchaseDraft.items[${i}].role=''">`):esc(purchaseProductName(x))}</td><td>${esc(x.originalName)}</td><td>${x.quantity}</td></tr>`).join('')}</tbody></table></div>`;}
 function purchaseChoose(i,value,select){const x=purchaseDraft.items[i];x.choice=value;const c=value===''?{}:x.candidates[Number(value)];Object.assign(x,{name:'',source:'',group:'',role:'',url:'',image:''},c);if(select)select.nextElementSibling.innerHTML=purchaseDraftFormatMarkup(x,i);}
 function purchaseSharedNameUpdates(orders,blocked=new Set()){
  const norm=value=>String(value||'').normalize('NFKC').replace(/\s+/g,'').trim();
@@ -11014,7 +11102,7 @@ function purchaseSharedNameUpdates(orders,blocked=new Set()){
      if(matches.length)break;
     }
    }
-   if(!matches.length||new Set(matches.map(source=>JSON.stringify([source.name,source.role||'']))).size!==1)return;
+   if(!matches.length||new Set(matches.map(source=>purchaseNameWithRole(source.name,source.role))).size!==1)return;
    const source=matches[0],candidate=Object.fromEntries(['name','role','group','source','url','image'].map(field=>[field,source[field]||'']));
    quantities.push({indexes:[index],quantity:Number(item.quantity)||0,name:source.name,candidate});
   });
@@ -11034,7 +11122,7 @@ function purchaseRecordedName(item,previous){
  const key=value=>launchSummarySku(value).replace(/\s+/g,'').replace(/^0+(?=\d)/,'');
  const code=key(item.code);if(!code)return null;
  const matches=previous.filter(x=>key(x.code)===code&&String(x.name||'').trim());
- const names=[...new Set(matches.map(x=>JSON.stringify([String(x.name).trim(),String(x.role||'').trim()])))];
+ const names=[...new Set(matches.map(x=>purchaseNameWithRole(x.name,x.role)))];
  if(names.length!==1)return null;
  const selected=matches[matches.length-1];return {name:String(selected.name).trim(),role:selected.role||'',group:selected.group||'',source:selected.source||'',url:selected.url||'',image:selected.image||''};
 }
@@ -11294,7 +11382,7 @@ function purchaseDailyTotals(orders,mergeMonth=false,catalogMatches=null,chinaPa
    const code=String(item.code||'').normalize('NFKC').replace(/\s+/g,''),sku=launchSummarySku(code);
    const cardFormat=purchaseCardFormat(item);
    // 無貨號時僅合併名稱、團名、角色、規格與圖片完全相同的商品。
-   const unnamedCodeKey=!code&&String(item.name||'').trim()&&String(item.image||'').trim()?JSON.stringify(['named-image',String(item.group||'').trim(),String(item.name).normalize('NFKC').trim(),String(item.role||'').normalize('NFKC').trim(),String(item.format||'').trim(),String(item.size||'').trim(),String(item.image).trim()]):null;
+   const unnamedCodeKey=!code&&String(item.name||'').trim()&&String(item.image||'').trim()?JSON.stringify(['named-image',String(item.group||'').trim(),purchaseNameWithRole(item.name,item.role).normalize('NFKC'),String(item.format||'').trim(),String(item.size||'').trim(),String(item.image).trim()]):null;
    let combinedKey=null,combinedName='',combinedSku='';
    if(catalogMatches&&purchaseChiikawaMarketOrder(order)&&!launchSummaryCancelled(item.status)){
     const {label,variant,alias,sku:displaySku}=preorderSummaryFields(order,item);
@@ -11315,7 +11403,7 @@ function purchaseDailyTotals(orders,mergeMonth=false,catalogMatches=null,chinaPa
    const key=sku&&cardFormat&&!chinaPacking?'format:'+JSON.stringify([sku,cardFormat.label,item.group||'']):combinedKey||(chinaPacking?purchasePackingProductKey(item,sku):
     catalogMatches&&purchaseChiikawaMarketOrder(order)&&purchaseVerifiedJapaneseAliases.some(alias=>alias[1]===(match?.code||sku))?'verified-stats:'+(match?.code||sku):
     match?'catalog:'+match.key:
-    mergeMonth?(sku?JSON.stringify([sku,String(item.group||'').trim(),purchaseProductName(item),String(item.role||'').trim()]):unnamedCodeKey||Symbol()):
+    mergeMonth?(sku?JSON.stringify([sku,String(item.group||'').trim(),purchaseProductName(item)]):unnamedCodeKey||Symbol()):
     purchaseOrderRegion(order)==='cn'&&order.tracking?'tracking:'+order.tracking+'|'+purchaseProductName(item):sku||unnamedCodeKey||Symbol());
    if(!day.products.has(key))day.products.set(key,{code:combinedSku||match?.code||code,catalogMatch:!!match,catalogImage:match?.image||'',names:new Set(),quantity:0,total:0,image:'',numbers:new Set(),refs:[]});
    const product=day.products.get(key);
@@ -11749,7 +11837,7 @@ async function purchaseEditDialog(i){
    const select=row.querySelector('.purchaseEditChoice'),input=row.querySelector('.purchaseEditName');
    const recorded=!dialog.purchaseChinaEdit&&!item.name?purchaseRecordedName(item,purchaseOrders.flatMap(order=>order.items)):null;
    if(recorded&&input.value===input.defaultValue){input.value=purchaseEditProductName(recorded);row.purchaseCandidate=recorded;}
-   if(recorded&&!candidates.some(c=>c.name===recorded.name&&String(c.role||'')===String(recorded.role||'')))candidates.unshift({...recorded,source:'訂購記錄'});
+   if(recorded&&!candidates.some(c=>purchaseEditProductName(c)===purchaseEditProductName(recorded)))candidates.unshift({...recorded,source:'訂購記錄'});
    row.purchaseNameCandidates=candidates;
    if(!candidates.length){select.disabled=false;select.innerHTML='<option value="">輸入名稱搜尋相關商品</option>';return;}
    select.disabled=false;
@@ -11889,14 +11977,14 @@ function purchaseSubmitEdit(event,i){
   if(choice?.required&&!choice.value){document.getElementById('purchaseEditError').textContent='請選擇商品格式';choice.focus();return;}
   if(input.dataset.indexes===undefined){
    if(candidate&&label===purchaseEditProductName(candidate)){
-    const {name,role,group,source,url,image}=candidate;
+    const {name,role,group,source,url,image}=purchaseLineForSave(candidate);
     newItems.push({name,quantity,candidate:{name,role,group,source,url,image}});
    }else newItems.push({name:label,quantity});
    continue;
   }
   const group={indexes:JSON.parse(input.dataset.indexes),quantity};
   if(candidate&&label===purchaseEditProductName(candidate)){
-   const {name,role,source,group:catalogGroup,url,image}=candidate;
+   const {name,role,source,group:catalogGroup,url,image}=purchaseLineForSave(candidate);
    group.name=name;group.candidate={name,role,source,group:catalogGroup,url,image};
   }
   else if(label!==nameInput.defaultValue.trim()){group.name=label;group.clearRole=true;}
@@ -12194,7 +12282,7 @@ function purchaseSave(){
   const draft=purchaseDraft,number=purchaseNumericOrderNumber(draft.number);const rawAmount=String(draft.orderAmount??'').trim();if(rawAmount!==''&&(!Number.isFinite(Number(rawAmount))||Number(rawAmount)<0||!Number.isSafeInteger(Math.round(Number(rawAmount)*100))||Math.abs(Number(rawAmount)*100-Math.round(Number(rawAmount)*100))>0.000001))throw new Error('金額請輸入非負數，最多兩位小數');if(!draft.status)throw new Error('請確認配送狀態後再儲存');if(!number||!draft.date)throw new Error('請填寫訂單編號與日期');
   if((draft.region||purchaseRegion||'jp')!=='jp'&&draft.items.some(x=>x.candidates.length>0&&x.choice===''))throw new Error('請選擇商品對應資料');
   if(purchaseRegistrationQueue.has(number)||purchaseOrders.some(o=>o.number===number))throw new Error('已經登記過或正在背景登記');
-  const items=draft.items.map(({candidates,choice,...x})=>x);if(rawAmount!=='')purchaseApplyEditedAmount({items},{orderAmount:rawAmount});const payload={number,region:draft.region||purchaseRegion||'jp',date:draft.date,tracking:draft.tracking||'',weight:draft.weight??'',payCurrency:draft.payCurrency,shipping:draft.shipping??'',contents:draft.contents||'',note:draft.note||'',channel:draft.channel||'',manual:draft.manual===true,orderAmount:draft.orderAmount??'',status:draft.status||'未出貨',orderURL:draft.orderURL||'',items:JSON.stringify(items),registrationId:crypto.randomUUID()};
+  const items=draft.items.map(({candidates,choice,...x})=>purchaseLineForSave(x));if(rawAmount!=='')purchaseApplyEditedAmount({items},{orderAmount:rawAmount});const payload={number,region:draft.region||purchaseRegion||'jp',date:draft.date,tracking:draft.tracking||'',weight:draft.weight??'',payCurrency:draft.payCurrency,shipping:draft.shipping??'',contents:draft.contents||'',note:draft.note||'',channel:draft.channel||'',manual:draft.manual===true,orderAmount:draft.orderAmount??'',status:draft.status||'未出貨',orderURL:draft.orderURL||'',items:JSON.stringify(items),registrationId:crypto.randomUUID()};
   purchaseRegistrationQueue.set(number,payload);purchaseRegistrationProgressId(number);purchaseKeepRegistrations();
   purchaseOrders.unshift({number,region:payload.region,date:draft.date,tracking:draft.tracking||'',weight:draft.weight??'',payCurrency:draft.payCurrency,shipping:draft.shipping??'',contents:draft.contents||'',note:draft.note||'',channel:draft.channel||'',orderURL:draft.orderURL||'',status:draft.status||'未出貨',items});
   purchaseDraft=null;purchaseText='';purchaseOrderURL='';purchaseLastAutoURL='';purchaseMessage='';purchaseDateCollapsed=false;purchaseSelectedDate='';purchaseSelectedMonth=purchaseMonthKey(draft.date);
