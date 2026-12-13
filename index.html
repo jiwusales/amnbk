@@ -6004,6 +6004,56 @@ function finishStudioMask({width:w,height:h,data:d},source){
  }
 }
 
+// White studio backdrops can survive the mask in big, mottled patches.
+// Inspect the whole connected region, including its faint fringe. Even a
+// one-pixel connection to a solid sleeve protects the entire component.
+function detachedStudioHaze({width:w,height:h,data:d},detectOnly=false){
+ const n=w*h;
+ let solid=0,mist=0;
+ for(let i=3;i<d.length;i+=4){
+  if(d[i]>=240)solid++;
+  else if(d[i]>=8&&d[i]<192)mist++;
+ }
+ // No sizeable solid product, or just a narrow antialiased edge.
+ if(solid<n*.06||mist<n*.0002)return false;
+ const seen=new Uint8Array(n),queue=new Uint32Array(n);
+ const patches=[];
+ for(let start=0;start<n;start++){
+  if(seen[start]||!d[4*start+3])continue;
+  let tail=1,opaque=0,hard=0,samples=0,neutral=0;
+  queue[0]=start;seen[start]=1;
+  for(let k=0;k<tail;k++){
+   const p=queue[k],i=p*4,a=d[i+3],x=p%w;
+   if(a>=192)opaque++;
+   if(a>=240)hard++;
+   // Skip the least reliable colours from premultiplied edge pixels.
+   if(a>=32){
+    samples++;
+    const low=Math.min(d[i],d[i+1],d[i+2]);
+    if(low>=218&&Math.max(d[i],d[i+1],d[i+2])-low<=18)neutral++;
+   }
+   const left=x===0?0:-1,right=x===w-1?0:1;
+   for(let row=p>=w?p-w:p;row<n&&row<=p+w;row+=w){
+    for(let q=row+left;q<=row+right;q++){
+     if(seen[q]||!d[4*q+3])continue;
+     seen[q]=1;queue[tail++]=q;
+    }
+   }
+  }
+  // Do not discard other products, opaque white details or coloured accessories.
+  if(tail>solid*.2||!samples||neutral<samples*.96)continue;
+  // Earlier exports hardened the interior of larger patches. Allow a
+  // looser trigger for comparing an existing PNG with its supplier photo.
+  // Actual removal always uses the mask before that opacity adjustment.
+  if(detectOnly){
+   if(opaque<=tail*.75&&hard<=tail*.68)return true;
+  }else if(opaque<=tail*.5&&hard<=tail*.30)patches.push(queue.slice(0,tail));
+ }
+ if(!patches.length)return false;
+ // Defer the edit until we know the existing PNG was automatically generated.
+ return ()=>{for(const patch of patches)for(const p of patch)d[4*p+3]=0;};
+}
+
 async function launchQuickPNG(inputUrl,signal,keepTransparent=false,supplier="",previousPNG=""){
  if(typeof inputUrl!=='string'||inputUrl.length>15*1024*1024||!/^data:image\/(?:png|jpe?g|webp|gif|avif);base64,/i.test(inputUrl))throw Error('商品圖片格式或大小不符。');
  async function decode(src){
@@ -6022,7 +6072,7 @@ async function launchQuickPNG(inputUrl,signal,keepTransparent=false,supplier="",
  const before=ctx.getImageData(0,0,side,side);
  const profile=inspectProductPhoto(before,originalSource);
  if(keepTransparent&&profile.transparent){
-  if(!supplier||W!==600||H!==600||!profile.faded)return null;
+  if(!supplier||W!==600||H!==600||(!profile.faded&&!detachedStudioHaze(before,true)))return null;
   // Do not segment a transparent garment twice. Only retry from a linked
   // original. The recursive call must reproduce the old PNG byte for byte.
   const original=await launchProductImageToolData(supplier,signal);
@@ -6047,18 +6097,24 @@ async function launchQuickPNG(inputUrl,signal,keepTransparent=false,supplier="",
   throw Error('無法確認完整輪廓，請按「修圖」手動修補。');
  // A previous automatic 600px PNG can be repaired using its supplier image.
  // If anything differs (a manual edit, another source or model), keep it.
- if(previousPNG){
+ const matchesPrevious=()=>{
   ctx.putImageData(result,0,0);
-  if(make600Image(canvas)!==previousPNG)return null;
- }
+  return make600Image(canvas)===previousPNG;
+ };
+ const matchedLegacy=previousPNG&&matchesPrevious();
+ let clearHaze;
  if(profile.studio){
   // Run the same component filter on non-white studio products, but do
   // not smooth coloured fabric as though it were a white garment.
   if(!filtered)cleanStudioCutout(result,true);
   if(profile.dark&&!pale&&!protectDarkFabric(result,before.data,originalSource))
    throw Error('深色衣料缺損過多，已保留原圖。請按「修圖」檢查。');
+  clearHaze=detachedStudioHaze(result);
   finishStudioMask(result,before.data);
  }
+ // Verify both legacy automatic versions before changing an uploaded file.
+ if(previousPNG&&!matchedLegacy&&!matchesPrevious())return null;
+ if(clearHaze)clearHaze();
  ctx.putImageData(result,0,0);
  const output=make600Image(canvas);
  if(previousPNG&&output===previousPNG)return null;
@@ -6452,7 +6508,7 @@ function launchProductImageCutout(button,quick=false){
  if(previous&&!previous.done&&!previous.canceled)previous.cancel('已關閉工具箱，保留原圖。');
  const tool=new URL('https://jiwusales.github.io/amnbk/cutout/remove.html');
  const requestId=typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,'0')).join('');
- tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,v:'20261213-dark-batch-1'}).toString();
+ tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,v:'20261213-hoodie-residue-1'}).toString();
  // Navigate the previous tool window directly, including on the LAN origin.
  let editor=launchProductCutoutWindow;
  const session=launchProductCutoutSessionId;
