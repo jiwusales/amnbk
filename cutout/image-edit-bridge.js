@@ -63,8 +63,15 @@ export function createImageEditBridge({onSource,onError,onApplied},root=window){
   if(typeof data.dataUrl!=='string'||data.dataUrl.length>15*1024*1024||!/^data:image\/(?:png|jpe?g|webp|gif|avif);base64,[A-Za-z0-9+/]+={0,2}$/i.test(data.dataUrl)){
    sourceError('商品圖片資料不正確，請回後台重新點選去背');return;
   }
+  // Only the authenticated opener can supply a temporary aligned repair layer.
+  let repairDataUrl;
+  if('repairDataUrl' in data){
+   const layer=data.repairDataUrl;
+   repairDataUrl=typeof layer==='string'&&layer.length<=3*1024*1024&&
+    /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(layer)?layer:'';
+  }
   sourceLoading=true;
-  try{await onSource({dataUrl:data.dataUrl,sourceUrl:typeof data.sourceUrl==='string'?data.sourceUrl:'',batchKey:typeof data.batchKey==='string'&&/^[A-Za-z0-9_-]{16,128}$/.test(data.batchKey)?data.batchKey:''});sourceLoaded=true;}
+  try{await onSource({dataUrl:data.dataUrl,...(repairDataUrl===undefined?{}:{repairDataUrl}),sourceUrl:typeof data.sourceUrl==='string'?data.sourceUrl:'',batchKey:typeof data.batchKey==='string'&&/^[A-Za-z0-9_-]{16,128}$/.test(data.batchKey)?data.batchKey:''});sourceLoaded=true;}
   catch(error){sourceError(error?.message||'商品圖片載入失敗');}
   finally{sourceLoading=false;}
  }
@@ -108,9 +115,9 @@ export function createImageEditBridge({onSource,onError,onApplied},root=window){
      }catch{finish('','原商品卡已關閉，請下載備份。');}
     }):null,
     pending(message){return post('jiwu-image-edit-pending',{message:String(message||'尚未回填').slice(0,180)},id);},
-    complete(url){
+    complete(url,repairFrame){
      if(!accepted.confirmed){
-      post('jiwu-image-edit-result',{url},id);
+      post('jiwu-image-edit-result',{url,...(repairFrame?{repairFrame}:{})},id);
       return Promise.reject(Error('舊版後台未提供回填確認，請先核對商品圖片。'));
      }
      return new Promise((resolve,reject)=>{
@@ -123,7 +130,7 @@ export function createImageEditBridge({onSource,onError,onApplied},root=window){
       };
       const timer=setTimeout(()=>finish(false,'未收到回填確認，重試不會重複上傳。'),6000);
       awaiting.set(id,{url,finish});
-      if(!post('jiwu-image-edit-result',{url},id))finish(false,'原商品卡已關閉，請下載備份。');
+      if(!post('jiwu-image-edit-result',{url,...(repairFrame?{repairFrame}:{})},id))finish(false,'原商品卡已關閉，請下載備份。');
      });
     },
     fail(message){return post('jiwu-image-edit-error',{message:String(message||'上傳失敗').slice(0,220)},id);}

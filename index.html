@@ -4038,6 +4038,7 @@ async function launchSaveClick(options={}){
  launchPreserveEmptyPanels(source);
  if(source.items?.some(p=>p.catalogCover?.family||(!p.apparelOptions&&p.japaneseName&&p.url?.includes("odm-shop.talking.design"))))launchPrepareCatalogCovers(source);
  let snapshot=structuredClone(source);const id=snapshot.id,submittedBase=structuredClone(readBackendSnapshot('launchGroup_'+id)||null);
+ const submittedRepairs=launchRepairPending.get(source);
  const editorSnapshot=structuredClone(snapshot),signature=launchSaveSignature;
  const savedSignature=signature(snapshot);
  // Repeated SAVE clicks while this exact canvas is queued share one write.
@@ -4096,6 +4097,11 @@ async function launchSaveClick(options={}){
   if(options.previousStatus&&d.group?.status!==snapshot.status)throw new Error('資料庫尚未確認'+(options.actionLabel||'狀態變更')+'完成');
   launchClearFailedProgress(id);
   saveContext.savedRevision=d.group.revision;
+  if(submittedRepairs){
+   const pending=launchRepairPending.get(source);
+   for(const [url,link] of submittedRepairs)if(pending?.get(url)===link)pending.delete(url);
+   if(!pending?.size)launchRepairPending.delete(source);
+  }
   launchSavedRevisions.set(id,d.group.revision);launchSavedBases.set(id,structuredClone(d.group));launchFailedSaves.delete(id);
   saveBackendSnapshot('launchGroup_'+id,d.group);launchClearListCache();
   let editorMergeError=null;
@@ -4232,7 +4238,8 @@ function launchGrab(){return launchRun(async()=>{
  launchMessage=results.join('\n');
 });}
 function launchDialog(content){
- document.getElementById('launchDialog')?.remove();
+ const previousDialog=document.getElementById('launchDialog');
+ if(previousDialog){launchEndRepairSession(previousDialog,false);previousDialog.remove();}
  document.body.insertAdjacentHTML('beforeend',`<dialog id="launchDialog" class="launchDialog">${content}</dialog>`);
  const dialog=document.getElementById('launchDialog');
  dialog.addEventListener('click',event=>{
@@ -4633,7 +4640,7 @@ function launchTalkingCutoutColor(input){
  if(state.manualPhotos?.has(src))return '';
  return row.dataset.talkingPhotoColor||launchTalkingPhotoMatch(state.mapping,src)||launchTalkingSharedPhotoColor(src,state.colors);
 }
-function launchFillCutoutImage(input,output){
+function launchFillCutoutImage(input,output,repair){
  const box=input.closest('.launchProductImages'),manual=launchProductCutoutJob;
  const refresh=manual?.box===box&&manual.row!==input.closest('.launchProductImageRow')&&manual.contextCurrent();
  const form=input.closest('form'),state=form?.jiwuTalkingPhotoColors;
@@ -4648,6 +4655,7 @@ function launchFillCutoutImage(input,output){
   state.drafts.set(output,state.drafts.get(source));
   if(state.manualPhotos?.has(source))state.manualPhotos.add(output);
  }
+ if(repair)launchRememberRepair(form,output,repair);
  input.value=output;launchProductImageInput(input);
  box.jiwuPageJob?.filled(input);
  if(refresh)manual.refreshContext();
@@ -5709,10 +5717,11 @@ function launchRestoreProductScroll(previous){
  observer=new ResizeObserver(queue);observer.observe(dialog?.querySelector('.launchAllGrid')||document.querySelector('.launchPage')||host);
  viewport?.addEventListener('resize',queue);timer=setTimeout(stop,1200);apply();queue();
 }
-function launchFinishProductEditor(render=false){
+function launchFinishProductEditor(render=false,{submitting=false}={}){
  const previous=launchProductReturnState;launchProductReturnState=null;
  const dialog=document.getElementById('launchDialog');
  dialog?.querySelector('[data-launch-product-form]')?.jiwuStopProductInfo?.();
+ launchEndRepairSession(dialog,submitting);
  dialog?.close();
  if(render)launchRenderEditor();
  if(previous&&launchCurrent?.id===previous.groupId){
@@ -5827,6 +5836,80 @@ function launchSettleCutoutBatch(owner,id,ok,removed=false){
  return true;
 }
 const launchCutoutBatchKeys=new WeakMap();
+// Only the current dialog owns the URL-to-frame links. No original pixels or
+// restore fields go into a product, a form control, browser storage or uploads.
+const launchRepairLinks=new WeakMap(),launchRepairPending=new WeakMap();
+function launchRepairLink(dialog,url){
+ return launchRepairLinks.get(dialog)?.get(url)||launchRepairPending.get(launchCurrent)?.get(url);
+}
+function launchRememberRepair(form,url,link){
+ const dialog=form.jiwuPrintEditor?.dialog||form.closest('dialog');
+ if(!dialog?.open||!link)return;
+ let links=launchRepairLinks.get(dialog);
+ if(!links){
+  links=new Map();
+  launchRepairLinks.set(dialog,links);
+  dialog.addEventListener('close',()=>launchEndRepairSession(dialog,false),{once:true});
+ }
+ links.set(url,link);
+}
+function launchEndRepairSession(dialog,submitting){
+ const links=launchRepairLinks.get(dialog);
+ if(!links)return;
+ launchRepairLinks.delete(dialog);
+ // The form closes before the queued group save finishes. Keep only submitted
+ // links on this in-memory group until its own snapshot is acknowledged.
+ if(submitting&&launchCurrent){
+  const submitted=new Set(launchCurrent.items.flatMap(item=>item.images||[]));
+  const pending=new Map(launchRepairPending.get(launchCurrent));
+  for(const [url,link] of links)if(submitted.has(url))pending.set(url,link);
+  if(pending.size)launchRepairPending.set(launchCurrent,pending);
+ }
+ links.clear();
+ const form=dialog.querySelector('[data-launch-product-form]');
+ const batchKey=launchCutoutBatchKeys.get(form?.jiwuPrintEditor||form);
+ if(batchKey)try{
+  launchProductCutoutWindow?.postMessage({type:'jiwu-image-edit-release',batchKey},'https://jiwusales.github.io');
+ }catch{}
+}
+// A repeated cut or manual export can change the crop and the output margins.
+// Compose its rectangle with the previous transform instead of using the
+// partially transparent PNG as a new original.
+function launchReframeRepair(link,frame,side=600){
+ if(!link||!Array.isArray(frame)||frame.length!==8||!frame.every(Number.isSafeInteger))return;
+ const [sx,sy,sw,sh,dx,dy,dw,dh]=frame;
+ if(Math.min(sx,sy,dx,dy)<0||Math.min(sw,sh,dw,dh)<1||
+    sx+sw>side||sy+sh>side||dx+dw>600||dy+dh>600)return;
+ const [x,y,w,h]=link.rect||[0,0,side,side];
+ return {...link,rect:[dx+(x-sx)*dw/sw,dy+(y-sy)*dh/sh,w*dw/sw,h*dh/sh]};
+}
+function launchRepairFingerprint(data){
+ // Detect a supplier URL that now returns a different photo, even at the same size.
+ let hash=2166136261;
+ for(let i=0;i<data.length;i++)hash=Math.imul(hash^data.charCodeAt(i),16777619);
+ return data.length+':'+(hash>>>0);
+}
+async function launchReadRepair(link,signal){
+ if(!link)return;
+ try{
+  const {dataUrl}=await launchProductImageToolData(link.url,signal);
+  if(signal.aborted||!dataUrl||launchRepairFingerprint(dataUrl)!==link.fingerprint)return '';
+  const image=new Image();image.src=dataUrl;
+  await image.decode();
+  if(signal.aborted)return '';
+  // Reproduce the exact square working bitmap (including portrait/landscape
+  // padding and the 2048px limit), then align it with the already uploaded PNG.
+  const square=document.createElement('canvas'),out=document.createElement('canvas');
+  const {w,h,rect}=link,side=Math.max(600,w,h);
+  square.width=square.height=side;out.width=out.height=600;
+  const work=square.getContext('2d',{willReadFrequently:true}),g=out.getContext('2d');
+  work.imageSmoothingQuality=g.imageSmoothingQuality='high';
+  work.drawImage(image,Math.floor((side-w)/2),Math.floor((side-h)/2),w,h);
+  g.drawImage(square,...rect);
+  return out.toDataURL('image/png');
+ }catch{return '';}
+}
+
 // Handle the shortcut when focus has returned to this product dialog.
 document.addEventListener('keydown',event=>{
  if(event.defaultPrevented||event.isComposing||!event.isTrusted||!event.metaKey||!event.shiftKey||event.altKey||event.ctrlKey||
@@ -6100,7 +6183,7 @@ function detachedStudioHaze({width:w,height:h,data:d},detectOnly=false){
  return ()=>{for(const patch of patches)for(const p of patch)d[4*p+3]=0;};
 }
 
-async function launchQuickPNG(inputUrl,signal,keepTransparent=false,supplier="",previousPNG=""){
+async function launchQuickPNG(inputUrl,signal,keepTransparent=false,supplier="",previousPNG="",trace){
  if(typeof inputUrl!=='string'||inputUrl.length>15*1024*1024||!/^data:image\/(?:png|jpe?g|webp|gif|avif);base64,/i.test(inputUrl))throw Error('商品圖片格式或大小不符。');
  async function decode(src){
   const image=new Image();image.src=src;
@@ -6123,7 +6206,8 @@ async function launchQuickPNG(inputUrl,signal,keepTransparent=false,supplier="",
   // original. The recursive call must reproduce the old PNG byte for byte.
   const original=await launchProductImageToolData(supplier,signal);
   if(signal.aborted)throw Error('已取消去背。');
-  return launchQuickPNG(original?.dataUrl,signal,false,'',inputUrl);
+  if(trace){trace.url=supplier;trace.prior=null;}
+  return launchQuickPNG(original?.dataUrl,signal,false,'',inputUrl,trace);
  }
  let filtered=false;
  const subject=paleSubjectSamples(before,originalSource);
@@ -6162,7 +6246,11 @@ async function launchQuickPNG(inputUrl,signal,keepTransparent=false,supplier="",
  if(previousPNG&&!matchedLegacy&&!matchesPrevious())return null;
  if(clearHaze)clearHaze();
  ctx.putImageData(result,0,0);
- const output=make600Image(canvas);
+ const output=make600Image(canvas,trace);
+ if(trace&&output){
+  const base=trace.prior||{url:trace.url,w:W,h:H,fingerprint:launchRepairFingerprint(inputUrl)};
+  trace.link=launchReframeRepair(base,trace.frame,side);
+ }
  if(previousPNG&&output===previousPNG)return null;
  if(!output||!output.startsWith('data:image/png;base64,'))throw Error('無法產生透明成品。');
  return output;
@@ -6449,7 +6537,7 @@ function quickCutSafe(result,before){
  }
  return solid>0&&visible>=solid*.025&&clear>=solid*.02;
 }
-function make600Image(source){
+function make600Image(source,record){
  // Inspect source pixels so downsampling cannot erase faint, thin details.
  const sw0=source.width,sh0=source.height;
  const pixels=source.getContext('2d').getImageData(0,0,sw0,sh0).data;
@@ -6484,6 +6572,7 @@ function make600Image(source){
 
  const dx=Math.round((600-dw)/2);
  const dy=alignment==='center'?Math.round((600-dh)/2):600-margin-dh;
+ if(record)record.frame=[x1,y1,sw,sh,dx,dy,dw,dh];
  c.drawImage(source,x1,y1,sw,sh,dx,dy,dw,dh);
 
  return out.toDataURL('image/png');
@@ -6554,7 +6643,7 @@ function launchProductImageCutout(button,quick=false){
  if(previous&&!previous.done&&!previous.canceled)previous.cancel('已關閉工具箱，保留原圖。');
  const tool=new URL('https://jiwusales.github.io/amnbk/cutout/remove.html');
  const requestId=typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,'0')).join('');
- tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,v:'20261213-hoodie-residue-1'}).toString();
+ tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,v:'20261214-cutout-restore-1'}).toString();
  // Navigate the previous tool window directly, including on the LAN origin.
  let editor=launchProductCutoutWindow;
  const session=launchProductCutoutSessionId;
@@ -6573,6 +6662,7 @@ function launchProductImageCutout(button,quick=false){
  if(!launchCutoutBatchKeys.has(batchOwner))launchCutoutBatchKeys.set(batchOwner,requestId);
  const batchKey=launchCutoutBatchKeys.get(batchOwner);
  const controller=new AbortController();let observer,timer,sourceTask;
+ const linkedRepair=()=>launchRepairLink(dialog,sourceUrl);
  const cancel=document.createElement('button');cancel.type='button';cancel.className='btn light';cancel.textContent='取消修圖';cancel.dataset.launchCutoutCancel='';
  const toolTitle=button.title;
  const job={box,form,row,done:false,canceled:false,ready:false};
@@ -6581,7 +6671,7 @@ function launchProductImageCutout(button,quick=false){
  job.contextCurrent=context;
  job.refreshContext=()=>{identity=launchProductImageCutoutIdentity(form,box);images=JSON.stringify(launchProductImageValues(box));};
  const cleanup=()=>{
-  controller.abort();observer?.disconnect();clearInterval(timer);cancel.remove();form.jiwuImageCutouts?.delete(job);
+  sourceTask=null;controller.abort();observer?.disconnect();clearInterval(timer);cancel.remove();form.jiwuImageCutouts?.delete(job);
   if(launchProductCutoutJob===job)launchProductCutoutJob=null;
   launchSyncCutoutControls(form);
   delete button.dataset.toolEditing;button.title=toolTitle;button.removeAttribute('aria-description');
@@ -6764,7 +6854,7 @@ function launchProductImageCutout(button,quick=false){
      form.isConnected&&row.isConnected&&input.isConnected&&(!dialog||dialog.open);
     const rowCurrent=currentForm&&row.closest('form')===form&&row.contains(input)&&input.value.trim()===inputValue&&launchCurrent?.id===groupId;
     if(rowCurrent){
-     launchFillCutoutImage(input,output);
+     launchFillCutoutImage(input,output,launchReframeRepair(linkedRepair(),data.repairFrame));
     }else if(!fallbackTarget||form.isConnected&&(!dialog||dialog.open)||!launchApplyBackgroundCutout(fallbackTarget,output)){
      reject('商品或圖片已變更，未覆蓋原圖。');return;
     }
@@ -6789,11 +6879,13 @@ function launchProductImageCutout(button,quick=false){
    job.ready=true;
    launchProductCutoutSessionId=requestId;
    try{
-    sourceTask??=launchProductImageToolData(sourceUrl);
-    const source=await sourceTask;
+    const repair=linkedRepair();
+    if(repair)launchRememberRepair(form,sourceUrl,repair);
+    sourceTask??=Promise.all([launchProductImageToolData(sourceUrl,controller.signal),launchReadRepair(repair,controller.signal)]);
+    const [source,repairDataUrl]=await sourceTask;
     if(!active())return;
     if(typeof source?.dataUrl!=='string'||!source.dataUrl.startsWith('data:image/'))throw Error('圖片讀取失敗');
-    editor.postMessage({type:'jiwu-image-edit-source',requestId,sourceUrl,dataUrl:source.dataUrl,batchKey},tool.origin);
+    editor.postMessage({type:'jiwu-image-edit-source',requestId,sourceUrl,dataUrl:source.dataUrl,batchKey,...(repair?{repairDataUrl}:{})},tool.origin);
    }catch(error){
     if(active()){
      editor.postMessage({type:'jiwu-image-edit-error',requestId,message:'圖片讀取失敗，請回後台重新按「修圖」。'},tool.origin);
@@ -6804,7 +6896,7 @@ function launchProductImageCutout(button,quick=false){
    const output=launchProductImageToolSource(data.url);
    if(!output){job.cancel('工具箱未回傳有效圖片網址，已保留原圖。',true);return;}
    job.done=true;cleanup();
-   launchFillCutoutImage(input,output);
+   launchFillCutoutImage(input,output,launchReframeRepair(linkedRepair(),data.repairFrame));
    launchProductImageCutoutStatus(box,box.jiwuPageJob?'修圖已回填，其他圖片繼續去背。':'去背圖片已上傳，按「確定」儲存商品。');
    editor.postMessage({type:'jiwu-image-edit-ack',requestId,url:output},tool.origin);
   }else if(data.type==='jiwu-image-edit-error'){
@@ -7210,7 +7302,8 @@ async function launchPageCutout(button,selected=null){
     const style=r.color&&form.jiwuApparelOptions?.colorPresentation?.[r.color];
     const supplier=!selected&&style?.image===r.value&&launchTalkingUploadedPhoto(r.value)&&
      launchTalkingPhotoKey(style.sourceImage)?launchProductImageToolSource(style.sourceImage):'';
-    const png=await launchQuickPNG(source?.dataUrl,signal,!selected,supplier);
+    const trace={url,prior:launchRepairLink(dialog,url)};
+    const png=await launchQuickPNG(source?.dataUrl,signal,!selected,supplier,'',trace);
     if(!guard())return;
     if(png===null){
      preserved++;remaining.delete(r);
@@ -7229,7 +7322,7 @@ async function launchPageCutout(button,selected=null){
     const urls=await launchSendCutoutImage(png,{stamps:[r.stamp],signal},current);
     if(!guard())return;
     if(!launchCutoutGitHubURL(urls?.[0],'png'))throw Error('圖庫尚未確認上傳。');
-    launchFillCutoutImage(r.input,urls[0]);
+    launchFillCutoutImage(r.input,urls[0],trace.link);
     remaining.delete(r);
     mark(r,'done','已回填');
    }catch(error){
@@ -7625,7 +7718,7 @@ async function launchSaveProductPrints(editor){
   launchTalkingSyncColorEdits(group,group.items[active.index],changes.map(entry=>entry.form));
   launchTalkingShareCodes(group,changes.map(entry=>updates.get(entry)));
   launchMark();
-  launchFinishProductEditor(true);
+  launchFinishProductEditor(true,{submitting:true});
   const save=group.items[active.index].isDraft
    ?launchSaveClick({actionLabel:'儲存草稿',successMessage:'商品草稿已儲存',preserveScroll:true,render:false})
    :launchSaveProductCard();
@@ -8033,7 +8126,7 @@ async function launchProcessProductForm(form,index,mode,preparedItems=null){
  const needsImage=product&&form.jiwuNeedsProductInfoImage?.();
  const needsInfo=product?.url&&(needsImage||productInfoMetalboxNeedsImages(product)||launchProductInfoMissingFields(product).length||(/^https:\/\/www\.pokemoncenter-online\.com\//i.test(product.url)&&launchPokemonSizeFormat(product.format)));
  const info=!savePeerOnly&&needsInfo&&form.jiwuReadProductInfo?form.jiwuReadProductInfo():null;
- launchFinishProductEditor(true);void launchAutoDomesticShipping();
+ launchFinishProductEditor(true,{submitting:true});void launchAutoDomesticShipping();
  const importWarnings=mode==='multi'&&Array.isArray(items.importWarnings)?items.importWarnings:[];
  let initialSave;
  if(importWarnings.length){
@@ -17071,7 +17164,7 @@ async function launchSaveOdmForm(form,product){
  for(const [i,item] of updates)group.items[i]=item;
  launchTalkingSyncColorEdits(group,product,[form]);
  launchMark();
- launchFinishProductEditor(true);
+ launchFinishProductEditor(true,{submitting:true});
  const saved=await (product.isDraft
   ?launchSaveClick({actionLabel:'儲存草稿',successMessage:'商品草稿已儲存',preserveScroll:true,render:false})
   :launchSaveProductCard());

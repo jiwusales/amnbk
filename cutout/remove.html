@@ -708,7 +708,7 @@ button:disabled{opacity:.52;cursor:not-allowed}
 <script type="module">
 
 
-import{createImageEditBridge}from'./image-edit-bridge.js?v=20261212-cutout-speed-1';
+import{createImageEditBridge}from'./image-edit-bridge.js?v=20261214-cutout-restore-1';
 
 const $=id=>document.getElementById(id);
 const canvas=$('editCanvas'),ctx=canvas.getContext('2d',{alpha:true,willReadFrequently:true});
@@ -723,6 +723,7 @@ const editScale=()=>canvas.width/600;
 let splitPieces=[],splitPreviewActive=false,splitUploading=false,splitPreviewError='';
 let splitPage=0,splitColumns=1,splitRows=1;
 let replaceTarget=null;
+let alignedRepair=false,repairFrame=null;
 let originalDataUrl='',finalDataUrl='',originalSource=null,removedSource=null,originalWork=null;
 let panning=false,panStart=null;
 let mode='erase',repairMode='erase',shapeMode='circle',drawing=false,pointerInside=false;
@@ -1048,7 +1049,7 @@ window.addEventListener('tools-ready',loadHistoryImage);
 if(window.jiwuTools?.authenticated)loadHistoryImage();
 
 /* 載入 */
-async function handleFile(f,target=null){
+async function handleFile(f,target=null,repairDataUrl){
  if(splitResults.open||splitUploading)return;
  if(!window.jiwuTools?.authenticated||(!imageEditBridge.active&&window.jiwuTools.busy))return;
  if(!f||!f.type.startsWith('image/'))return $('status').textContent='❌ 請選擇圖片檔';
@@ -1064,9 +1065,19 @@ async function handleFile(f,target=null){
  try{
   const dataUrl=await fileToDataUrl(f);
   const source=await loadImage(dataUrl);
+  let layer=null;
+  if(repairDataUrl&&source.naturalWidth===600&&source.naturalHeight===600){
+   try{
+    const image=await loadImage(repairDataUrl);
+    if(image.naturalWidth===600&&image.naturalHeight===600)layer=image;
+   }catch{} // Keep the uploaded cutout editable if the original cannot be decoded.
+  }
   if(version!==loadVersion)return;
-  originalDataUrl=dataUrl;originalSource=source;removedSource=source;
-  $('originalImg').src=dataUrl;
+  // setupEditor draws removedSource on the edit canvas. The restore brush,
+  // rectangle and magic wand all sample originalWork, in the same coordinates.
+  alignedRepair=!!layer;
+  originalDataUrl=layer?repairDataUrl:dataUrl;originalSource=layer||source;removedSource=source;
+  $('originalImg').src=originalDataUrl;
   $('originalImg').hidden=false;
   $('originalPh').style.display='none';
   $('uploadOriginalBtn').disabled=false;
@@ -2211,7 +2222,8 @@ function updateFinal(){
 }
 
 function renderFinalPreview(){
- finalDataUrl=make600Image(canvas);
+ repairFrame=null;
+ finalDataUrl=make600Image(canvas,alignedRepair);
  if(finalDataUrl)$('resultImg').src=finalDataUrl;
  else $('resultImg').removeAttribute('src');
  $('resultImg').hidden=!finalDataUrl;
@@ -2220,7 +2232,7 @@ function renderFinalPreview(){
  paintStagedCutouts();
 }
 
-function make600Image(source){
+function make600Image(source,trackRepair=false){
  // Inspect source pixels so downsampling cannot erase faint, thin details.
  const sw0=source.width,sh0=source.height;
  const pixels=source.getContext('2d').getImageData(0,0,sw0,sh0).data;
@@ -2255,6 +2267,7 @@ function make600Image(source){
 
  const dx=Math.round((600-dw)/2);
  const dy=alignment==='center'?Math.round((600-dh)/2):600-margin-dh;
+ if(trackRepair&&sw0===600&&sh0===600)repairFrame=[x1,y1,sw,sh,dx,dy,dw,dh];
  c.drawImage(source,x1,y1,sw,sh,dx,dy,dw,dh);
 
  return out.toDataURL('image/png');
@@ -2605,6 +2618,8 @@ function sendBackup(entries){
 }
 $('saveBatchBtn').onclick=()=>sendBackup(stagedCutouts);
 function updateCutout(entry,dataUrl){
+ // A staged upload can finish after another photo has been opened.
+ entry.repairFrame=dataUrl===finalDataUrl?repairFrame:null;
  // Backups use the same 600px PNG format even if the user sent a full-size original.
  entry.backupPng=dataUrl===originalDataUrl&&originalWork?make600Image(originalWork):'';
  entry.dataUrl=dataUrl;entry.url='';entry.stamp=new Date(Date.now()+8*3600000).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','_');entry.failed=false;
@@ -2657,7 +2672,7 @@ function runCutouts(batch){
   async function apply(entry){
    try{
     // Keep the URL on the staged entry until the form acknowledges it.
-    await entry.ticket.complete(entry.url);
+    await entry.ticket.complete(entry.url,entry.repairFrame);
     const pos=stagedCutouts.indexOf(entry);
     if(pos>=0)stagedCutouts.splice(pos,1);
     entry.uploading=false;success++;paintStagedCutouts();
@@ -2719,6 +2734,15 @@ window.addEventListener('message',event=>{
  const data=event.data;
  if(data?.type==='jiwu-image-edit-source'){shortcutRequestId=data.requestId;return;}
  if(!cutoutBatchKey||data?.batchKey!==cutoutBatchKey||stagedCutouts.some(entry=>entry.batchKey!==cutoutBatchKey))return;
+ if(data.type==='jiwu-image-edit-release'&&alignedRepair){
+  // Drop only the extra layer. A pending upload and the user's current edits survive.
+  alignedRepair=false;repairFrame=null;
+  originalSource=removedSource;
+  originalDataUrl=removedSource.src;
+  $('originalImg').src=originalDataUrl;
+  const g=originalWork.getContext('2d');
+  g.clearRect(0,0,originalWork.width,originalWork.height);g.drawImage(removedSource,0,0);
+ }
  if(data.type==='jiwu-upload-staged-shortcut')uploadByShortcut(false);
  if(data.type==='jiwu-upload-current-shortcut'&&shortcutRequestId&&data.requestId===shortcutRequestId)uploadByShortcut(true);
 });
@@ -2806,6 +2830,7 @@ function resetAll(){
  cancelMove();
  clearTimeout(finalTimer);finalTimer=0;
 
+ alignedRepair=false;repairFrame=null;
  originalDataUrl=finalDataUrl='';
  originalSource=removedSource=originalWork=null;
  history=[];
@@ -2880,14 +2905,18 @@ function loadImage(src){
 }
 
 const imageEditBridge=createImageEditBridge({
- async onSource({dataUrl,batchKey,sourceUrl}){
+ async onSource({dataUrl,batchKey,sourceUrl,repairDataUrl}){
   cutoutSourceUrl=sourceUrl;
   cutoutBatchKey=batchKey||'';
   if(!window.jiwuTools?.authenticated)throw Error('請先登入吉物工具箱');
   const blob=await (await fetch(dataUrl)).blob();
-  await handleFile(blob);
+  await handleFile(blob,null,repairDataUrl);
   if(!originalSource)throw Error('商品圖片載入失敗，請回後台重新點選去背');
   stagedSourceVersion=loadVersion;paintStagedCutouts();
+  if(repairDataUrl!==undefined){
+   $('status').textContent=alignedRepair?'已對齊去背前原圖，按「⊕」可用筆刷或選取補回。':'原圖已變更或無法讀取，目前只能修補這張去背圖。';
+   return;
+  }
   $('status').textContent=cutoutBatchKey?'可直接貼上去背圖（⌘V），再按「暫存這張」。':'已載入商品圖片，完成後按「上傳並回填商品圖片」';
  },
  onError(message){$('status').textContent='❌ '+message;},
