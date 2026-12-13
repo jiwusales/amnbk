@@ -5781,6 +5781,24 @@ function launchSettleCutoutBatch(owner,id,ok,removed=false){
  return true;
 }
 const launchCutoutBatchKeys=new WeakMap();
+// After staging, the editor may return focus to this product dialog.
+document.addEventListener('keydown',event=>{
+ if(event.defaultPrevented||event.isComposing||!event.isTrusted||!event.metaKey||!event.shiftKey||event.altKey||event.ctrlKey||
+    (event.code!=='KeyS'&&String(event.key).toLowerCase()!=='s'))return;
+ const editing=node=>node?.isContentEditable||node?.closest?.('input,textarea,select,[role="textbox"]');
+ if(editing(event.target)||editing(document.activeElement))return;
+ const form=document.querySelector('#launchDialog[open] [data-launch-product-form]');
+ if(!form||!authToken||!launchProductCutoutWindow||launchProductCutoutWindow.closed)return;
+ const dialog=form.closest('dialog');
+ if([...document.querySelectorAll('dialog[open]')].some(other=>other!==dialog))return;
+ const print=form.jiwuPrintEditor;
+ const batchKey=launchCutoutBatchKeys.get(print||form);
+ if(!batchKey||!(print?launchPrintUploadCount(print):form.jiwuCutoutUploads?.size))return;
+ event.preventDefault();
+ if(!event.repeat)launchProductCutoutWindow.postMessage({type:'jiwu-upload-staged-shortcut',batchKey},'https://jiwusales.github.io');
+});
+
+
 let launchProductCutoutSessionId='';
 function launchCutoutFormSignature(form){return JSON.stringify([...new FormData(form).entries()]);}
 function launchCutoutBackgroundTarget(form,box,input){
@@ -6310,7 +6328,7 @@ function launchProductImageCutout(button,quick=false){
  if(previous&&!previous.done&&!previous.canceled)previous.cancel('已關閉工具箱，保留原圖。');
  const tool=new URL('https://jiwusales.github.io/amnbk/cutout/remove.html');
  const requestId=typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,'0')).join('');
- tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,v:'20261213-pale-tee-1'}).toString();
+ tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,v:'20261213-staged-shortcut-1'}).toString();
  // Navigate the previous tool window directly, including on the LAN origin.
  let editor=launchProductCutoutWindow;
  const session=launchProductCutoutSessionId;
