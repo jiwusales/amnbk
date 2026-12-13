@@ -657,7 +657,7 @@ button:disabled{opacity:.52;cursor:not-allowed}
      </div>
      <button type="button" id="quickCutBtn" class="primary" title="從原圖在本機去背，立即上傳並回填這一張" hidden disabled>一鍵去背回填</button>
      <button id="stageCutBtn" type="button" hidden disabled aria-keyshortcuts="Meta+S Control+S" title="暫存這張（⌘S / Ctrl+S）">暫存這張</button>
-     <button id="uploadStagedBtn" type="button" hidden disabled aria-keyshortcuts="Meta+Shift+S" title="上傳暫存並回填（⌘⇧S）">全部上傳並回填</button>
+     <button id="uploadStagedBtn" type="button" hidden disabled>全部上傳並回填</button>
      <div id="backupTools" hidden><button id="saveBatchBtn" type="button" hidden>下載備份</button><button id="discardStagedBtn" type="button" hidden disabled>清除暫存</button></div>
      <button id="uploadCutBtn" class="primary" type="button" disabled>上傳去背圖</button>
     </div>
@@ -1910,7 +1910,7 @@ function cutoutShortcut(event){
  if(event.shiftKey&&(!stage||!event.metaKey||document.querySelector('dialog[open]')))return '';
  const editing=node=>node?.isContentEditable||(!(stage&&node?.matches?.('input[type="range"]'))&&!!node?.closest?.('input,textarea,select,[role="textbox"]'));
  if(editing(event.target)||editing(document.activeElement))return '';
- if(stage)return event.shiftKey?'uploadStagedBtn':'stageCutBtn';
+ if(stage)return event.shiftKey?'uploadShortcut':'stageCutBtn';
  if(event.repeat)return '';
  const key=String(event.key||'').toLowerCase();
  if(event.metaKey||event.ctrlKey)return event.metaKey&&!event.ctrlKey&&key==='z'?'undoBtn':'';
@@ -1919,9 +1919,15 @@ function cutoutShortcut(event){
 document.addEventListener('keydown',event=>{
  const id=cutoutShortcut(event);
  if(!id)return;
+ if(id==='uploadShortcut'){
+  const current=stagedCutouts.length===0;
+  if(current&&!productPasteTarget())return;
+  event.preventDefault();
+  if(!event.repeat)uploadByShortcut(current);
+  return;
+ }
  const button=$(id);
  if(!button||button.hidden||!button.getClientRects().length)return;
- if(id==='uploadStagedBtn')event.preventDefault();
  if(id==='stageCutBtn'){
   event.preventDefault();
   if(!event.repeat&&finalTimer&&!autoBusy&&!drawing&&!splitUploading)updateFinal();
@@ -2574,7 +2580,13 @@ function paintStagedCutouts(){
  const retry=stagedCutouts.some(item=>item.failed);
  $('uploadStagedBtn').hidden=!canStage&&!count&&!uploadingStaged;
  $('uploadStagedBtn').textContent=(uploadingStaged?'上傳中':retry?'重試未回填':'上傳暫存並回填')+(count?'（'+count+'）':'');
- $('uploadStagedBtn').title=$('uploadStagedBtn').textContent+'（⌘⇧S）';
+ const shortcut=count?'uploadStagedBtn':canStage&&cutoutHandoffVersion!==loadVersion?'uploadCutBtn':'';
+ for(const id of ['uploadStagedBtn','uploadCutBtn']){
+  const action=$(id);
+  if(id===shortcut)action.setAttribute('aria-keyshortcuts','Meta+Shift+S');
+  else action.removeAttribute('aria-keyshortcuts');
+  action.title=action.textContent+(id===shortcut?'（⌘⇧S）':'');
+ }
  $('uploadStagedBtn').disabled=!count||uploadingStaged||stagingCutout||!!backgroundCutoutCount;
  $('discardStagedBtn').hidden=!count;
  $('discardStagedBtn').disabled=uploadingStaged||stagingCutout||!!backgroundCutoutCount;
@@ -2683,16 +2695,32 @@ function runCutouts(batch){
   }
  });
 }
-// Only the opener of this authenticated image session can relay the shortcut.
-// Never upload an older batch left in this reusable editor window.
-const productParentOrigin=new URLSearchParams(location.search).get('parentOrigin');
-window.addEventListener('message',event=>{
- if(event.data?.type!=='jiwu-upload-staged-shortcut'||!imageEditBridge.active||!window.jiwuTools?.authenticated||
-    event.source!==window.opener||event.origin!==productParentOrigin||document.querySelector('dialog[open]'))return;
- if(!cutoutBatchKey||event.data.batchKey!==cutoutBatchKey||!stagedCutouts.length||
-    stagedCutouts.some(entry=>entry.batchKey!==cutoutBatchKey))return;
- const button=$('uploadStagedBtn');
+// A single shortcut targets either the batch or the current preview, never
+// both. Do not fall through when a batch is uploading or waiting for a retry.
+function uploadByShortcut(current){
+ if(stagingCutout||uploadingStaged||backgroundCutoutCount||!window.jiwuTools?.authenticated||
+    document.querySelector('dialog[open]'))return;
+ if(current){
+  if(stagedCutouts.length||!productPasteTarget()||cutoutHandoffVersion===loadVersion||
+     drawing||autoBusy||splitUploading)return;
+  if(finalTimer)updateFinal();
+  if(!finalDataUrl||previewUpdating())return;
+ }else if(!stagedCutouts.length)return;
+ const button=$(current?'uploadCutBtn':'uploadStagedBtn');
  if(!button.hidden&&!button.disabled&&button.getClientRects().length)button.click();
+}
+
+// The reusable editor may have switched rows while a message was in flight.
+// An older batch shortcut must never select the new row after a batch is cleared.
+const productParentOrigin=new URLSearchParams(location.search).get('parentOrigin');
+let shortcutRequestId='';
+window.addEventListener('message',event=>{
+ if(event.source!==window.opener||event.origin!==productParentOrigin||!imageEditBridge.active)return;
+ const data=event.data;
+ if(data?.type==='jiwu-image-edit-source'){shortcutRequestId=data.requestId;return;}
+ if(!cutoutBatchKey||data?.batchKey!==cutoutBatchKey||stagedCutouts.some(entry=>entry.batchKey!==cutoutBatchKey))return;
+ if(data.type==='jiwu-upload-staged-shortcut')uploadByShortcut(false);
+ if(data.type==='jiwu-upload-current-shortcut'&&shortcutRequestId&&data.requestId===shortcutRequestId)uploadByShortcut(true);
 });
 
 $('uploadStagedBtn').onclick=()=>{
