@@ -3332,32 +3332,86 @@ function launchDraftOriginalPriceKey(item){const text=String(item?.original??'')
 function launchOdmPriceName(item){
  return launchProductNameParts(launchProductNameKey(launchOdmPrintName(item))).base;
 }
-function launchOdmPriceTier(item,row){
+// 同一張商品卡依規格的原價和幣別分價。切換封面不改變主售價對應的規格。
+function jiwuCostKey(row){
+ const raw=String(row?.original||row?.originalPrice||'').normalize('NFKC').replace(/[,¥￥円$＄\s]/g,'').toUpperCase();
+ const match=raw.match(/^(USD|R|CNY|JPY)?(\d+(?:\.\d+)?)(R|JPY)?$/);
+ if(!match||Number(match[2])<=0)return '';
+ const currency=String(match[1]||match[3]||row.currency||'JPY').trim().toUpperCase();
+ return (currency==='R'||currency==='RMB'?'CNY':currency)+'|'+Number(match[2]);
+}
+function jiwuHasDifferentOriginals(item){
+ const rows=item?.apparelOptions?.variants;
+ if(!Array.isArray(rows)||rows.length<2)return false;
+ const first=jiwuCostKey(rows[0]);
+ return rows.some(row=>jiwuCostKey(row)!==first);
+}
+function jiwuSizePriceBase(item){
+ const options=item?.apparelOptions,rows=options?.variants;
+ if(!rows?.length||!rows.some(row=>row.size!==rows[0].size))return null;
+ // 同原價的托特包仍可分尺寸。一般衣服沿用既有的 XXL 價別。
+ if(!/托特包|トートバッグ/.test((item.name||'')+' '+(item.japaneseName||''))){
+  const costs=new Map();
+  const split=rows.some(row=>{
+   if(/^(XXL|2XL)$/.test(row.size))return false;
+   const key=jiwuCostKey(row);
+   if(!key)return false;
+   const previous=costs.get(row.color);
+   costs.set(row.color,key);
+   return previous!=null&&previous!==key;
+  });
+  if(!split)return null;
+ }
+ const key=jiwuCostKey(item);
+ const matching=rows.filter(row=>key&&jiwuCostKey(row)===key);
+ const first=options.sizes?.find(size=>matching.some(row=>row.size===size));
+ return matching.find(row=>row.size===first)||matching[0]||(jiwuHasDifferentOriginals(item)?null:rows[0]);
+}
+function jiwuSeparatePrices(item){
+ return jiwuHasDifferentOriginals(item)||!!jiwuSizePriceBase(item);
+}
+function jiwuSelectedSalePrice(item,row){
+ const price=String(row.price??'').trim();
+ if(price||item.apparelOptions?.variants?.some(v=>String(v.price??'').trim()))return price;
+ const base=jiwuSizePriceBase(item);
+ if(base&&(base.size!==row.size||jiwuCostKey(base)!==jiwuCostKey(row)))return '';
+ if(!base&&jiwuHasDifferentOriginals(item)&&(!jiwuCostKey(row)||jiwuCostKey(row)!==jiwuCostKey(item)))return '';
+ return String(item.price??'').trim();
+}
+function launchOdmPriceTier(item,row,base=jiwuSizePriceBase(item)){
+ if(base){
+  const variant=row&&!row.manual?row:base;
+  return (jiwuCostKey(variant)||'missing|'+variant.variantId)+'/'+variant.size;
+ }
  const original=launchApparelVariantOriginal(row)||item.original;
  const xxl=row?launchTalkingIsXXL(row):item.apparelOptions?.variants?.length?
   item.apparelOptions.variants.every(launchTalkingIsXXL):launchTalkingIsXXL({size:item.format||item.catalogCover?.size});
- return [launchDraftOriginalPriceKey({original}),!!xxl].join('/');
+ const key=row&&!row.manual&&row.variantId?jiwuCostKey(row)||'missing|'+row.variantId:jiwuCostKey(item)||launchDraftOriginalPriceKey({original});
+ return [key,!!xxl].join('/');
 }
 function launchOdmPriceValue(item,row){
- if(!row||row.manual||!launchTalkingApparelURL(item.url))return String(item.price??'');
- if(item.apparelOptions?.variants?.some(v=>String(v.price??'').trim()))return String(row.price??'');
- return String(row.price||item.price||'');
+ if(!row||row.manual||(!launchTalkingApparelURL(item.url)&&!jiwuSeparatePrices(item)))return String(item.price??'');
+ return jiwuSelectedSalePrice(item,row);
 }
 function launchApplyOdmPrice(source,value,selected=null,previous=source.price){
  const name=launchOdmPriceName(source),tier=launchOdmPriceTier(source,selected);
- const sync=name&&/^JPY[|][1-9]/.test(tier)&&['尚未上架','最新開團'].includes(launchCurrent?.status);
+ const sync=launchTalkingApparelURL(source.url)&&name&&/^JPY[|][1-9]/.test(tier)&&['尚未上架','最新開團'].includes(launchCurrent?.status);
  const targets=sync?launchCurrent.items:[source];
  for(const item of targets){
   if(item!==source&&(!launchTalkingApparelURL(item.url)||!!item.isDraft!==!!source.isDraft||
      launchDrawType(item)!==launchDrawType(source)||launchOdmPriceName(item)!==name))continue;
   const options=item.apparelOptions,rows=options?.variants||[];
-  const base=launchOdmPriceTier(item)===tier;
-  const matching=rows.filter(row=>launchOdmPriceTier(item,row)===tier);
+  const sizeBase=jiwuSizePriceBase(item),primary=launchOdmPriceTier(item,null,sizeBase);
+  const base=primary===tier;
+  const matching=rows.filter(row=>launchOdmPriceTier(item,row,sizeBase)===tier);
   if(!base&&!matching.length)continue;
   // 不同原價的空白售價不可在改價後自動套用主卡的新價格。
   if(rows.length&&matching.length!==rows.length&&!rows.some(v=>String(v.price??'').trim())){
    const prior=item===source?previous:item.price;
-   if(prior)for(const row of rows)if(!row.price&&!row.jiwuXXLPriceExplicit)row.price=String(prior);
+   if(prior)for(const row of rows){
+    if(launchOdmPriceTier(item,row,sizeBase)!==primary)continue;
+    if(!row.price&&!row.jiwuXXLPriceExplicit)row.price=String(prior);
+   }
   }
   if(base)item.price=value;
   for(const row of matching){
@@ -3366,20 +3420,26 @@ function launchApplyOdmPrice(source,value,selected=null,previous=source.price){
   }
   if(matching.some(launchTalkingIsXXL)){
    const xxl=rows.filter(launchTalkingIsXXL);
-   if(xxl.every(row=>row.price===value))options.jiwuXXLOverrides={...options.jiwuXXLOverrides,price:value};
+   if(xxl.every(row=>row.price===value)&&!jiwuHasDifferentOriginals({apparelOptions:{variants:xxl}}))options.jiwuXXLOverrides={...options.jiwuXXLOverrides,price:value};
    else if(options.jiwuXXLOverrides)delete options.jiwuXXLOverrides.price;
   }
  }
 }
-function launchSyncOdmFormXXL(item,previous){
+function launchSyncOdmFormXXL(item,previous,form){
+ if(form?.jiwuEditedXXL){
+  const {originalKey,value}=form.jiwuEditedXXL;
+  const row=item.apparelOptions?.variants.find(v=>launchTalkingIsXXL(v)&&jiwuCostKey(v)===originalKey);
+  if(row)launchApplyProductPrice(item,value,row);
+  return;
+ }
  const options=item?.apparelOptions,override=options?.jiwuXXLOverrides;
  if(!launchTalkingApparelURL(item?.url)||!override||!Object.hasOwn(override,'price')||
     previous?.apparelOptions?.jiwuXXLOverrides?.price===override.price)return;
  const groups=new Map(options.variants.filter(launchTalkingIsXXL).map(row=>[launchOdmPriceTier(item,row),row]));
- for(const row of groups.values())launchApplyOdmPrice(item,override.price,row);
+ if(groups.size===1)for(const row of groups.values())launchApplyOdmPrice(item,override.price,row);
 }
 function launchApplyProductPrice(item,value,row=null,previous=item.price){
- if(launchTalkingApparelURL(item.url))return launchApplyOdmPrice(item,value,row,previous);
+ if(launchTalkingApparelURL(item.url)||jiwuSeparatePrices(item))return launchApplyOdmPrice(item,value,row,previous);
  item.price=value;
  if(launchApparelPricePart(item.apparelOptions)){
   for(const row of item.apparelOptions.variants)row.price=value;
@@ -3390,7 +3450,7 @@ function launchApplyProductPrice(item,value,row=null,previous=item.price){
  if(!name)return;
  const original=launchDraftOriginalPriceKey(item),kind=launchInferProductKind(item,[]),draw=launchDrawType(item);
  for(const other of launchCurrent.items){
-  if(other===item||launchTalkingApparelURL(other.url)||launchApparelPricePart(other.apparelOptions)||!!other.isDraft!==!!item.isDraft||launchDraftPriceKey(other)!==name)continue;
+  if(other===item||launchTalkingApparelURL(other.url)||jiwuSeparatePrices(other)||launchApparelPricePart(other.apparelOptions)||!!other.isDraft!==!!item.isDraft||launchDraftPriceKey(other)!==name)continue;
   if(launchDraftOriginalPriceKey(other)===original&&launchDrawType(other)===draw&&launchInferProductKind(other,[])===kind)other.price=value;
  }
 }
@@ -3892,7 +3952,10 @@ function launchPaintCatalogSuggestedPrices(){
  if(!launchCurrent||launchExportRendering)return;
  document.querySelectorAll('[data-launch-direct-price]').forEach(input=>{
   let item=launchCurrent.items[Number(input.dataset.launchDirectPrice)];
-  if(item?.apparelOptions){
+  if(input.dataset.launchPriceSize){
+   const row=launchDirectPriceRow(item,input);
+   item=row?{...item,original:row.original,price:launchOdmPriceValue(item,row)}:null;
+  }else if(item?.apparelOptions){
    const card=input.closest('.launchCatalogCard');
    if(card?.querySelector('[data-odm-variant]'))item=launchCatalogOdmProduct(item,launchCatalogActiveOdmRow(card,item));
   }
@@ -3968,7 +4031,15 @@ function launchLoadPriceHistory(){
 
 function launchIsReference(item){return /^0+(?:\.0+)?$/.test(String(item?.price??'').trim());}
 function launchSaleValue(item){if(launchIsReference(item))return null;const price=launchNumber(item?.price);if(price!=null&&price>0)return Math.ceil(price);if(launchIsRMB(item)||launchUSDOriginal(item?.original))return null;const original=launchNumber(item?.original);return original!=null&&original>0?Math.ceil(original*.3):null;}
-function launchSaleText(item){if(launchIsReference(item))return '參考圖示';const name=launchDisplayName(item),values=(item.canvasOdmItems||launchCurrent.items.filter(x=>launchSameCanvasProductState(item,x)&&launchDisplayName(x)===name)).map(launchSaleValue).filter(x=>x!=null);if(!values.length)return launchIsRMB(item)||launchUSDOriginal(item?.original)?'待輸入':'$';const low=Math.min(...values),high=Math.max(...values);return '$'+(low===high?low:`${low}~${high}`);}
+function launchSaleText(item){
+ if(jiwuSeparatePrices(item)){
+  const prices=item.apparelOptions.variants.map(v=>Number(launchOdmPriceValue(item,v))).filter(v=>v>0);
+  if(prices.length){
+   const low=Math.min(...prices),high=Math.max(...prices);
+   return '$'+low+(low===high?'':'~'+high);
+  }
+ }
+ if(launchIsReference(item))return '參考圖示';const name=launchDisplayName(item),values=(item.canvasOdmItems||launchCurrent.items.filter(x=>launchSameCanvasProductState(item,x)&&launchDisplayName(x)===name)).map(launchSaleValue).filter(x=>x!=null);if(!values.length)return launchIsRMB(item)||launchUSDOriginal(item?.original)?'待輸入':'$';const low=Math.min(...values),high=Math.max(...values);return '$'+(low===high?low:`${low}~${high}`);}
 function launchApplyCardPresentation(){
  const cardsBox=document.querySelector('.launchCards');if(!cardsBox||!launchCurrent)return;const cols=launchActiveCardColumns();cardsBox.style.setProperty('--launch-cols',cols);cardsBox.style.setProperty('--launch-card-scale',8/cols);
  const hiddenPrints=launchCanvasHiddenPrints();
@@ -5264,7 +5335,80 @@ function launchTalkingPaintXXL(form,url,options){
  const regular=launchTalkingRegularFormat({url,apparelOptions:options}),format=form.elements.namedItem('format');
  if(regular&&format)format.value=regular;
  const values=launchTalkingXXLValues(options);
+ const xxl=options.variants.filter(launchTalkingIsXXL);
+ const multiple=jiwuHasDifferentOriginals({apparelOptions:{variants:xxl}});
+ const chosen=multiple&&(xxl.find(row=>row.color===form.jiwuPriceColor)||xxl[0]);
+ const price=section.querySelector('[data-talking-field=price]');
+ if(price){
+  const current=chosen?jiwuCostKey(chosen):'';
+  if(price.dataset.originalKey!==current)delete price.dataset.manual;
+  price.dataset.originalKey=current;
+  if(chosen)values.price=chosen.price||'';
+  price.closest('label').querySelector('span').textContent=chosen?'售價（'+(chosen.colorLabel||chosen.color)+'）':'售價';
+ }
  for(const input of section.querySelectorAll('input[data-talking-field]'))if(!input.dataset.manual)input.value=values[input.dataset.talkingField]||'';
+}
+// 同尺寸且同日圓原價的顏色共用一欄，差價顏色另列。主欄沿用既有表單控制項。
+function launchMountSizePrices(form,item){
+ const base=jiwuSizePriceBase(item);
+ if(!base||form.jiwuDrawEdit||form.jiwuLegacyOdm||form.jiwuPrintEditor)return;
+ const original=form.elements.namedItem('original'),price=form.elements.namedItem('price');
+ if(!original||!price)return;
+ const groups=new Map();
+ for(const row of item.apparelOptions.variants){
+  const tier=launchOdmPriceTier(item,row,base);
+  if(!groups.has(tier))groups.set(tier,[]);
+  groups.get(tier).push(row);
+ }
+ const box=document.createElement('div');
+ box.className='launchSizePrices';
+ box.setAttribute('role','group');box.setAttribute('aria-label','各尺寸售價');
+ box.innerHTML='<div class="launchSizePriceHeading"><span>尺寸</span><span>顏色</span><span>原價 ¥</span><span>售價 $</span></div>';
+ const originalLabel=original.closest('label'),priceLabel=price.closest('label');
+ originalLabel.before(box);
+ for(const [tier,rows] of groups){
+  const row=rows[0],primary=rows.includes(base);
+  const label=rows.map(v=>v.colorLabel||v.color).filter(Boolean).join('、')||'全部';
+  const line=document.createElement('div');
+  line.innerHTML='<strong>'+esc(row.size)+'</strong><span>'+esc(label)+'</span>';
+  const input=primary?price:document.createElement('input');
+  if(primary){
+   line.append(originalLabel,priceLabel);
+   original.setAttribute('aria-label',row.size+' '+label+' 原價');
+  }else{
+   const cost=document.createElement('span');
+   cost.textContent=row.original||'—';line.append(cost,input);
+   input.type='text';input.placeholder='售價';
+  }
+  const value=launchOdmPriceValue(item,row);
+  if(rows.some(v=>launchOdmPriceValue(item,v)!==value)){input.value='';input.placeholder='多種售價';}
+  else input.value=value;
+  input.inputMode='decimal';input.dataset.sizePrice=tier;input.dataset.initialPrice=input.value;
+  input.setAttribute('aria-label',row.size+' '+label+' 售價');
+  input.addEventListener('input',()=>input.setCustomValidity(''));
+  box.append(line);
+ }
+ const key=launchApparelURLKey(item.url);
+ form.elements.namedItem('url').addEventListener('input',event=>{
+  if(launchApparelURLKey(event.target.value)===key||!box.isConnected)return;
+  box.replaceWith(originalLabel,priceLabel);
+  price.setAttribute('aria-label','售價');original.setAttribute('aria-label','原價');
+  delete price.dataset.sizePrice;
+ });
+}
+function launchReadSizePrices(form,product){
+ const changes=[],base=jiwuSizePriceBase(product);
+ for(const input of form.querySelectorAll('[data-size-price]')){
+  if(input.value===input.dataset.initialPrice)continue;
+  const raw=toHalfWidthDigits(input.value).trim(),amount=launchNumber(raw);
+  if(raw!==''&&(!/^\d+(?:\.\d+)?$/.test(raw)||amount===null||amount<0)){
+   input.setCustomValidity('請輸入有效售價');input.reportValidity();input.focus();return null;
+  }
+  const row=product.apparelOptions?.variants.find(v=>launchOdmPriceTier(product,v,base)===input.dataset.sizePrice);
+  if(!row){alert('商品規格已變更，請重新開啟確認售價');return null;}
+  changes.push({row,value:raw===''?'':String(Math.ceil(amount))});
+ }
+ return changes;
 }
 function launchTalkingMountXXL(form){
  const url=form.elements.namedItem('url');
@@ -5278,6 +5422,7 @@ function launchTalkingMountXXL(form){
  launchTalkingPaintXXL(form,url.value,form.jiwuApparelOptions);
 }
 function launchTalkingApplyXXL(product,form){
+ delete form.jiwuEditedXXL;
  const options=product.apparelOptions,section=launchTalkingXXLAllowed(form,product.url,options);
  if(!section||section.hidden||section.dataset.productKey!==launchApparelURLKey(product.url))return true;
  const fields={},defaults=launchTalkingXXLValues(options);
@@ -5288,6 +5433,12 @@ function launchTalkingApplyXXL(product,form){
   if(key==='original'&&value&&!launchApparelYen(value)){alert('XXL 原價請輸入日圓金額');input.focus();return false;}
   if(key==='price'&&value&&!/^\d+(?:\.\d+)?$/.test(value)){alert('XXL 售價請輸入數字');input.focus();return false;}
   fields[key]=key==='original'?launchApparelYen(value):key==='size'?launchApparelCleanDimensions(value):value;
+ }
+ const originalKey=section.querySelector('[data-talking-field=price]')?.dataset.originalKey;
+ if(originalKey&&Object.hasOwn(fields,'price')){
+  form.jiwuEditedXXL={originalKey,value:fields.price};
+  delete fields.price;
+  if(options.jiwuXXLOverrides)delete options.jiwuXXLOverrides.price;
  }
  for(const row of options.variants){
   if(!launchTalkingIsXXL(row))continue;
@@ -5308,11 +5459,13 @@ function launchTalkingKeepOverrides(options,previous){
  const overrides=previous?.jiwuXXLOverrides;
  if(!overrides||!options)return options;
  options.jiwuXXLOverrides=structuredClone(overrides);
- for(const row of options.variants.filter(launchTalkingIsXXL)){
+ const xxl=options.variants.filter(launchTalkingIsXXL);
+ const applySharedPrice=Object.hasOwn(overrides,'price')&&!jiwuHasDifferentOriginals({apparelOptions:{variants:xxl}});
+ for(const row of xxl){
   if(overrides.original)row.original=overrides.original;
   if(overrides.code){row.sku=overrides.code;row.code=overrides.code;}
   if(overrides.size){row.actualSize=overrides.size;(options.measurements??={})[row.size]=overrides.size;}
-  if(Object.hasOwn(overrides,'price')){row.price=overrides.price;row.jiwuXXLPriceExplicit=true;}
+  if(applySharedPrice){row.price=overrides.price;row.jiwuXXLPriceExplicit=true;}
  }
  return options;
 }
@@ -7834,7 +7987,7 @@ function launchSwitchProductPrint(button){
 // FormData omits image color fields and XXL overrides. Include both in change detection.
 function launchPrintFields(form){
  const fields=[...new FormData(form)].filter(([key])=>key!=='name'&&key!=='role');
- const extra=[...form.querySelectorAll('input[data-talking-field],input[data-talking-photo-color]')];
+ const extra=[...form.querySelectorAll('input[data-talking-field],input[data-talking-photo-color],input[data-size-price]')];
  return JSON.stringify([fields,extra.map(input=>[input.value,input.dataset.manual]),form.jiwuManualImageURL]);
 }
 // A successful upload edits form fields. Only a changed form needs a product save.
@@ -7898,7 +8051,7 @@ async function launchSaveProductPrints(editor){
    const previous=group.items[entry.index];
    group.items[entry.index]=item;
    if(String(previous.price??'')!==String(item.price??''))launchApplyProductPrice(item,item.price,null,previous.price??'');
-   launchSyncOdmFormXXL(item,previous);
+   launchSyncOdmFormXXL(item,previous,entry.form);
   }
   launchTalkingSyncColorEdits(group,group.items[active.index],changes.map(entry=>entry.form));
   launchTalkingShareCodes(group,changes.map(entry=>updates.get(entry)));
@@ -7951,7 +8104,12 @@ function launchRenderProductForm(index,mode,editor){
   if(p.apparelOptions){form.jiwuApparelOptions=launchApparelMetadata(p);form.jiwuApparelSourceURL=p.url;}
   if(draw)form.jiwuDrawEdit={group:launchCurrent,itemId:p.id,peerId:draw.peer?.id||'',type:draw.type};
   else if(form.jiwuNewProductFields&&p.kind==='抽抽')launchSwitchNewProductFields(form,'抽抽');
+  if(index>=0){
+   const selected=document.querySelector('[data-launch-direct-price="'+index+'"]')?.closest('.launchCatalogCard');
+   form.jiwuPriceColor=selected?.querySelector('[data-odm-color][aria-pressed=true]')?.dataset.odmColor||p.catalogCover?.color||'';
+  }
   launchTalkingMountXXL(form);
+  if(index>=0)launchMountSizePrices(form,p);
   launchAutoProductInfo(form,{expandMunyu:index<0});launchSuggestFormKind(form);void launchLoadProductKinds(root);launchLoadPriceHistory();
   form.jiwuCutoutInitialForm=launchCutoutFormSignature(form);
   if(editor)editor.active.initial=launchPrintFields(form);
@@ -8130,6 +8288,7 @@ async function launchProcessProductForm(form,index,mode,preparedItems=null){
   }
   drawPeer=current.peer;
  }
+ let sizePrices=null;
  const priorProduct=index>=0?launchCurrent.items[index]:null;
  const previousName=index>=0?String(launchCurrent.items[index]?.name??''):'',previousPrice=index>=0?String(launchCurrent.items[index]?.price??''):'',previousRole=index>=0?String(launchCurrent.items[index]?.role||'').trim():'';let items=preparedItems||[];
  if(mode==='multi'&&!preparedItems){
@@ -8193,6 +8352,11 @@ async function launchProcessProductForm(form,index,mode,preparedItems=null){
  launchTalkingPaintXXL(form,p.url,p.apparelOptions);
  p.format=launchTalkingRegularFormat(p)??p.format;
  if(!launchTalkingApplyXXL(p,form)||!launchTalkingApplyColors(p,form)||!launchReadManualColors(p,form))return;
+ if(form.querySelector('[data-size-price]')){
+  sizePrices=launchReadSizePrices(form,p);
+  if(!sizePrices)return;
+  p.price=previousPrice;
+ }
  if(drawForm&&ordinaryKind){
   if(editingDraw&&drawForm.type==='box'){
    p.url=String(p.url||'').trim()||group.items[index].url||drawPeer?.url||'';
@@ -8308,8 +8472,10 @@ async function launchProcessProductForm(form,index,mode,preparedItems=null){
   if(f.get('insertPosition')==='front')canvasIds.unshift(...inserted);else canvasIds.push(...inserted);
  }
  if(!drawEdit&&mode==='single'){
-  if(String(item?.price??'')!==previousPrice)launchApplyProductPrice(item,item.price,null,previousPrice);
-  launchSyncOdmFormXXL(item,priorProduct);
+  if(sizePrices){
+   for(const {row,value} of sizePrices)launchApplyProductPrice(item,value,row);
+  }else if(String(item?.price??'')!==previousPrice)launchApplyProductPrice(item,item.price,null,previousPrice);
+  launchSyncOdmFormXXL(item,priorProduct,form);
  }
  launchSyncDrawImages(group);launchMark();
  const product=mode==='single'?structuredClone(item):null;
@@ -17444,12 +17610,19 @@ function launchCatalogBoxLabel(single,box){
  const ratio=Number(boxPrice)/Number(singlePrice),count=Math.round(ratio);
  return count>0&&Number.isSafeInteger(count)&&Math.abs(ratio-count)<=2*Number.EPSILON*count?count+'入':'抱盒';
 }
-function launchCatalogPriceRow(item,index,label='',active=false,variantLabel=label){
+function launchCatalogPriceRow(item,index,label='',active=false,variantLabel=label,variantRow=null){
+ const size=variantRow?.size;
+ const binding=size?' data-launch-price-variant="'+esc(variantRow.variantId)+'" data-launch-price-size="'+esc(size)+'"':'';
  const name=launchDisplayName(item);
  const variant=label?`<button class="launchCatalogVariant" type="button" aria-pressed="${active}" aria-label="${label}庫存${variantLabel===label?'':'（'+variantLabel+'）'}" onclick="launchCatalogSwitchVariant(this,${index})">${variantLabel}</button>`:'';
- return `<div class="inventoryPrices">${variant}<span class="inventoryOriginal">${esc(launchOriginalPriceLabel(item))}</span><span class="inventoryPriceDivider" aria-hidden="true">｜</span><span class="inventorySale"><span class="launchCatalogPricePrefix">$</span><input class="launchDirectPrice" type="text" inputmode="decimal" data-launch-direct-price="${index}" aria-label="修改 ${esc(name)}${label?' '+label:''} 售價" placeholder="售價" value="${esc(String(item.price??'').replace(/^\$/,''))}" onfocus="this.select()" onclick="event.stopPropagation()" oninput="this.setCustomValidity('')" onchange="launchCommitDirectPrice(${index},this)" onkeydown="launchDirectPriceKey(event,${index},this)"></span></div>`;
+ return `<div class="inventoryPrices">${variant}<span class="inventoryOriginal">${esc(launchOriginalPriceLabel(item))}</span><span class="inventoryPriceDivider" aria-hidden="true">｜</span><span class="inventorySale"><span class="launchCatalogPricePrefix">$</span><input class="launchDirectPrice" type="text" inputmode="decimal" data-launch-direct-price="${index}"${binding} aria-label="修改 ${esc(name)}${size?' '+esc(size+" "+(variantRow.colorLabel||variantRow.color||"")):label?' '+label:''} 售價" placeholder="售價" value="${esc(String(item.price??'').replace(/^\$/,''))}" onfocus="this.select()" onclick="event.stopPropagation()" oninput="this.setCustomValidity('')" onchange="launchCommitDirectPrice(${index},this)" onkeydown="launchDirectPriceKey(event,${index},this)"></span></div>`;
 }
 function launchCatalogClothingSizes(item){
+ if(jiwuSeparatePrices(item)){
+  const valid=new Set(item.apparelOptions.variants.map(row=>row.size).filter(size=>/^(?:XXXS|XXS|XS|S|M|L|XL|XXL|XXXL|[2-5]XL|F|FREE)$/.test(size)));
+  const tabs=[...new Set([...(item.apparelOptions.sizes||[]).filter(size=>valid.has(size)),...valid])];
+  return tabs.length>1?tabs:[];
+ }
  const sizes=launchClothingFormatOptions(item);
  if(launchTalkingApparelURL(item?.url)&&!launchApparelPricePart(item.apparelOptions)){
   for(const row of item.apparelOptions?.variants||[]){
@@ -17505,13 +17678,18 @@ function launchCatalogPaintSizeStock(card,group,item){
  button.setAttribute('aria-pressed',String(out));
  launchPaintAvailabilityBorder(card,item);
 }
+function launchFinishSelectedPrice(card){
+ const input=card.querySelector('input[data-launch-direct-price]');
+ if(input&&input===document.activeElement)input.blur();
+}
 function launchCatalogSwitchSize(index,button){
  const group=launchCurrent,item=group?.items[index],card=button.closest('.launchCatalogCard');
  if(!item||!card)return;
+ launchFinishSelectedPrice(card);
  if(card.classList?.contains('launchLegacyOdm'))return launchCatalogSwitchLegacyOdm(card,index,button);
  card.querySelectorAll('[data-launch-clothing-size]').forEach(tab=>tab.setAttribute('aria-pressed',String(tab===button)));
  launchCatalogPaintSizeStock(card,group,item);
- if(card.querySelector('[data-odm-variant]'))launchCatalogSwitchOdmColor(index,button);
+ if(card.querySelector('[data-odm-variant],[data-launch-price-variant]'))launchCatalogSwitchOdmColor(index,button);
 }
 async function launchToggleProductSizeStock(index,button){
  const group=launchCurrent,item=group?.items[index],card=button.closest('.launchCatalogCard');
@@ -17686,6 +17864,7 @@ function launchCatalogCoverRow(item,rows=launchCatalogColorRows(item)){
 }
 function launchCatalogOdmChoice(item,size,color){
  const all=launchCatalogColorRows(item);
+ if(size&&jiwuSeparatePrices(item)&&!all.some(v=>!v.manual))return item.apparelOptions.variants.find(row=>row.size===size&&!row.color)||null;
  const rows=all.filter(row=>!size||!row.size||row.size===size).map(row=>row.manual&&size?{...row,size}:row);
  return rows.find(row=>row.color===color)||launchCatalogCoverRow(item,rows)
   ||rows.find(row=>row.photo===item.images?.[0])||rows[0]||null;
@@ -17693,15 +17872,17 @@ function launchCatalogOdmChoice(item,size,color){
 function launchCatalogOdmColors(item,selected,index){
  if(!selected)return '';
  const rows=launchCatalogColorRows(item),colors=[...new Set(rows.map(row=>row.color))];
+ if(!colors.length)return '';
  return '<div class="launchOdmColors" role="group" aria-label="選擇前端主圖顏色">'+colors.map(color=>{
   const row=rows.find(v=>v.color===color&&(!selected.size||!v.size||v.size===selected.size));
   const style=launchCatalogColorStyle(item,row||rows.find(v=>v.color===color)),label=esc(style.label),hex=style.hex;
   const parts=hex.split('+'),bg=parts.length===2?'linear-gradient(45deg,'+parts[0]+' 50%,'+parts[1]+' 50%)':hex;
   // A caption without a colour code can still select its own photo.
   const photo=row?.photo||rows.find(v=>v.color===color&&v.photo)?.photo;
-  const content=hex?'<i aria-hidden="true" style="background:'+bg+';border:'+launchCanvasSwatchBorder(parts)+'"></i>':
+  const selectable=!!(row?.variantId&&jiwuSeparatePrices(item));
+  const content=selectable&&!photo&&!hex?label:hex?'<i aria-hidden="true" style="background:'+bg+';border:'+launchCanvasSwatchBorder(parts)+'"></i>':
    '<i aria-hidden="true" class="launchPhotoSwatch">'+(photo?'<img src="'+esc(launchImage(photo))+'" alt="" loading="lazy" draggable="false">':'')+'</i>';
-  return '<button type="button" class="launchCatalogVariant" data-odm-color="'+esc(color)+'" aria-pressed="'+(color===selected.color)+'" aria-label="'+label+'" '+(row?.photo?'':'disabled ')+'onclick="launchChooseCatalogCover('+index+',this)">'+content+'</button>';
+  return '<button type="button" class="launchCatalogVariant" data-odm-color="'+esc(color)+'" aria-pressed="'+(color===selected.color)+'" aria-label="'+label+'" '+(row?.photo||selectable?'':'disabled ')+'onclick="launchChooseCatalogCover('+index+',this)">'+content+'</button>';
  }).join('')+'</div>';
 }
 function launchLegacyCoverIndex(group,entry){
@@ -17727,10 +17908,15 @@ function launchPrepareCatalogCovers(group){
 function launchChooseCatalogCover(index,button){
  const group=launchCurrent,item=group?.items[index],card=button.closest('.launchCatalogCard');
  if(!item||!card||button.disabled||item.id!==card.dataset.launchProductId)return;
+ launchFinishSelectedPrice(card);
  const legacy=card.classList.contains('launchLegacyOdm')?launchCatalogLegacyOdm(group).get(index):null;
  const display=legacy?.odm||item,color=button.dataset.odmColor;
  const row=launchCatalogActiveOdmRow(card,display,color);
- if(!row?.photo||row.color!==color)return;
+ if(!row||row.color!==color)return;
+ if(!row.photo){
+  if(row.variantId&&jiwuSeparatePrices(item))launchCatalogSwitchOdmColor(index,button);
+  return;
+ }
  launchPushUndo();
  if(legacy){
   launchCatalogLegacyCovers(group,legacy,row.sourceIndex);
@@ -17786,13 +17972,20 @@ function launchCatalogSwitchOdmColor(index,button){
  const options=launchCatalogColorRows(item);
  for(const tab of card.querySelectorAll('[data-odm-color]')){
   tab.setAttribute('aria-pressed',String(tab.dataset.odmColor===row.color));
-  tab.disabled=!options.some(v=>(!v.size||!row.size||v.size===row.size)&&v.photo&&v.color===tab.dataset.odmColor);
+  tab.disabled=!options.some(v=>(!v.size||!row.size||v.size===row.size)&&(v.photo||v.variantId&&jiwuSeparatePrices(item))&&v.color===tab.dataset.odmColor);
  }
  const view=launchCatalogOdmProduct(item,row);
  card.querySelector('.inventoryImageWrap').innerHTML=launchCatalogProductImage(view,index,null,-1,0,true);
  card.querySelector('.inventoryOriginal').textContent=launchOriginalPriceLabel(view);
  const price=card.querySelector('[data-launch-direct-price]');
- if(price)price.value=String(view.price??'');
+ if(price?.dataset?.launchPriceSize){
+  price.dataset.launchPriceSize=row.size;
+  price.dataset.launchPriceVariant=row.variantId||'';
+  price.disabled=!row.variantId;
+  price.setAttribute('aria-label','修改 '+launchDisplayName(item)+' '+row.size+' '+(row.colorLabel||row.color||'')+' 售價');
+  price.setCustomValidity('');
+ }
+ if(price)price.value=price.disabled?'':String(view.price??'');
  launchPaintCatalogSuggestedPrices();
 }
 function launchCatalogPrintTabs(entry,current){
@@ -17806,6 +17999,7 @@ function launchCatalogSwitchPrint(button){
  const card=button.closest('.launchCatalogCard'),group=launchCurrent;
  const current=Number(card.dataset.launchSortIndex),index=Number(button.dataset.launchPrint);
  if(current===index||group?.items[current]?.id!==card.dataset.launchProductId)return;
+ launchFinishSelectedPrice(card);
  const entry=launchCatalogPrintPairs(group).get(current);
  if(!entry||![entry.index,entry.peerIndex].includes(index))return;
  const size=card.querySelector('[data-launch-clothing-size][aria-pressed="true"]')?.dataset.launchClothingSize;
@@ -17835,7 +18029,7 @@ function launchCatalogCardHTML(group,entry,position,index=launchLegacyCoverIndex
    ${launchAvailabilityButton(p,index)}${launchProductOrderInput(p,index,position)}
    <div class="inventoryImageWrap">${launchCatalogProductImage(view,index,null,-1,0,!!choice&&!entry.odm)}</div>
    <div class="inventoryInfo"><button type="button" class="inventoryName launchCatalogName" onclick="launchProductDialog(${index})">${launchCardNameHtml(launchDisplayName({...display,name:printTitle||launchOdmPrintName(display)}))}</button>
-    ${launchCatalogPriceRow(view,index,peer?'單抽':'',true)}${peer?launchCatalogPriceRow(peer,peerIndex,'抱盒',false,launchCatalogBoxLabel(p,peer)):''}
+    ${launchCatalogPriceRow(view,index,peer?'單抽':'',true,peer?'單抽':'',!entry.odm&&jiwuSeparatePrices(p)&&choice?.variantId?choice:null)}${peer?launchCatalogPriceRow(peer,peerIndex,'抱盒',false,launchCatalogBoxLabel(p,peer)):''}
     ${printTitle?launchCatalogPrintTabs(entry,index):''}
     ${launchCatalogOdmColors(display,choice,index)}
     ${hasSizes?launchCatalogSizeTabs(p,index,sizes,size,entry.odm?.apparelOptions):formats.length?launchCatalogFormatTabs(formats,index):''}
@@ -18068,18 +18262,26 @@ function launchEditCatalogPrice(index,button){
 </style><script id="launch-direct-price-runtime-20261103">
 function launchDirectPriceRow(item,input){
  const card=input.closest('.launchCatalogCard');
+ // 照開始編輯時顯示的規格儲存，不依封面圖或事後的按鈕狀態猜測。
+ if(input.dataset.launchPriceSize){
+  if(item?.id!==card?.dataset.launchProductId)return null;
+  return item.apparelOptions?.variants.find(row=>String(row.variantId)===input.dataset.launchPriceVariant&&row.size===input.dataset.launchPriceSize)||null;
+ }
  return item?.apparelOptions&&launchTalkingApparelURL(item.url)&&card?.querySelector('[data-odm-variant]')?launchCatalogActiveOdmRow(card,item):null;
 }
 function launchDirectPriceValue(index,input){
  const item=launchCurrent?.items[index];
- return item?launchOdmPriceValue(item,launchDirectPriceRow(item,input)):'';
+ const row=launchDirectPriceRow(item,input);
+ return item&&(!input.dataset.launchPriceSize||row)?launchOdmPriceValue(item,row):'';
 }
 function launchCommitDirectPrice(index,input){
  const item=launchCurrent?.items[index];if(!item)return false;
+ const variant=launchDirectPriceRow(item,input);
+ if(input.dataset.launchPriceSize&&!variant){launchNotice('商品規格已更新，請重新選擇尺寸');return false;}
  const raw=toHalfWidthDigits(input.value).trim(),number=raw===''?null:launchNumber(raw);
  if(raw!==''&&(!/^\d+(?:\.\d+)?$/.test(raw)||number===null||number<0)){input.setCustomValidity('請輸入有效售價');input.reportValidity();input.value=launchDirectPriceValue(index,input);return false;}
  input.setCustomValidity('');const value=raw===''?'':String(Math.ceil(number));
- if(value!==launchDirectPriceValue(index,input)){launchPushUndo();launchApplyProductPrice(item,value,launchDirectPriceRow(item,input));launchMark();launchSaveProductCard();}
+ if(value!==launchDirectPriceValue(index,input)){launchPushUndo();launchApplyProductPrice(item,value,variant);launchMark();launchSaveProductCard();}
  document.querySelectorAll('[data-launch-direct-price]').forEach(node=>{const p=launchCurrent.items[Number(node.dataset.launchDirectPrice)];if(p)node.value=launchDirectPriceValue(Number(node.dataset.launchDirectPrice),node);});launchPaintCatalogSuggestedPrices();return true;
 }
 function launchDirectPriceKey(event,index,input){
@@ -18116,6 +18318,25 @@ function launchCardNameHtml(name){
 :is(#launchDialog,.launchProductListPage) .launchCatalogCard .inventorySale{display:inline-flex;align-items:center;flex:0 0 auto;font-size:10px}
 :is(#launchDialog,.launchProductListPage) .launchCatalogCard .inventoryOriginal{flex:0 0 auto;font-size:8px}
 :is(#launchDialog,.launchProductListPage) .launchCatalogCard input.launchDirectPrice{width:30px!important;max-width:30px;padding:1px 0;font-size:10px!important}
+</style>
+<style id="launch-size-prices">
+.launchDialog .launchProductFields>.launchSizePrices{grid-column:1/-1;min-width:0;border:1px solid #e7ddd3;border-radius:12px;overflow:hidden}
+.launchDialog .launchSizePrices>div{display:grid;grid-template-columns:2.6em minmax(0,1fr) minmax(62px,20%) minmax(68px,23%);gap:6px;align-items:center;padding:5px 10px;font-size:13px;text-align:center}
+.launchDialog .launchSizePrices>div+div{border-top:1px solid #efeae5}
+.launchDialog .launchSizePrices>.launchSizePriceHeading{background:#f7f1eb;color:#795e48;font-size:12px;padding-block:7px}
+.launchDialog .launchSizePrices>div>span:nth-child(2){text-align:left;overflow-wrap:anywhere}
+.launchDialog .launchSizePrices label>span{display:none}
+.launchDialog .launchProductFields .launchSizePrices input{width:100%!important;min-width:0;box-sizing:border-box;text-align:center;height:34px;margin:0;padding:4px;font-size:16px}
+.launchDialog .launchProductFields .launchSizePrices input[name=original]:not(:focus){border-color:transparent;background:transparent;font-size:inherit!important;color:inherit;box-shadow:none}
+.launchDialog .launchSizePrices input[data-size-price]{color:#9b560e;font-weight:600}
+.launchDialog .launchSizePrices input::placeholder{font-size:12px;font-weight:400;color:#aaa}
+@media(max-width:600px){.launchDialog .launchProductFields>.launchSizePrices{grid-row:3}}
+@media(max-width:360px){
+ .launchDialog .launchSizePrices>div{grid-template-columns:2.3em minmax(0,1fr) 52px 60px;gap:3px;padding:5px;font-size:12px}
+ .launchDialog .launchProductFields .launchSizePrices input{padding-inline:2px}
+}
+/* 離開售價欄觸發儲存時，浮出的進度提示不能攔截已按下的尺寸或色點。 */
+body:has(.launchCatalogCard :is([data-launch-clothing-size],[data-odm-color]):active) #launchMoveProgress{pointer-events:none}
 </style>
 <style id="launch-mobile-product-fields-20261105">
 @media(max-width:600px){
