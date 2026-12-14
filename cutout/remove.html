@@ -772,7 +772,7 @@ function pasteProduct(getFile){
   if(!autoBusy)$('status').textContent='這張圖片正在處理或已回填，請從商品卡開啟要貼上的圖片。';
   return true;
  }
- void autoCut('paste',null,getFile);
+ void autoCut('paste',getFile);
  return true;
 }
 async function readProductClipboard(){
@@ -1560,13 +1560,12 @@ function quickCutSafe(result,before){
  return solid>0&&visible>=solid*.025&&clear>=solid*.02;
 }
 
-async function autoCut(kind='auto',snapshot=null,getFile=null){
+async function autoCut(kind='auto',getFile=null){
  if(!originalWork||autoBusy||splitUploading||drawing||!window.jiwuTools?.authenticated)return;
  if(finalTimer)updateFinal();
  cancelMove();
  const version=loadVersion;
  const current=()=>version===loadVersion&&window.jiwuTools?.authenticated;
- const wand=kind==='wand';
  autoBusy=true;
  const controls=[...document.querySelectorAll('.tools button,.tools input,.view-tools button,.output-tools button,#uploadCutBtn,#uploadStagedBtn,#stageCutBtn,#quickCutBtn')];
  const states=controls.map(el=>el.disabled);
@@ -1575,7 +1574,7 @@ async function autoCut(kind='auto',snapshot=null,getFile=null){
  const report=text=>{if(current())$('status').textContent=text;};
  report('正在辨識商品輪廓…');
  try{
-  const previous=snapshot||ctx.getImageData(0,0,canvas.width,canvas.height);
+  const previous=ctx.getImageData(0,0,canvas.width,canvas.height);
   const before=kind==='quick'?originalWork.getContext('2d').getImageData(0,0,canvas.width,canvas.height):previous;
   let result;
   if(kind==='web'){
@@ -1607,7 +1606,7 @@ async function autoCut(kind='auto',snapshot=null,getFile=null){
   keepHistory(previous);
   ctx.putImageData(result,0,0);
   if(kind!=='paste')pastedPhoto=null;
-  if(!wand&&kind!=='paste'){resetBaseline=result;baselineIsCut=true;}
+  if(kind!=='paste'){resetBaseline=result;baselineIsCut=true;}
   updateFinal();
   if(kind==='quick'){
    if(!current()||!imageEditBridge.active||stagedSourceVersion!==version||cutoutHandoffVersion===version||
@@ -1619,7 +1618,7 @@ async function autoCut(kind='auto',snapshot=null,getFile=null){
   if(kind==='paste'){
    report('已貼上整張去背圖，確認預覽後按「暫存」或「上傳」。');return;
   }
-  report(kind==='web'?'已套用整張 Gemini 去背圖':(wand?'魔術棒完成':'自動去背完成')+'（本機）');
+  report(kind==='web'?'已套用整張 Gemini 去背圖':'自動去背完成（本機）');
  }catch(e){
   report('去背失敗，已保留原圖。'+(e?.message||'請稍後重試。'));
  }finally{
@@ -1713,7 +1712,7 @@ editBox.addEventListener('pointerdown',e=>{
  if(shapeMode==='move'||shapeMode==='brushMove'){beginMove(e);return}
 
  if(shapeMode==='wand'){
-  if(magicWand(getPoint(e))==='assisted')return;
+  magicWand(getPoint(e));
   scheduleFinalUpdate(0);
   $('status').textContent='🪄 魔術棒完成（容許度 '+$('wandTolerance').value+'）';
   return;
@@ -2078,7 +2077,7 @@ function magicWand(p){
   }
  }
  const seen=new Uint8Array(w*h),stack=new Int32Array(w*h);
- let top=0,left=sx,right=sx,topEdge=sy,bottom=sy,selected=0,rim=0;
+ let top=0,left=sx,right=sx,topEdge=sy,bottom=sy;
  stack[top++]=start;seen[start]=1;
 
  const push=n=>{if(!seen[n]){seen[n]=1;stack[top++]=n}};
@@ -2091,7 +2090,6 @@ function magicWand(p){
   // The thumbnail encoder may lower alpha on its outermost pixel row or
   // column (e.g. 233 vs 255). Never cross a transparent gap or expand RGB.
   if(Math.abs(a-referenceAlpha)>tolerance&&!(eraseBackground&&a>0&&a<referenceAlpha&&onRim(x,y)))continue;
-  selected++;if(onRim(x,y))rim++;
   if(softened){
    seen[pos]=2;
    left=Math.min(left,x);right=Math.max(right,x);
@@ -2111,14 +2109,7 @@ function magicWand(p){
   if(x<w-1&&y<h-1)push(pos+w+1);
  }
 
- // Only assist an exterior background click. A tap on a print, a
- // transparent pixel, a restore gesture or a custom wand still edits locally.
- if(eraseBackground&&!softened&&tolerance===20&&Math.min(r0,g0,b0)>=215&&
-    selected>=rw*rh*.12&&rim>=(rw+rh)*.45&&
-    (lightProduct(before,originalSource)||paleSubjectSamples(before,originalSource))){
-  void autoCut('wand',before);
-  return 'assisted';
- }
+ // The wand always uses the clicked connected region, not automatic background removal.
  keepHistory(before);
  if(!softened){
   ctx.putImageData(dst,0,0);
