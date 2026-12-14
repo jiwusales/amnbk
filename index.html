@@ -8474,6 +8474,7 @@ async function launchProcessProductForm(form,index,mode,preparedItems=null){
    }
   }
  }
+ if(index<0&&!group.items.length)launchSortNewOdmProducts(items,group);
  if(index>=0)group.items.splice(index,1,...items);
  else if(f.get('insertPosition')==='front')group.items.unshift(...items);
  else group.items.push(...items);
@@ -8643,6 +8644,22 @@ function launchAllDrag(e,index){
 }
 let launchExportRendering=false;
 function launchIsPrizeGroup(group=launchCurrent){return group?.publishToPrize===true;}
+// ODM defaults follow the product list of 吉伊ODM溫泉師傅. Keep each design/options in source order.
+const launchOdmDefaultTypes=["毛毯","馬克杯","短T","長T","大學T","連帽長T","連帽外套","鴨舌帽","托特包","環保袋","手帕"];
+function launchOdmDefaultProductType(item){
+ const name=String(item?.name||'').normalize('NFKC').trim().replace(/^(?:(?:雙面印刷|大圖|小圖)\s*)+/, '');
+ return launchOdmDefaultTypes.find(type=>
+   name.slice(0,type.length).toUpperCase()===type.toUpperCase() &&
+   (name.length===type.length || !/[A-Za-z0-9]/.test(name[type.length]))
+ )||'';
+}
+function launchSortNewOdmProducts(items,group){
+ if(!launchIsOdmGroup(group)||items.length<2)return;
+ const rank=new Map(launchOdmDefaultTypes.map((type,index)=>[type,index]));
+ const ordered=items.map((item,index)=>({item,index,rank:rank.get(launchOdmDefaultProductType(item))??-1}));
+ ordered.sort((a,b)=>a.rank-b.rank||a.index-b.index);
+ items.splice(0,items.length,...ordered.map(entry=>entry.item));
+}
 function launchIsOdmGroup(group=launchCurrent){
  return typeof group?.odmMadeToOrder==='boolean'?group.odmMadeToOrder:/ODM/i.test(String(group?.name||'').normalize('NFKC'));
 }
@@ -9720,6 +9737,7 @@ async function launchConfirmURLImport(event){
  if(session.newGroup&&selected.length>200){error.textContent='每團最多 200 項商品，請減少選取數量';return;}
  if(session.newGroup){
   const items=selected.map(source=>({...structuredClone(source),...launchNormalizeProductSpec(source.size,source.format,source),id:launchId(),panel:0,visible:true,stockQuantity:'',preorderQuantity:'',stockOut:false,paused:false,scale:1}));
+  launchSortNewOdmProducts(items,{name:groupInfo.name,odmMadeToOrder:session.odmMadeToOrder});
   const group={id:launchId(),status:'尚未上架',publishToPrize:session.publishToPrize===true,...(typeof session.odmMadeToOrder==='boolean'?{odmMadeToOrder:session.odmMadeToOrder}:{}),images:[],panels:[{image:'',mainColor:'#617AA6',...(session.publishToPrize?{}:{productIds:items.map(item=>item.id)})}],mainColor:'#617AA6',footer:'',cardColumns:8,revision:'',...groupInfo,items};
   launchTalkingImportCodes({items:[]},items);
   launchLoad++;launchCurrent=group;launchPanelIndex=0;launchUndoStack=[];launchDirty=true;launchImportDestination=null;
@@ -9783,6 +9801,7 @@ function launchImportIntoCanvas(items,sourceName,groupInfo=null){
   else delete item.isDraft;
  }
  if(groupInfo)Object.assign(group,groupInfo);
+ if(!group.items.length)launchSortNewOdmProducts(copied,group);
  if(sourceName==='網址')launchTalkingImportCodes(group,copied);
  group.items.push(...copied);if(panel)panel.productIds.push(...copied.map(item=>item.id));
  launchPanelIndex=panelIndex;launchSyncDrawImages(group);launchMark();
