@@ -3322,11 +3322,66 @@ function launchDraftPublishPrice(value){
  const normalized=price.replaceAll(',','');
  return Number.isFinite(Number(normalized))?normalized:'';
 }
-function launchApplyProductName(previousName,nextName,sourceItem){
+// ODM design identity comes from the supplier's Japanese title, never the edited Chinese name or the price.
+function launchOdmDesignIdentity(item){
+ if(!launchTalkingApparelURL(item?.url))return '';
+ const text=String(item.japaneseName||'').normalize('NFKC').trim().replace(/\s+/gu,' ');
+ if(!text)return '';
+ const title=text
+  .replace(/\s+[^/\s]+\s*\/\s*[^/]+?\s*\/\s*(?:X{0,3}[SL]|M|[2-5]XL|F|FREE|['’ʼ]?[-‐‑–—ー]+)$/i,'')
+  .replace(/\s+(?:X{0,3}[SL]|M|[2-5]XL|F|FREE)\s*\/\s*[^/\s]+$/i,'')
+  .replace(/\s*(?:\((?:両面プリント|中間大圖|背面大圖|左胸小圖|胸中央|背中中央|左胸|大圖|小圖)\))$/u,'')
+  .replace(/\s*\(?(?:XXXS|XXS|XS|S|M|L|XL|XXL|XXXL|[2-5]XL|F|FREE)\s*サイズ\)?$/i,'').trim();
+ const known=title.match(/\s+(?:ドライTシャツ|半袖Tシャツ|長袖Tシャツ|ロングスリーブTシャツ|ロンT|Tシャツ|プルオーバーパーカー|ジップパーカー|パーカー|トレーナー|スウェット|ブランケット|ローキャップ|キャップ|エコバッグ|トートバッグ|フルプリントマグカップ|マグカップ|ミニタオル|ハンドタオル|ハンカチ|タオル|ソックス|靴下|ポーチ|巾着|リュック|アクリルキーホルダー|アクリルスタンド|缶バッジ|ステッカー)$/u);
+ const generic=known?null:title.match(/\s+[\p{Script=Katakana}\p{Script=Han}ー0-9]+$/u);
+ const end=(known||generic)?.index;
+ if(end==null)return '';
+ const design=title.slice(0,end).trim();
+ // Never group an IP name alone as a design.
+ return /\S+\s+\S/u.test(design)?design.toLowerCase().replace(/\s+/gu,''):'';
+}
+const launchOdmProductLabel=/(?:長袖\s*T(?:恤|衫|上衣)?|短袖\s*T(?:恤|衫|上衣)?|短T|長T|大學T|連帽長T|連帽外套|連帽上衣|連帽衫|帽T|T恤|毛毯子?|毯子|鴨舌帽|淺頂帽|棒球帽|低帽|環保袋|購物袋|托特包|托特袋|手提袋|提袋|滿版馬克杯|馬克杯|迷你毛巾|小毛巾|方巾|手帕|毛巾|襪子|短襪|長襪|收納包|小物包|化妝包|束口袋|抽繩袋|後背包|背包|吊飾|鑰匙圈|壓克力立牌|徽章|貼紙)/iu;
+function launchOdmDesignNameParts(value){
+ const name=String(value||'').trim();
+ const prefix=name.match(/^(?:(?:中間大圖|背面大圖|左胸小圖|雙面印刷|大圖|小圖)\s*)/u)?.[0]||'';
+ let rest=name.slice(prefix.length);
+ const print=rest.match(/\s*[（(]\s*(?:中間大圖|背面大圖|左胸小圖|胸中央|背中中央|左胸|大圖|小圖)\s*[）)]$/u)?.[0]||'';
+ if(print)rest=rest.slice(0,-print.length);
+ const option=rest.match(/\s+[^/\s]+\s*[/／]\s*[^/／]+?\s*[/／]\s*(?:X{0,3}[SL]|M|[2-5]XL|F|FREE|[-ー]+)$/i)?.[0]||'';
+ if(option)rest=rest.slice(0,-option.length);
+ const start=rest.match(new RegExp('^('+launchOdmProductLabel.source+')([\\s　]+)(.+)$','iu'))||
+  rest.match(/^(\S+)([\s　]+)(.+)$/u);
+ const end=rest.match(new RegExp('^(.+?)([\\s　]+)('+launchOdmProductLabel.source+')$','iu'));
+ // Prefer a known product label on either side; preserve each card's local layout.
+ if(end&&(!start||!new RegExp('^(?:'+launchOdmProductLabel.source+')$','iu').test(start[1])))return {design:end[1].trim(),product:end[3],before:prefix,after:end[2]+end[3]+option+print};
+ if(start)return {design:start[3].trim(),product:start[1],before:prefix+start[1]+start[2],after:option+print};
+ return null;
+}
+function launchSyncOdmDesignNames(group,source,previousName,nextName,{url=source?.url,skip=[]}={}){
+ if(!['尚未上架','最新開團'].includes(group?.status)||!launchIsOdmGroup(group))return 0;
+ if(!launchTalkingApparelURL(url)||launchApparelURLKey(url)!==launchApparelURLKey(source?.url))return 0;
+ const identity=launchOdmDesignIdentity(source),before=launchOdmDesignNameParts(previousName),after=launchOdmDesignNameParts(nextName);
+ if(!identity||!before?.design||!after?.design||before.design===after.design||launchProductNameKey(before.product)!==launchProductNameKey(after.product))return 0;
+ const excluded=new Set([source.id,...skip]);
+ let count=0;
+ for(const item of group.items){
+  if(excluded.has(item.id)||launchOdmDesignIdentity(item)!==identity)continue;
+  const parts=launchOdmDesignNameParts(item.name);
+  if(!parts?.design||parts.design===after.design)continue;
+  item.name=parts.before+after.design+parts.after;
+  count++;
+ }
+ return count;
+}
+function launchApplyProductName(previousName,nextName,sourceItem,nextItem){
  if(!['尚未上架','最新開團'].includes(launchCurrent?.status))return;
  const before=launchProductNameParts(previousName),after=launchProductNameParts(nextName),name=String(nextName??'').trim();
  if(!before.base||!after.base||String(previousName??'').trim()===name)return;
  launchPushUndo();
+ if(launchIsOdmGroup(launchCurrent)&&launchTalkingApparelURL(sourceItem?.url)){
+  launchSyncOdmDesignNames(launchCurrent,sourceItem,previousName,nextName,{url:nextItem?.url});
+  return;
+ }
  const previousBase=launchProductNameKey(before.base);
  if(previousBase===launchProductNameKey(after.base))return;
  const kind=launchDisplayedProductKind(sourceItem);
@@ -8063,6 +8118,10 @@ async function launchSaveProductPrints(editor){
    updates.set(entry,item);
   }
   launchPushUndo();
+  if(shared){
+   const source=group.items[active.index];
+   launchSyncOdmDesignNames(group,source,launchOdmPrintName(source),editor.title,{url:updates.get(active)?.url,skip:entries.map(entry=>entry.id)});
+  }
   for(const [entry,item] of updates){
    const previous=group.items[entry.index];
    group.items[entry.index]=item;
@@ -8448,7 +8507,7 @@ async function launchProcessProductForm(form,index,mode,preparedItems=null){
  items.forEach(item=>{if(!ordinaryKind&&/單抽|抱盒/.test(launchVariantFormat(item))){item.kind='抽抽';return;}if(!item.kind&&!(mode==='single'&&form.querySelector?.('select[name="kind"]')?.dataset.manual==='true')){const catalog=launchProductKindCatalog.length?launchProductKindCatalog:launchProductKinds.map(kind=>({kind}));item.kind=/單抽|抱盒/.test(launchVariantFormat(item))?'抽抽':launchInferProductKind(item,catalog);}});
  if(form.jiwuPrintEditor)return items[0];
  if(form.jiwuLegacyOdm)return launchSaveOdmForm(form,items[0]);
- if(!drawForm&&mode==='single'&&index>=0)launchApplyProductName(previousName,items[0]?.name,launchCurrent.items[index]);
+ if(!drawForm&&mode==='single'&&index>=0)launchApplyProductName(previousName,items[0]?.name,launchCurrent.items[index],items[0]);
  const item=items[0];
  if(drawEdit&&!savePeerOnly){
   if(drawEdit.type==='single'&&!drawPeerValues.images.length)drawPeerValues.images=[...item.images];
@@ -17611,6 +17670,7 @@ async function launchSaveOdmForm(form,product){
  try{updates=launchOdmFormUpdates(editor,product,colors);}
  catch(error){alert(error.message);return;}
  launchPushUndo();
+ launchSyncOdmDesignNames(group,group.items[editor.index],editor.product.name,product.name,{url:product.url,skip:editor.ids});
  for(const [i,item] of updates)group.items[i]=item;
  if(String(product.price??'')!==String(editor.product.price??'')){
   const edited=group.items[editor.index];
