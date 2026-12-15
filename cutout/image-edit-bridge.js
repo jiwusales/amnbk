@@ -105,7 +105,7 @@ export function createImageEditBridge({onSource,onError,onApplied},root=window){
       if(data?.started===true){wait(200000);return;}
       if(data?.setup===true){wait(21*60*1000);return;}
       const url=data?.url;
-      if(typeof url==='string'&&/^https:\/\/raw\.githubusercontent\.com\/jiwusales\/imgh\/main\/images\/jwimg_\d{8}_\d{6}_[a-f0-9]{40}\.(png|jpg|webp)$/.test(url)&&url.includes('/jwimg_'+stamp+'_'))finish(url);
+      if(typeof url==='string'&&/^https:\/\/raw\.githubusercontent\.com\/jiwusales\/imgh\/main\/images\/jwimg_(\d{8}_\d{6})(?:_(?:[a-f0-9]{8}|[a-f0-9]{16}|[a-f0-9]{40}))?\.(png|jpg|webp)$/.exec(url)?.[1]===stamp)finish(url);
       else finish('',typeof data?.error==='string'?data.error.slice(0,180):'');
      };
      wait(8000);
