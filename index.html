@@ -2370,11 +2370,54 @@ function launchOdmCardSizes(item){
  const label=sizes.length?sizes.join(' '):String(item.format||item.apparelOptions?.variants?.[0]?.size||'').trim();
  return /^(?:F|FREE)$/i.test(label)?'':label;
 }
+// Label order only. Do not reorder image slots, SKU rows or the selected cover.
+function jiwuSwatchColorKey(value){
+ const key=String(value??'').normalize('NFKC').trim().toLowerCase();
+ const aliases={white:'白',白色:'白',ホワイト:'白','fff':'白','ffffff':'白','#fff':'白','#ffffff':'白',
+  アイビーグリーン:'常春藤綠',常春藤绿:'常春藤綠',ネイビー:'藏青',navy:'藏青',バーガンディ:'酒紅',
+  ダークブラウン:'深棕',ナチュラル:'米白',natural:'米白',ミックスグレー:'混灰',ブラック:'黑',
+  black:'黑',黒:'黑',黒色:'黑',黑色:'黑',アシッドブルー:'酸洗藍'};
+ return Object.hasOwn(aliases,key)?aliases[key]:key;
+}
+function jiwuSwatchModelKey(item){
+ try{
+  const url=new URL(item?.url),path=url.pathname.replace(/\/$/,'');
+  if(!/^https?:$/.test(url.protocol))return '';
+  if(url.origin==='https://odm-shop.talking.design'){
+   const model=path.match(/-(\d{6}|tr-\d{4}|gs\d+r-\d+)(?:-(?:\d{1,2}|[sml]|[a-z]+\d+))*$/i)?.[1];
+   if(model)return 'talking:'+model.toLowerCase();
+  }
+  return path&&path!=='/'&&(!/^\/(?:collections|category|search)\/?$/i.test(path))?url.origin+path:'';
+ }catch{return '';}
+}
+function jiwuSwatchKeyList(colors){
+ return [...new Set((colors||[]).map(jiwuSwatchColorKey).filter(Boolean))];
+}
+function jiwuSwatchRawColors(item){
+ const options=item?.apparelOptions;
+ if(!options?.variants?.length)return [];
+ return [...new Set([...(Array.isArray(options.colors)?options.colors:[]),...options.variants.map(v=>v.color)].filter(Boolean))];
+}
+function jiwuOrderSwatchLabels(rows,item,peers,keyFor){
+ const model=jiwuSwatchModelKey(item),sequences=[];
+ for(const peer of model?peers||[]:[]){
+  if(jiwuSwatchModelKey(peer)!==model)continue;
+  const colors=jiwuSwatchKeyList(jiwuSwatchRawColors(peer));
+  if(colors.length)sequences.push(colors);
+ }
+ // Use the most complete palette in saved product order, so missing colours
+ // never reorder the shared ones or introduce unavailable options.
+ sequences.sort((a,b)=>b.length-a.length);
+ const order=jiwuSwatchKeyList(['白',...sequences.flat()]);
+ const ranks=new Map(order.map((key,index)=>[key,index]));
+ const rank=row=>ranks.get(jiwuSwatchColorKey(keyFor(row)))??ranks.size;
+ return rows.slice().sort((a,b)=>rank(a)-rank(b));
+}
 function launchCanvasOdmSwatches(item){
  if(!launchTalkingApparelURL(item?.url)||!item?.apparelOptions?.variants?.length)return null;
  const options=item.apparelOptions,prefs=launchTalkingColorPreferences();
  const known=new Set(),swatches=[],multi=launchTalkingColors(options).length>1;
- for(const row of options.variants){
+ for(const row of jiwuOrderSwatchLabels(options.variants,item,launchCurrent?.items,row=>row.color)){
   const raw=String(row.color??'').trim();if(!raw||known.has(raw))continue;known.add(raw);
   const saved=Object.hasOwn(options.colorPresentation||{},raw)?options.colorPresentation[raw]:null;
   const hex=launchTalkingStoredHex(options,raw,saved,prefs[launchTalkingColorKey(raw)],multi);
@@ -18037,7 +18080,7 @@ function launchCatalogOdmChoice(item,size,color){
 }
 function launchCatalogOdmColors(item,selected,index){
  if(!selected)return '';
- const rows=launchCatalogColorRows(item),colors=[...new Set(rows.map(row=>row.color))];
+ const rows=launchCatalogColorRows(item),ordered=jiwuOrderSwatchLabels(rows,item,launchCurrent?.items,row=>row.manual?(row.colorLabel||row.colorHex):row.color),colors=[...new Set(ordered.map(row=>row.color))];
  if(!colors.length)return '';
  return '<div class="launchOdmColors" role="group" aria-label="選擇前端主圖顏色">'+colors.map(color=>{
   const row=rows.find(v=>v.color===color&&(!selected.size||!v.size||v.size===selected.size));
