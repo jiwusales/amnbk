@@ -12002,8 +12002,39 @@ async function purchaseSaveImage(event){
 const purchaseStatuses=[['未出貨','未','#E7625F'],['已出貨','出','#E2B850'],['集運中','集','#739C77'],['已打包','包','#556890'],['已到貨','台','#F4B9B8'],['已完成','完','#35454C'],['砍單','砍','#8B2635']];
 function purchaseOrderComplete(order){return order.status==='已完成'||(order.status==='已到貨'&&order.items.length>0&&order.items.every(item=>Number(item.checkedAt)>0));}
 function purchaseDisplayStatus(order){return purchaseOrderComplete(order)?'已完成':order.status||'未出貨';}
+function purchaseWarmRmbDates(orders){
+ const dates=[...new Set(orders.filter(o=>purchaseOrderCurrency(o)==='TWD'&&purchaseTrackingCardAmounts([o])[0].amount!==0).map(o=>o.date))];
+ return Promise.all(dates.map(purchaseTrackingReadFx));
+}
+async function purchaseCopyRmb(orders){
+ const current=purchaseTrackingDisplayAmount(orders,true);
+ if(current.amount!==null)return purchaseCopyOrderText(current.amount.toFixed(2),'cny');
+ // Reserve the clipboard action before an uncached exchange-rate lookup can outlive the click.
+ const getValue=purchaseWarmRmbDates(orders).then(()=>{
+  const result=purchaseTrackingDisplayAmount(orders,true);
+  return result.amount===null?'':result.amount.toFixed(2);
+ });
+ if(navigator.clipboard?.write&&typeof ClipboardItem==='function'){
+  try{
+   const payload=getValue.then(value=>{if(!value)throw Error('匯率暫時查不到');return new Blob([value],{type:'text/plain'});});
+   await navigator.clipboard.write([new ClipboardItem({'text/plain':payload})]);
+   purchaseEditToast('已複製人民幣金額');return;
+  }catch(_){/* use the existing clipboard fallback */}
+ }
+ const value=await getValue;
+ if(!value){purchaseEditToast('查不到下單日匯率，未複製金額');return;}
+ return purchaseCopyOrderText(value,'cny');
+}
+function purchaseWarmRmbCard(index){
+ const order=purchaseOrders[index];if(order&&purchaseOrderRegion(order)==='cn')void purchaseWarmRmbDates([order]);
+}
+function purchaseWarmRmbTracking(button){
+ const tracking=button.closest('[data-purchase-tracking]').dataset.purchaseTracking;
+ void purchaseWarmRmbDates(purchaseTrackingEditRefs(tracking));
+}
 async function purchaseCopyCardValue(index,type){
  const order=purchaseOrders[index];if(!order)return;
+ if(type==='amount'&&purchaseOrderRegion(order)==='cn'&&purchaseOrderCurrency(order)==='TWD')return purchaseCopyRmb([order]);
  const value=type==='tracking'?String(order.tracking||'').trim():order.items.reduce((sum,item)=>sum+(Number(item.total)||0),0).toLocaleString('en-US',{useGrouping:false,maximumFractionDigits:2});
  return purchaseCopyOrderText(value,type);
 }
@@ -12016,7 +12047,7 @@ async function purchaseCopyOrderText(value,type){
    const input=document.createElement('textarea');input.value=value;input.setAttribute('readonly','');input.style.cssText='position:fixed;top:0;left:-9999px;opacity:0';document.body.appendChild(input);
    try{input.focus();input.select();input.setSelectionRange(0,input.value.length);if(!document.execCommand('copy'))throw new Error('瀏覽器未允許複製');}finally{input.remove();}
   }
-  purchaseEditToast(type==='tracking'?'已複製出貨單號':'已複製總金額');
+  purchaseEditToast(type==='tracking'?'已複製出貨單號':type==='cny'?'已複製人民幣金額':'已複製總金額');
  }catch(e){purchaseEditToast('複製失敗：'+e.message);}
 }
 function purchaseDisplayItems(order){
@@ -12090,9 +12121,9 @@ async function purchaseTrackingReadFx(date){
  })();
  purchaseTrackingFxJobs.set(date,job);return job;
 }
-function purchaseTrackingDisplayAmount(orders){
+function purchaseTrackingDisplayAmount(orders,forceCny=false){
  const totals=purchaseTrackingCardAmounts(orders);
- if(totals.length===1)return {...totals[0],title:''};
+ if(totals.length===1&&(!forceCny||totals[0].currency==='CNY'))return {...totals[0],title:''};
  const rates=[],missing=new Set();
  let amount=0;
  for(const order of orders){
@@ -12120,7 +12151,7 @@ function purchaseTrackingQueueFx(tracking,orders,amount){
   const fresh=purchaseTrackingDisplayAmount(current),value=purchaseTrackingAmountText(fresh);
   const text=card.querySelector('.purchaseOrderAmount'),copy=card.querySelector('[data-amount]');
   if(text){text.textContent=value;text.title=fresh.title;}
-  if(copy){copy.dataset.amount=value;copy.disabled=fresh.amount===null;}
+  if(copy)copy.dataset.amount=value;
  },0);
 }
 function purchaseTrackingCurrentStatus(orders){
@@ -12157,7 +12188,7 @@ function purchaseTrackingCardHTML(row){
  const notes=[...new Set(orders.map(o=>String(o.note??'').trim()).filter(Boolean))];
  const meta=[`出貨單號：${tracking}`,weights.length===1?`重量：${weights[0]} kg`:'',...notes.map(note=>`備註：${note}`)].filter(Boolean).join(' ｜ ');
  const refs=orders.map(o=>purchaseOrders.indexOf(o)).filter(i=>i>=0);
- return `<article class="purchaseOrderCard purchaseTrackingCard" data-purchase-tracking="${esc(tracking)}"><header>${badges}<button type="button" class="purchaseQuickCopy" title="複製出貨單號" aria-label="複製出貨單號" onclick="purchaseCopyTrackingValue(this,'tracking')">單</button><button type="button" class="purchaseQuickCopy" title="複製各幣別總金額" aria-label="複製各幣別總金額" data-amount="${esc(amounts)}" ${amount.amount===null?'disabled':''} onclick="purchaseCopyTrackingValue(this,'amount')">$</button><strong>${esc(channels)}</strong><button type="button" class="purchaseEditButton" title="編輯合併包裹" aria-label="編輯合併包裹（${orders.length} 筆）" data-refs="${refs.join(',')}" onclick="purchaseTrackingDetails(this)">＋</button></header><div class="purchaseCardSummary"><span class="purchaseOrderAmount" title="${esc(amount.title)}">${esc(amounts)}</span></div><div class="purchaseOrderContents">${purchaseTrackingCardContents(orders).map(item=>`<div class="purchaseOrderContent"><div class="purchaseOrderContentHeading"><strong>${esc(item.name)}</strong><span>× ${item.quantity}</span></div></div>`).join('')}</div><footer class="purchaseOrderFooter">${esc(meta)}</footer></article>`;
+ return `<article class="purchaseOrderCard purchaseTrackingCard" data-purchase-tracking="${esc(tracking)}"><header>${badges}<button type="button" class="purchaseQuickCopy" title="複製出貨單號" aria-label="複製出貨單號" onclick="purchaseCopyTrackingValue(this,'tracking')">單</button><button type="button" class="purchaseQuickCopy" title="複製人民幣金額" aria-label="複製人民幣金額" data-amount="${esc(amounts)}" onpointerenter="purchaseWarmRmbTracking(this)" onfocus="purchaseWarmRmbTracking(this)" onclick="purchaseCopyTrackingValue(this,'amount')">$</button><strong>${esc(channels)}</strong><button type="button" class="purchaseEditButton" title="編輯合併包裹" aria-label="編輯合併包裹（${orders.length} 筆）" data-refs="${refs.join(',')}" onclick="purchaseTrackingDetails(this)">＋</button></header><div class="purchaseCardSummary"><span class="purchaseOrderAmount" title="${esc(amount.title)}">${esc(amounts)}</span></div><div class="purchaseOrderContents">${purchaseTrackingCardContents(orders).map(item=>`<div class="purchaseOrderContent"><div class="purchaseOrderContentHeading"><strong>${esc(item.name)}</strong><span>× ${item.quantity}</span></div></div>`).join('')}</div><footer class="purchaseOrderFooter">${esc(meta)}</footer></article>`;
 }
 function purchaseTrackingEditSignature(order){
  return JSON.stringify([order.tracking,order.weight,order.status,order.payCurrency,order.date,order.channel,order.groupName,order.note,order.items.map(i=>[i.name,i.role,i.code,i.group,i.size,i.format,i.quantity,i.total])]);
@@ -12301,7 +12332,9 @@ function purchaseSubmitTrackingEdit(event){
  closeDialog();purchaseTrackingSaveQueued();
 }
 async function purchaseCopyTrackingValue(button,type){
- const value=type==='tracking'?button.closest('[data-purchase-tracking]').dataset.purchaseTracking:button.dataset.amount;
+ const tracking=button.closest('[data-purchase-tracking]').dataset.purchaseTracking;
+ if(type==='amount'){const orders=purchaseTrackingEditRefs(tracking);if(orders.some(o=>purchaseOrderCurrency(o)==='TWD'))return purchaseCopyRmb(orders);}
+ const value=type==='tracking'?tracking:button.dataset.amount;
  return purchaseCopyOrderText(value,type);
 }
 function purchaseOrderCards(orders=purchaseVisibleOrders()){
@@ -12309,7 +12342,7 @@ function purchaseOrderCards(orders=purchaseVisibleOrders()){
  const canvas=document.createElement('canvas'),context=canvas.getContext('2d');
  let minWidth=260;
  if(context){context.font='700 13px -apple-system,BlinkMacSystemFont,"Noto Sans TC",sans-serif';minWidth=Math.ceil(Math.max(260,...visible.map(o=>context.measureText(/^MANUAL-/.test(o.number)?o.channel||'':purchaseOrderNumberLabel(o)).width+100)));}
- return `<div class="purchaseOrderCards" style="--purchase-order-min:max(${minWidth}px,calc((100% - 36px)/4))">${purchaseTrackingCardGroups(visible).map(row=>{if(row.orders.length>1)return purchaseTrackingCardHTML(row);const o=row.orders[0];const i=purchaseOrders.indexOf(o);const status=purchaseStatuses.find(s=>s[0]===purchaseDisplayStatus(o))||purchaseStatuses[0];const meta=[[['出貨單號',o.tracking],['重量',o.weight],['運費',Number(o.shipping)===0?'':o.shipping]].filter(([label,value])=>(purchaseOrderRegion(o)!=='cn'||label!=='運費')&&(!purchaseJapanChecking()||!['出貨單號','重量'].includes(label))&&value!==undefined&&value!==null&&String(value).trim()!=='').map(([label,value])=>`${label}：${esc(value)}${label==='重量'?' kg':''}`).join('　'),String(o.note||'').trim()?`備註：${esc(o.note)}`:''].filter(Boolean).join(' ｜ ');return `<article data-purchase-number="${esc(o.number)}" class="purchaseOrderCard ${o.status==='砍單'?'isCancelled':''} ${purchaseOrderComplete(o)||o.items.length&&o.items.every(x=>Number(x.checkedAt)>0)?'isChecked':''}" ${purchaseClickChecking()?`role="button" tabindex="0" aria-label="確認訂單 ${esc(o.channel||o.number)}" aria-pressed="${o.items.every(x=>Number(x.checkedAt)>0)}" onclick="purchaseCheckOrderCard(event,${i})" onkeydown="purchaseCheckOrderCard(event,${i})"`: ''}><header><button class="purchaseBadge" style="background:${status[2]}" title="${status[0]}，點擊選擇狀態" aria-label="${status[0]}，點擊選擇狀態" onclick="purchaseOpenStatus(event,${i})" ${purchaseStatusPending.has(o.number)?'disabled':''}>${status[1]}</button>${purchaseOrderRegion(o)==='cn'?`<button type="button" class="purchaseQuickCopy" aria-label="複製出貨單號" title="複製出貨單號" onclick="purchaseCopyCardValue(${i},'tracking')">單</button><button type="button" class="purchaseQuickCopy" aria-label="複製總金額" title="複製總金額" onclick="purchaseCopyCardValue(${i},'amount')">$</button>`:''}<strong>${o.channel?`${esc(o.channel)}${purchaseOrderRegion(o)==='cn'||/^MANUAL-/.test(o.number)?'':' · '}`:''}${purchaseOrderRegion(o)==='cn'||/^MANUAL-/.test(o.number)?'':esc(purchaseOrderNumberLabel(o))}</strong><button class="purchaseEditButton" aria-label="編輯訂單" onclick="purchaseEditDialog(${i})" ${purchaseStatusPending.has(o.number)?'disabled':''}>＋</button></header><div class="purchaseCardSummary">${purchaseView==='arrived'?'':`<span class="purchaseOrderAmount">${purchaseCurrencyMark(purchaseOrderCurrency(o))}${money(o.items.reduce((sum,item)=>sum+(Number(item.total)||0),0))}</span>`}${purchaseOrderRegion(o)!=='cn'&&o.contents?`<span class="purchaseContentsSummary">${esc(o.contents)}</span>`:''}</div><div class="purchaseOrderContents">${purchaseDisplayItems(o).map(x=>`<div class="purchaseOrderContent ${x.indexes.every(index=>Number(o.items[index].checkedAt)>0)?'isChecked':''}" ${purchaseClickChecking()?`role="button" tabindex="0" aria-label="確認 ${esc(purchaseOrderContentName(o,o.items[x.indexes[0]]))}" aria-pressed="${x.indexes.every(index=>Number(o.items[index].checkedAt)>0)}" onclick='event.stopPropagation();purchaseCheckOrderItems(${i},${JSON.stringify(x.indexes)})' onkeydown='if(event.target===this&&(event.key==="Enter"||event.key===" ")){event.preventDefault();event.stopPropagation();purchaseCheckOrderItems(${i},${JSON.stringify(x.indexes)});}'`: ''}><div class="purchaseOrderContentHeading"><strong data-purchase-item-index="${x.indexes[0]}">${esc(purchaseOrderContentName(o,o.items[x.indexes[0]]))}</strong>${!x.name?`<button type="button" class="btn light" onclick="event.stopPropagation();purchaseEditDialog(${i})">選擇名稱</button>`:''}<span>× ${x.quantity}</span></div></div>`).join('')}</div>${meta?`<footer class="purchaseOrderFooter">${meta}</footer>`:''}</article>`;}).join('')||'<p>尚無訂購紀錄</p>'}</div>`;
+ return `<div class="purchaseOrderCards" style="--purchase-order-min:max(${minWidth}px,calc((100% - 36px)/4))">${purchaseTrackingCardGroups(visible).map(row=>{if(row.orders.length>1)return purchaseTrackingCardHTML(row);const o=row.orders[0];const i=purchaseOrders.indexOf(o);const status=purchaseStatuses.find(s=>s[0]===purchaseDisplayStatus(o))||purchaseStatuses[0];const meta=[[['出貨單號',o.tracking],['重量',o.weight],['運費',Number(o.shipping)===0?'':o.shipping]].filter(([label,value])=>(purchaseOrderRegion(o)!=='cn'||label!=='運費')&&(!purchaseJapanChecking()||!['出貨單號','重量'].includes(label))&&value!==undefined&&value!==null&&String(value).trim()!=='').map(([label,value])=>`${label}：${esc(value)}${label==='重量'?' kg':''}`).join('　'),String(o.note||'').trim()?`備註：${esc(o.note)}`:''].filter(Boolean).join(' ｜ ');return `<article data-purchase-number="${esc(o.number)}" class="purchaseOrderCard ${o.status==='砍單'?'isCancelled':''} ${purchaseOrderComplete(o)||o.items.length&&o.items.every(x=>Number(x.checkedAt)>0)?'isChecked':''}" ${purchaseClickChecking()?`role="button" tabindex="0" aria-label="確認訂單 ${esc(o.channel||o.number)}" aria-pressed="${o.items.every(x=>Number(x.checkedAt)>0)}" onclick="purchaseCheckOrderCard(event,${i})" onkeydown="purchaseCheckOrderCard(event,${i})"`: ''}><header><button class="purchaseBadge" style="background:${status[2]}" title="${status[0]}，點擊選擇狀態" aria-label="${status[0]}，點擊選擇狀態" onclick="purchaseOpenStatus(event,${i})" ${purchaseStatusPending.has(o.number)?'disabled':''}>${status[1]}</button>${purchaseOrderRegion(o)==='cn'?`<button type="button" class="purchaseQuickCopy" aria-label="複製出貨單號" title="複製出貨單號" onclick="purchaseCopyCardValue(${i},'tracking')">單</button><button type="button" class="purchaseQuickCopy" aria-label="複製人民幣金額" title="複製人民幣金額" onpointerenter="purchaseWarmRmbCard(${i})" onfocus="purchaseWarmRmbCard(${i})" onclick="purchaseCopyCardValue(${i},'amount')">$</button>`:''}<strong>${o.channel?`${esc(o.channel)}${purchaseOrderRegion(o)==='cn'||/^MANUAL-/.test(o.number)?'':' · '}`:''}${purchaseOrderRegion(o)==='cn'||/^MANUAL-/.test(o.number)?'':esc(purchaseOrderNumberLabel(o))}</strong><button class="purchaseEditButton" aria-label="編輯訂單" onclick="purchaseEditDialog(${i})" ${purchaseStatusPending.has(o.number)?'disabled':''}>＋</button></header><div class="purchaseCardSummary">${purchaseView==='arrived'?'':`<span class="purchaseOrderAmount">${purchaseCurrencyMark(purchaseOrderCurrency(o))}${money(o.items.reduce((sum,item)=>sum+(Number(item.total)||0),0))}</span>`}${purchaseOrderRegion(o)!=='cn'&&o.contents?`<span class="purchaseContentsSummary">${esc(o.contents)}</span>`:''}</div><div class="purchaseOrderContents">${purchaseDisplayItems(o).map(x=>`<div class="purchaseOrderContent ${x.indexes.every(index=>Number(o.items[index].checkedAt)>0)?'isChecked':''}" ${purchaseClickChecking()?`role="button" tabindex="0" aria-label="確認 ${esc(purchaseOrderContentName(o,o.items[x.indexes[0]]))}" aria-pressed="${x.indexes.every(index=>Number(o.items[index].checkedAt)>0)}" onclick='event.stopPropagation();purchaseCheckOrderItems(${i},${JSON.stringify(x.indexes)})' onkeydown='if(event.target===this&&(event.key==="Enter"||event.key===" ")){event.preventDefault();event.stopPropagation();purchaseCheckOrderItems(${i},${JSON.stringify(x.indexes)});}'`: ''}><div class="purchaseOrderContentHeading"><strong data-purchase-item-index="${x.indexes[0]}">${esc(purchaseOrderContentName(o,o.items[x.indexes[0]]))}</strong>${!x.name?`<button type="button" class="btn light" onclick="event.stopPropagation();purchaseEditDialog(${i})">選擇名稱</button>`:''}<span>× ${x.quantity}</span></div></div>`).join('')}</div>${meta?`<footer class="purchaseOrderFooter">${meta}</footer>`:''}</article>`;}).join('')||'<p>尚無訂購紀錄</p>'}</div>`;
 }
 const purchaseStatusPending=new Set();
 let purchaseStatusMenu=null;
