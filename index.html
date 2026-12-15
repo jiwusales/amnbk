@@ -7135,7 +7135,7 @@ function launchProductImageCutout(button,quick=false){
  if(previous&&!previous.done&&!previous.canceled)previous.cancel('已關閉工具箱，保留原圖。');
  const tool=new URL('https://jiwusales.github.io/amnbk/cutout/remove.html');
  const requestId=typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,'0')).join('');
- tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,v:'20261214-cutout-actions-1'}).toString();
+ tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,auth:'parent',v:'20261215-editor-session'}).toString();
  // Navigate the previous tool window directly, including on the LAN origin.
  let editor=launchProductCutoutWindow;
  const session=launchProductCutoutSessionId;
@@ -7150,6 +7150,7 @@ function launchProductImageCutout(button,quick=false){
  const dialog=form.closest('dialog');
  let identity=launchProductImageCutoutIdentity(form,box),images=JSON.stringify(launchProductImageValues(box));
  const groupId=typeof launchCurrent==='undefined'?null:launchCurrent?.id;
+ const cutoutLogin=authToken;
  const batchOwner=print||form;
  if(!launchCutoutBatchKeys.has(batchOwner))launchCutoutBatchKeys.set(batchOwner,requestId);
  const batchKey=launchCutoutBatchKeys.get(batchOwner);
@@ -7193,8 +7194,7 @@ function launchProductImageCutout(button,quick=false){
    const key=uploadKey;
    const accepted=active()&&job.ready&&!launchBackgroundCutoutJobs.has(key);
    const confirmApply=data.confirmApply===true;
-   const lanSession=accepted&&confirmApply&&data.lanUpload===true&&location.origin==='http://kidm4.local:7791'&&
-    new URL(API_URL,location.href).origin===location.origin?authToken:'';
+   const lanSession=accepted&&confirmApply&&data.lanUpload===true&&cutoutLogin&&cutoutLogin===authToken?cutoutLogin:'';
    editor.postMessage({type:'jiwu-image-edit-upload-start-ack',requestId,accepted,confirmApply:true,lanUpload:!!lanSession},tool.origin);
    if(!accepted)return;
    job.done=true;cleanup();
@@ -7375,7 +7375,23 @@ function launchProductImageCutout(button,quick=false){
    return;
   }
   if(!active()){changed();return;}
+     if(data.type==='jiwu-image-edit-parent-upload'){
+       const port=event.ports[0];if(!port)return;
+       const valid=()=>active()&&job.ready&&!!cutoutLogin&&authToken===cutoutLogin;
+       if(!valid()||typeof data.dataUrl!=='string'||data.dataUrl.length>2100000||
+          !/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(data.dataUrl)||!/^20\d{6}_\d{6}$/.test(data.stamp||'')){
+         port.postMessage({error:'原商品卡已變更，或圖片不是去背成品。'});port.close();return;
+       }
+       try{
+         const url=await launchSendCutoutImage(data.dataUrl,{stamps:[data.stamp],signal:controller.signal},valid).then(urls=>launchCutoutGitHubURL(urls[0],null)?urls[0]:null);
+         if(!valid()||!url)throw Error('後台沒有確認這張圖片。');
+         port.postMessage({url});
+       }catch(e){port.postMessage({error:String(e.message||'圖庫尚未確認上傳').slice(0,180)});}
+       finally{port.close();}
+       return;
+     }
   if(data.type==='jiwu-image-edit-ready'){
+   if(!cutoutLogin||cutoutLogin!==authToken){job.cancel('登入已變更，請先登入後台。',true);return;}
    job.ready=true;
    launchProductCutoutSessionId=requestId;
    try{
@@ -7385,7 +7401,7 @@ function launchProductImageCutout(button,quick=false){
     const [source,repairDataUrl]=await sourceTask;
     if(!active())return;
     if(typeof source?.dataUrl!=='string'||!source.dataUrl.startsWith('data:image/'))throw Error('圖片讀取失敗');
-    editor.postMessage({type:'jiwu-image-edit-source',requestId,sourceUrl,dataUrl:source.dataUrl,batchKey,...(repair?{repairDataUrl}:{})},tool.origin);
+    editor.postMessage({type:'jiwu-image-edit-source',requestId,sourceUrl,dataUrl:source.dataUrl,delegated:true,batchKey,...(repair?{repairDataUrl}:{})},tool.origin);
    }catch(error){
     if(active()){
      editor.postMessage({type:'jiwu-image-edit-error',requestId,message:'圖片讀取失敗，請回後台重新按「修圖」。'},tool.origin);
