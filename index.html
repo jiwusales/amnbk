@@ -12074,19 +12074,100 @@ function purchaseTrackingCardHTML(row){
  const notes=[...new Set(orders.map(o=>String(o.note??'').trim()).filter(Boolean))];
  const meta=[`出貨單號：${tracking}`,weights.length===1?`重量：${weights[0]} kg`:'',...notes.map(note=>`備註：${note}`)].filter(Boolean).join(' ｜ ');
  const refs=orders.map(o=>purchaseOrders.indexOf(o)).filter(i=>i>=0);
- return `<article class="purchaseOrderCard purchaseTrackingCard" data-purchase-tracking="${esc(tracking)}"><header>${badges}<button type="button" class="purchaseQuickCopy" title="複製出貨單號" aria-label="複製出貨單號" onclick="purchaseCopyTrackingValue(this,'tracking')">單</button><button type="button" class="purchaseQuickCopy" title="複製各幣別總金額" aria-label="複製各幣別總金額" data-amount="${esc(amounts)}" onclick="purchaseCopyTrackingValue(this,'amount')">$</button><strong>${esc(channels)}</strong><button type="button" class="purchaseEditButton" title="選擇原訂單" aria-label="選擇原訂單（${orders.length} 筆）" data-refs="${refs.join(',')}" onclick="purchaseTrackingDetails(this)">＋</button></header><div class="purchaseCardSummary"><span class="purchaseOrderAmount">${esc(amounts)}</span></div><div class="purchaseOrderContents">${purchaseTrackingCardContents(orders).map(item=>`<div class="purchaseOrderContent"><div class="purchaseOrderContentHeading"><strong>${esc(item.name)}</strong><span>× ${item.quantity}</span></div></div>`).join('')}</div><footer class="purchaseOrderFooter">${esc(meta)}</footer></article>`;
+ return `<article class="purchaseOrderCard purchaseTrackingCard" data-purchase-tracking="${esc(tracking)}"><header>${badges}<button type="button" class="purchaseQuickCopy" title="複製出貨單號" aria-label="複製出貨單號" onclick="purchaseCopyTrackingValue(this,'tracking')">單</button><button type="button" class="purchaseQuickCopy" title="複製各幣別總金額" aria-label="複製各幣別總金額" data-amount="${esc(amounts)}" onclick="purchaseCopyTrackingValue(this,'amount')">$</button><strong>${esc(channels)}</strong><button type="button" class="purchaseEditButton" title="編輯合併包裹" aria-label="編輯合併包裹（${orders.length} 筆）" data-refs="${refs.join(',')}" onclick="purchaseTrackingDetails(this)">＋</button></header><div class="purchaseCardSummary"><span class="purchaseOrderAmount">${esc(amounts)}</span></div><div class="purchaseOrderContents">${purchaseTrackingCardContents(orders).map(item=>`<div class="purchaseOrderContent"><div class="purchaseOrderContentHeading"><strong>${esc(item.name)}</strong><span>× ${item.quantity}</span></div></div>`).join('')}</div><footer class="purchaseOrderFooter">${esc(meta)}</footer></article>`;
+}
+function purchaseTrackingEditSignature(order){
+ return JSON.stringify([order.tracking,order.weight,order.status,order.payCurrency,order.date,order.items.map(i=>[i.name,i.role,i.code,i.group,i.quantity,i.total])]);
+}
+function purchaseTrackingEditMarkup(tracking,orders){
+ const section=orders.map((order,n)=>{
+  const currency=purchaseOrderCurrency(order),amount=purchaseTrackingCardAmounts([order])[0].amount;
+  const lines=purchaseDisplayItems(order).map((item,i)=>{
+   const label=purchaseEditProductName(item),key=n+'_'+i;
+   return `<div style="display:grid;grid-template-columns:minmax(0,1fr) 64px;gap:8px;margin-top:6px"><input name="name_${key}" aria-label="商品名稱" value="${esc(label)}" required style="width:100%;min-width:0;box-sizing:border-box"><input name="qty_${key}" aria-label="${esc(label)}數量" inputmode="numeric" data-purchase-number value="${item.quantity}" required style="width:100%;min-width:0;box-sizing:border-box"></div>`;
+  }).join('');
+  const options=purchaseStatuses.map(([status])=>`<option value="${status}" ${status===(order.status||'未出貨')?'selected':''}>${status}</option>`).join('');
+  return `<fieldset style="min-width:0;margin:0 0 12px;padding:10px;border:1px solid var(--border);border-radius:8px"><legend style="font-size:12px;color:#666">訂單 ${n+1} · ${esc(purchaseDateLabel(order.date))} · ${esc(order.channel||'')}</legend><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><label>${purchaseCurrencyMark(currency)} <input name="amount_${n}" value="${amount}" inputmode="decimal" aria-label="訂單 ${n+1} 金額" required style="width:90px"></label><label>狀態 <select name="status_${n}" aria-label="訂單 ${n+1} 狀態">${options}</select></label><button type="button" class="btn light" style="margin-left:auto" data-source="${n}" onclick="purchaseTrackingOpenOriginal(this)">更多</button></div>${lines}</fieldset>`;
+ }).join('');
+ const weights=[...new Set(orders.map(o=>String(o.weight??'').trim()).filter(Boolean))],conflict=weights.length>1;
+ const total=purchaseTrackingCardAmounts(orders).map(({currency,amount})=>purchaseCurrencyMark(currency)+money(amount)).join(' ＋ ');
+ const summary=purchaseTrackingCardContents(orders).map(item=>esc(item.name)+' × '+item.quantity).join('、');
+ return `<div id="appDialog" class="dialogOverlay"><div class="dialogCard"><form data-purchase-tracking-edit onsubmit="purchaseSubmitTrackingEdit(event)"><h3>編輯合併包裹</h3><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:8px"><label>出貨單號 <input name="tracking" aria-label="出貨單號" value="${esc(tracking)}" required style="width:145px;max-width:100%"></label><label>重量 <input name="weight" aria-label="包裹重量 kg" inputmode="decimal" data-purchase-number value="${esc(conflict?'':weights[0]||'')}" ${conflict?'disabled title="原訂單重量不一致，請按更多確認"':''} placeholder="kg" style="width:68px"> kg</label><strong>${esc(total)}</strong></div><p style="font-size:13px;margin:0 0 10px">${summary}</p>${conflict?'<p>原訂單重量不一致，請按「更多」分別確認。</p>':''}${section}<p data-purchase-tracking-error role="alert" style="color:#a23c42"></p><div class="dialogActions"><button type="button" class="btn light" onclick="closeDialog()">取消</button><button type="submit" class="btn">SAVE</button></div></form></div></div>`;
 }
 function purchaseTrackingDetails(button){
- const refs=button.dataset.refs.split(',').filter(Boolean).map(Number);
- const rows=refs.flatMap(i=>{
-  const order=purchaseOrders[i];if(!order||order.status==='砍單')return [];
-  const label=[purchaseDateLabel(order.date),order.channel,...purchaseTrackingCardAmounts([order]).map(({currency,amount})=>purchaseCurrencyMark(currency)+money(amount))].filter(Boolean).join(' · ');
-  const sub=purchaseDisplayItems(order).map(item=>purchaseOrderContentName(order,order.items[item.indexes[0]])+' × '+item.quantity).join('、');
-  return `<div style="display:flex;gap:8px;align-items:center;margin:8px 0"><button type="button" class="btn light" style="flex:1;text-align:left;white-space:normal" onclick="purchaseEditDialog(${i})"><strong>${esc(label)}</strong><br>${esc(sub)}</button><button type="button" class="btn light" onclick="purchaseOpenStatus(event,${i});if(purchaseStatusMenu){purchaseStatusMenu.style.zIndex=5100;purchaseStatusMenu.addEventListener('click',e=>{if(e.target.closest('button'))closeDialog();},{once:true,capture:true});}" aria-label="更改這筆原訂單狀態">${esc(purchaseDisplayStatus(order))}</button></div>`;
+ const tracking=button.closest('[data-purchase-tracking]').dataset.purchaseTracking;
+ const orders=button.dataset.refs.split(',').filter(Boolean).map(Number).map(i=>purchaseOrders[i]).filter(o=>o&&purchaseManagedTrackingKey(o)===tracking);
+ if(orders.length<2){purchaseEditToast('包裹資料已更新，請重新開啟');return;}
+ closeDialog();document.body.insertAdjacentHTML('beforeend',purchaseTrackingEditMarkup(tracking,orders));
+ const form=document.querySelector('#appDialog [data-purchase-tracking-edit]');
+ form.purchaseTrackingOriginals=orders.map(o=>({number:o.number,signature:purchaseTrackingEditSignature(o)}));
+}
+function purchaseTrackingOpenOriginal(button){
+ const form=button.form,ref=form.purchaseTrackingOriginals[Number(button.dataset.source)];
+ if([...form.querySelectorAll('input,select')].some(e=>e.value!==(e.tagName==='SELECT'?[...e.options].find(o=>o.defaultSelected)?.value:e.defaultValue))&&!confirm('尚未儲存整包的修改。要改開單筆訂單嗎？'))return;
+ const i=purchaseOrders.findIndex(o=>o.number===ref?.number);
+ if(i<0){form.querySelector('[data-purchase-tracking-error]').textContent='訂單已更新，請重新開啟';return;}
+ purchaseEditDialog(i);
+}
+function purchaseTrackingEditPlans(form,orders){
+ const tracking=String(form.elements.tracking.value).normalize('NFKC').trim();
+ const weight=form.elements.weight.disabled?null:String(form.elements.weight.value).normalize('NFKC').trim();
+ if(!tracking)throw Error('請輸入出貨單號');
+ if(weight!==null&&weight!==''&&(!/^\d+(?:\.\d+)?$/.test(weight)||!Number.isFinite(Number(weight))))throw Error('請輸入有效的包裹重量');
+ const weightOwner=orders.find(o=>String(o.weight??'').trim())||orders[0];
+ return orders.map((order,n)=>{
+  const fields={},expectedItems=JSON.stringify(order.items.map(item=>[item.name||'',Number(item.quantity)||0]));
+  if(tracking!==form.elements.tracking.defaultValue)fields.tracking=tracking;
+  if(weight!==null&&weight!==form.elements.weight.defaultValue){
+   if(order===weightOwner)fields.weight=weight;
+   else if(String(order.weight??'').trim())fields.weight='';
+  }
+  const status=form.elements['status_'+n].value;
+  if(status!==(order.status||'未出貨')){
+   if(!purchaseStatuses.some(([allowed])=>allowed===status))throw Error('請選擇有效的訂單狀態');
+   fields.status=status;
+  }
+  const old=purchaseTrackingCardAmounts([order])[0].amount,raw=String(form.elements['amount_'+n].value).trim(),amount=Number(raw);
+  if(!raw||!Number.isFinite(amount)||amount<0||!Number.isSafeInteger(Math.round(amount*100))||Math.abs(amount*100-Math.round(amount*100))>0.000001)throw Error('訂單 '+(n+1)+' 金額請輸入非負數，最多兩位小數');
+  if(Math.round(amount*100)!==Math.round(old*100)){fields.orderAmount=String(amount);fields.expectedAmount=String(old);fields.expectedItems=expectedItems;}
+  let changed=false;
+  const groups=purchaseDisplayItems(order).map((item,i)=>{
+   const label=form.elements['name_'+n+'_'+i],quantity=Number(form.elements['qty_'+n+'_'+i].value),name=label.value.trim();
+   if(!name||!Number.isSafeInteger(quantity)||quantity<1)throw Error('商品名稱不可留空，數量須大於零');
+   const group={indexes:item.indexes,quantity};
+   if(name!==label.defaultValue.trim()){group.name=name;group.clearRole=true;changed=true;}
+   if(quantity!==item.quantity)changed=true;
+   return group;
+  });
+  if(changed){fields.quantities=JSON.stringify(groups);fields.expectedItems=expectedItems;}
+  return {order,fields,groups:changed?groups:[]};
  });
- if(!rows.length)return;
- closeDialog();
- document.body.insertAdjacentHTML('beforeend',`<div id="appDialog" class="dialogOverlay"><div class="dialogCard"><h3>選擇原訂單</h3><p>出貨單號：${esc(button.closest('[data-purchase-tracking]').dataset.purchaseTracking)}</p>${rows.join('')}<div class="dialogActions"><button type="button" class="btn light" onclick="closeDialog()">關閉</button></div></div></div>`);
+}
+function purchaseSubmitTrackingEdit(event){
+ event.preventDefault();const form=event.target,error=form.querySelector('[data-purchase-tracking-error]');
+ const orders=form.purchaseTrackingOriginals.map(ref=>purchaseOrders.find(o=>o.number===ref.number));
+ if(orders.some((order,i)=>!order||purchaseTrackingEditSignature(order)!==form.purchaseTrackingOriginals[i].signature)){
+  error.textContent='訂單資料已更新，請重新開啟包裹再編輯';return;
+ }
+ if(orders.some(order=>purchaseSplitBlocked(order))){error.textContent='有訂單正在同步，請稍候再儲存';return;}
+ let plans;try{plans=purchaseTrackingEditPlans(form,orders);}catch(e){error.textContent=e.message;return;}
+ plans=plans.filter(p=>Object.keys(p.fields).length);
+ if(!plans.length){closeDialog();return;}
+ for(const {order,fields,groups} of plans){
+  for(const group of groups){
+   const prior=group.indexes.reduce((sum,index)=>sum+(Number(order.items[index].quantity)||0),0);
+   group.indexes.forEach((index,i)=>{
+    const item=order.items[index],signature=purchaseItemSignature(item);
+    if(group.name!==undefined){item.name=group.name;item.role='';delete item.sharedDisplayName;delete item.sharedDisplayRole;}
+    if(prior!==group.quantity)item.quantity=i===0?group.quantity:0;
+    if(purchaseItemSignature(item)!==signature)item.checkedAt=0;
+   });
+  }
+  purchaseQueueEdit(order,fields,true);
+ }
+ purchaseKeepPending();closeDialog();
+ if(document.body.dataset.page==='purchase'){const app=document.getElementById('app'),scroll=app.scrollTop;renderPurchase();app.scrollTop=scroll;}
+ void purchaseDrainEdits();
 }
 async function purchaseCopyTrackingValue(button,type){
  const value=type==='tracking'?button.closest('[data-purchase-tracking]').dataset.purchaseTracking:button.dataset.amount;
