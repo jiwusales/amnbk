@@ -2465,7 +2465,7 @@ function launchNotice(text){text=jiwuErrorText(text);launchMessage=text;const n=
 function launchListCache(status){try{const saved=JSON.parse(sessionStorage.getItem(LAUNCH_CACHE_PREFIX+status)||localStorage.getItem(LAUNCH_CACHE_PREFIX+status)||'null');return saved&&Array.isArray(saved.groups)?saved.groups:null;}catch(_){return null;}}
 function launchSaveListCache(status,groups){try{const payload=JSON.stringify({savedAt:Date.now(),groups});sessionStorage.setItem(LAUNCH_CACHE_PREFIX+status,payload);localStorage.setItem(LAUNCH_CACHE_PREFIX+status,payload);}catch(_){}}
 function launchClearListCache(){launchStates.forEach(status=>{sessionStorage.removeItem(LAUNCH_CACHE_PREFIX+status);localStorage.removeItem(LAUNCH_CACHE_PREFIX+status);});localStorage.removeItem(LAUNCH_URL_CACHE_KEY);}
-function launchPost(action,params={},progressId){const snapshot=backendPrepareWrite(action,params);return backendTrackWrite(action,()=>launchPostRequest(action,snapshot),snapshot,progressId);}
+function launchPost(action,params={},progressId){const snapshot=backendPrepareWrite(action,params);if(action==='launchSave')launchKeepRoleEditsInGroup(snapshot);return backendTrackWrite(action,()=>launchPostRequest(action,snapshot),snapshot,progressId);}
 async function launchPostRequest(action,params={}){return apiRequest(action,params);}
 
 async function launchFillFromInventory(){
@@ -3440,6 +3440,32 @@ function launchSyncOdmDesignNames(group,source,previousName,nextName,{url=source
   count++;
  }
  return count;
+}
+function launchRoleKey(value){return String(value??'').normalize('NFKC').trim();}
+function launchIsRoleRename(previous,next){
+ const before=launchRoleKey(previous),after=launchRoleKey(next);
+ return !!(before&&after&&before!==after);
+}
+function launchSyncGroupRole(group,previous,next){
+ if(!launchIsRoleRename(previous,next))return 0;
+ const before=launchRoleKey(previous),after=String(next).trim();
+ let count=0;
+ for(const item of group?.items||[]){
+  if(launchRoleKey(item.role)!==before)continue;
+  item.role=after;count++;
+ }
+ return count;
+}
+function launchKeepRoleEditsInGroup(params){
+ const group=params.group,base=params.baseGroup;
+ if(!group?.id||base?.id!==group.id||!Array.isArray(group.items)||!Array.isArray(base.items))return;
+ const prior=new Map(base.items.map(item=>[item.id,item]));
+ for(const item of group.items){
+  const before=prior.get(item.id);
+  if(!before||!item.productMasterId||String(before.role??'')===String(item.role??''))continue;
+  // Keep this role edit in the launch row, not in the shared product record.
+  item.productMasterBase={...(item.productMasterBase||launchProductMasterFields(item)),'角色':String(item.role??'')};
+ }
 }
 function launchApplyProductName(previousName,nextName,sourceItem,nextItem){
  if(!['尚未上架','最新開團'].includes(launchCurrent?.status))return;
@@ -8187,6 +8213,7 @@ function launchSingleFormState(form){
 async function launchSaveProductPrints(editor){
  if(editor.saving||!launchPrintEditorCurrent(editor))return;
  const {entries,group,active}=editor;
+ const originalRole=group.items[active.index]?.role;
  if(launchPrintBusy(active.form))return;
  launchReadPrintTitle(editor);
  if(!editor.title){alert('請填寫商品名稱');active.form.elements.namedItem('name').focus();return;}
@@ -8239,6 +8266,7 @@ async function launchSaveProductPrints(editor){
    if(String(previous.price??'')!==String(item.price??''))launchApplyProductPrice(item,item.price,null,previous.price??'');
    launchSyncOdmFormXXL(item,previous,entry.form);
   }
+  launchSyncGroupRole(group,originalRole,editor.role);
   launchTalkingSyncColorEdits(group,group.items[active.index],changes.map(entry=>entry.form));
   launchTalkingShareCodes(group,changes.map(entry=>updates.get(entry)));
   launchMark();
@@ -8618,6 +8646,7 @@ async function launchProcessProductForm(form,index,mode,preparedItems=null){
  items.forEach(item=>{if(!ordinaryKind&&/單抽|抱盒/.test(launchVariantFormat(item))){item.kind='抽抽';return;}if(!item.kind&&!(mode==='single'&&form.querySelector?.('select[name="kind"]')?.dataset.manual==='true')){const catalog=launchProductKindCatalog.length?launchProductKindCatalog:launchProductKinds.map(kind=>({kind}));item.kind=/單抽|抱盒/.test(launchVariantFormat(item))?'抽抽':launchInferProductKind(item,catalog);}});
  if(form.jiwuPrintEditor)return items[0];
  if(form.jiwuLegacyOdm)return launchSaveOdmForm(form,items[0]);
+ if(!drawForm&&mode==='single'&&index>=0&&launchIsRoleRename(previousRole,items[0]?.role))launchPushUndo();
  if(!drawForm&&mode==='single'&&index>=0)launchApplyProductName(previousName,items[0]?.name,launchCurrent.items[index],items[0]);
  const item=items[0];
  if(drawEdit&&!savePeerOnly){
@@ -8648,6 +8677,7 @@ async function launchProcessProductForm(form,index,mode,preparedItems=null){
  if(index>=0)group.items.splice(index,1,...items);
  else if(f.get('insertPosition')==='front')group.items.unshift(...items);
  else group.items.push(...items);
+ if(index>=0&&mode==='single')launchSyncGroupRole(group,previousRole,item?.role);
  if(mode==='multi')launchTalkingImportCodes(group,items);
  else if(mode==='single'){
   launchTalkingSyncColorEdits(group,item,[form]);
@@ -18109,7 +18139,9 @@ async function launchSaveOdmForm(form,product){
  catch(error){alert(error.message);return;}
  launchPushUndo();
  launchSyncOdmDesignNames(group,group.items[editor.index],editor.product.name,product.name,{url:product.url,skip:editor.ids});
+ const originalRole=group.items[editor.index]?.role;
  for(const [i,item] of updates)group.items[i]=item;
+ launchSyncGroupRole(group,originalRole,product.role);
  if(String(product.price??'')!==String(editor.product.price??'')){
   const edited=group.items[editor.index];
   launchApplyProductPrice(edited,edited.price,null,editor.product.price??'');
