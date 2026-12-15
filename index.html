@@ -6225,6 +6225,8 @@ function launchBeginCutoutBatch(owner,batchKey,current,ids,legacyBatch){
  }
  if(members.size<2&&!previous?.members.has(current))return;
  const batch={id,members,pending:new Set(members),done:0};
+ // The aggregate becomes the only progress row for these IDs.
+ for(const member of members)launchMoveProgressJobs.delete(member);
  launchCutoutBatches.set(owner,batch);
  launchShowCutoutBatch(batch);
 }
@@ -6237,10 +6239,11 @@ function launchShowCutoutBatch(batch){
 function launchSettleCutoutBatch(owner,id,ok,removed=false){
  const batch=launchCutoutBatches.get(owner);
  if(!batch?.members.has(id))return false;
+ const staleRow=launchMoveProgressJobs.delete(id);
  if(batch.pending.delete(id)){
   if(ok)batch.done++;
   launchShowCutoutBatch(batch);
- }
+ }else if(staleRow)launchPaintMoveProgress();
  if(removed&&!batch.pending.size&&launchMoveProgressJobs.delete(batch.id))launchPaintMoveProgress();
  return true;
 }
@@ -7123,7 +7126,7 @@ function launchProductImageCutout(button,quick=false){
    const pending=new AbortController(),progressId='cutout-'+requestId;
    let timeout,closedCheck,batchStep='';
    const finish=(ok,message='',removed=false)=>{
-    if(!launchBackgroundCutoutJobs.has(key))return;
+    if(launchBackgroundCutoutJobs.get(key)!==progressId)return;
     delete row.jiwuDetachCutout;
     launchBackgroundCutoutJobs.delete(key);pending.abort();clearTimeout(timeout);clearInterval(closedCheck);
     form.jiwuCutoutUploads?.delete(key);
@@ -7223,7 +7226,8 @@ function launchProductImageCutout(button,quick=false){
      }finally{sending=false;}
     }finally{port.close();}
    }
-   if(!staged)launchMoveProgress(progressId,target.name,'傳送中','','去背上傳');
+   // New editors signal when bytes are actually sent; staging is not a transfer.
+   if(!staged&&!confirmApply)launchMoveProgress(progressId,target.name,'傳送中','','去背上傳');
    window.addEventListener('message',event=>{
     const data=event.data;
     if(event.source!==editor||event.origin!==tool.origin||data?.requestId!==requestId)return;
@@ -7241,7 +7245,14 @@ function launchProductImageCutout(button,quick=false){
      renew(25);button.textContent=data.applyOnly?'回填中':'上傳中';
      if(retry)report(print?launchPrintUploadMessage(print):box.querySelector('[data-cutout-retry]')?launchCutoutRetryMessage:'圖片上傳中');
      const state=data.applyOnly?'回填中':'傳送中';
-     if(!launchCutoutBatches.get(batchOwner)?.members.has(progressId))launchMoveProgress(progressId,target.name,state,'','去背上傳');
+     const batch=launchCutoutBatches.get(batchOwner);
+     if(!batch?.members.has(progressId))launchMoveProgress(progressId,target.name,state,'','去背上傳');
+     else{
+      const staleRow=launchMoveProgressJobs.delete(progressId);
+      // A retained result was settled for the failed attempt; count its actual retry again.
+      if(retry&&!batch.pending.has(progressId)){batch.pending.add(progressId);launchShowCutoutBatch(batch);}
+      else if(staleRow)launchPaintMoveProgress();
+     }
      if(batchStep)report((data.applyOnly?'正在回填':'正在上傳')+batchStep+'，完成後請按確定。');
      return;
     }
