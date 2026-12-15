@@ -11948,7 +11948,7 @@ function purchaseVisibleOrders(){
   .sort((a,b)=>purchaseDateSortKey(a.date)-purchaseDateSortKey(b.date));
 }
 function purchaseVisibleProducts(){
- const orders=purchaseVisibleOrders().filter(o=>!(purchaseView==='arrived'&&purchaseRegion==='cn'&&o.packId)).filter(o=>!purchaseJapanChecking()||purchaseExpandedPackingDates.has(purchasePackingDate(o))).map(o=>({...o,date:'2000-01-01'}));
+ const orders=purchaseManagedShipmentOrders(purchaseVisibleOrders()).filter(o=>!(purchaseView==='arrived'&&purchaseRegion==='cn'&&o.packId)).filter(o=>!purchaseJapanChecking()||purchaseExpandedPackingDates.has(purchasePackingDate(o))).map(o=>({...o,date:'2000-01-01'}));
  const catalogMatches=purchaseRegion===''&&purchaseView==='manage'?purchaseSummaryCatalogMatches:null;
  return purchaseDailyTotals(orders,!purchaseNoMonths()&&!purchaseSelectedDate&&!purchaseSearch.trim(),catalogMatches,purchaseRegion==='cn'&&purchaseView==='packed',purchaseRegion==='cn'&&purchaseView==='manage')[0]?.items||[];
 }
@@ -12022,16 +12022,26 @@ async function purchaseCopyOrderText(value,type){
 function purchaseDisplayItems(order){
  const groups=new Map();order.items.forEach((item,index)=>{const key=purchaseOrderRegion(order)==='cn'&&order.tracking?purchaseProductName(item):String(index);if(!groups.has(key))groups.set(key,{...item,quantity:0,indexes:[]});const group=groups.get(key);group.quantity+=Number(item.quantity)||0;group.indexes.push(index);});return [...groups.values()];
 }
+function purchaseManagedTrackingKey(order){
+ if(purchaseView!=='manage'||purchaseRegion!=='cn'||purchaseOrderRegion(order)!=='cn'||order.status==='砍單')return '';
+ const tracking=String(order.tracking??'').normalize('NFKC').replace(/\s+/g,'').toUpperCase();
+ return /^[A-Z\d][A-Z\d-]{5,}$/.test(tracking)&&/\d/.test(tracking)?tracking:'';
+}
+function purchaseManagedShipmentOrders(orders){
+ if(purchaseView!=='manage'||purchaseRegion!=='cn')return orders;
+ const matching=new Set(orders.map(purchaseManagedTrackingKey).filter(Boolean));
+ if(!matching.size)return orders;
+ const seen=new Set(orders.map(o=>o.number));
+ const related=purchaseOrders.filter(order=>!seen.has(order.number)&&matching.has(purchaseManagedTrackingKey(order)));
+ return [...orders,...related];
+}
 function purchaseTrackingCardGroups(orders){
  const rows=[],byTracking=new Map();
  for(const order of orders){
-  const tracking=String(order.tracking??'').normalize('NFKC').replace(/\s+/g,'').toUpperCase();
-  if(purchaseView!=='manage'||purchaseRegion!=='cn'||purchaseOrderRegion(order)!=='cn'||order.status==='砍單'||!/^[A-Z\d][A-Z\d-]{5,}$/.test(tracking)||!/\d/.test(tracking)){
-   rows.push({orders:[order]});continue;
-  }
-  const key=JSON.stringify([tracking,purchaseDisplayStatus(order)]);
-  if(!byTracking.has(key)){const row={tracking,orders:[]};rows.push(row);byTracking.set(key,row);}
-  byTracking.get(key).orders.push(order);
+  const tracking=purchaseManagedTrackingKey(order);
+  if(!tracking){rows.push({orders:[order]});continue;}
+  if(!byTracking.has(tracking)){const row={tracking,orders:[]};rows.push(row);byTracking.set(tracking,row);}
+  byTracking.get(tracking).orders.push(order);
  }
  return rows;
 }
@@ -12054,15 +12064,17 @@ function purchaseTrackingCardContents(orders){
  return [...rows.values()];
 }
 function purchaseTrackingCardHTML(row){
- const {orders,tracking}=row,order=orders[0];
- const status=purchaseStatuses.find(s=>s[0]===purchaseDisplayStatus(order))||purchaseStatuses[0];
+ const {orders,tracking}=row;
+ const statusKeys=new Set(orders.map(purchaseDisplayStatus));
+ const statuses=purchaseStatuses.filter(s=>statusKeys.has(s[0]));
+ const badges=(statuses.length?statuses:[purchaseStatuses[0]]).map(status=>`<span class="purchaseBadge" style="background:${status[2]};cursor:default" title="${status[0]}" aria-label="${status[0]}">${status[1]}</span>`).join('');
  const channels=[...new Set(orders.map(o=>o.channel).filter(Boolean))].join(' / ');
  const amounts=purchaseTrackingCardAmounts(orders).map(({currency,amount})=>purchaseCurrencyMark(currency)+money(amount)).join(' ＋ ');
  const weights=[...new Set(orders.map(o=>String(o.weight??'').trim()).filter(Boolean))];
  const notes=[...new Set(orders.map(o=>String(o.note??'').trim()).filter(Boolean))];
  const meta=[`出貨單號：${tracking}`,weights.length===1?`重量：${weights[0]} kg`:'',...notes.map(note=>`備註：${note}`)].filter(Boolean).join(' ｜ ');
  const refs=orders.map(o=>purchaseOrders.indexOf(o)).filter(i=>i>=0);
- return `<article class="purchaseOrderCard purchaseTrackingCard" data-purchase-tracking="${esc(tracking)}"><header><span class="purchaseBadge" style="background:${status[2]};cursor:default" title="${status[0]}" aria-label="${status[0]}">${status[1]}</span><button type="button" class="purchaseQuickCopy" title="複製出貨單號" aria-label="複製出貨單號" onclick="purchaseCopyTrackingValue(this,'tracking')">單</button><button type="button" class="purchaseQuickCopy" title="複製各幣別總金額" aria-label="複製各幣別總金額" data-amount="${esc(amounts)}" onclick="purchaseCopyTrackingValue(this,'amount')">$</button><strong>${esc(channels)}</strong><button type="button" class="purchaseEditButton" title="選擇原訂單" aria-label="選擇原訂單（${orders.length} 筆）" data-refs="${refs.join(',')}" onclick="purchaseTrackingDetails(this)">＋</button></header><div class="purchaseCardSummary"><span class="purchaseOrderAmount">${esc(amounts)}</span></div><div class="purchaseOrderContents">${purchaseTrackingCardContents(orders).map(item=>`<div class="purchaseOrderContent"><div class="purchaseOrderContentHeading"><strong>${esc(item.name)}</strong><span>× ${item.quantity}</span></div></div>`).join('')}</div><footer class="purchaseOrderFooter">${esc(meta)}</footer></article>`;
+ return `<article class="purchaseOrderCard purchaseTrackingCard" data-purchase-tracking="${esc(tracking)}"><header>${badges}<button type="button" class="purchaseQuickCopy" title="複製出貨單號" aria-label="複製出貨單號" onclick="purchaseCopyTrackingValue(this,'tracking')">單</button><button type="button" class="purchaseQuickCopy" title="複製各幣別總金額" aria-label="複製各幣別總金額" data-amount="${esc(amounts)}" onclick="purchaseCopyTrackingValue(this,'amount')">$</button><strong>${esc(channels)}</strong><button type="button" class="purchaseEditButton" title="選擇原訂單" aria-label="選擇原訂單（${orders.length} 筆）" data-refs="${refs.join(',')}" onclick="purchaseTrackingDetails(this)">＋</button></header><div class="purchaseCardSummary"><span class="purchaseOrderAmount">${esc(amounts)}</span></div><div class="purchaseOrderContents">${purchaseTrackingCardContents(orders).map(item=>`<div class="purchaseOrderContent"><div class="purchaseOrderContentHeading"><strong>${esc(item.name)}</strong><span>× ${item.quantity}</span></div></div>`).join('')}</div><footer class="purchaseOrderFooter">${esc(meta)}</footer></article>`;
 }
 function purchaseTrackingDetails(button){
  const refs=button.dataset.refs.split(',').filter(Boolean).map(Number);
@@ -12081,7 +12093,7 @@ async function purchaseCopyTrackingValue(button,type){
  return purchaseCopyOrderText(value,type);
 }
 function purchaseOrderCards(orders=purchaseVisibleOrders()){
- const visible=orders;
+ const visible=purchaseManagedShipmentOrders(orders);
  const canvas=document.createElement('canvas'),context=canvas.getContext('2d');
  let minWidth=260;
  if(context){context.font='700 13px -apple-system,BlinkMacSystemFont,"Noto Sans TC",sans-serif';minWidth=Math.ceil(Math.max(260,...visible.map(o=>context.measureText(/^MANUAL-/.test(o.number)?o.channel||'':purchaseOrderNumberLabel(o)).width+100)));}
