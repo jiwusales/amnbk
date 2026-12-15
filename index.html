@@ -2218,6 +2218,26 @@ function launchOdmPrintName(item){
  const title=(suffix?original.slice(0,suffix.index):original).trim().replace(/^(?:大圖|小圖)\s*/u,'').trim();
  return title?tag+title:original;
 }
+// Only an actual small-print counterpart makes the large-print label useful.
+function launchOdmImportPrintInfo(item){
+ if(!item?.apparelOptions?.variants?.length||!launchTalkingApparelURL(item.url))return null;
+ const result=launchOdmPrintName(item).match(/^(大圖|小圖)\s*(.+)$/u);
+ if(!result?.[2])return null;
+ const clean=value=>String(value??'').normalize('NFKC').trim().replace(/\s+/gu,' ');
+ return {label:result[1],title:result[2].trim(),key:JSON.stringify([launchApparelURLKey(item.url),clean(result[2]),clean(item.role)])};
+}
+function launchApplyOdmImportPrintDefaults(items,peers=[],canEdit=()=>true){
+ const small=new Set();
+ for(const item of [...items,...peers]){
+  const print=launchOdmImportPrintInfo(item);
+  if(print?.label==='小圖')small.add(print.key);
+ }
+ for(const item of items){
+  const print=launchOdmImportPrintInfo(item);
+  if(print?.label==='大圖'&&!small.has(print.key)&&canEdit(item))item.name=print.title;
+ }
+ return items;
+}
 function launchDisplayName(item){const blocked=['其他角色','綜合角色','水族','動物','食物'];const role=String(item.role||'').trim();return `${String(item.name||'').trim()}${role&&!blocked.includes(role)?' '+role:''}`;}
 function launchHexColors(value){const found=String(value||'').match(/#[0-9a-fA-F]{3,8}\b/g)||[];return [...new Set(found.map(color=>{const c=color.toUpperCase();return c.length===4?'#'+[...c.slice(1)].map(x=>x+x).join(''):c;}))];}
 function jiwuClothingSize(value) {
@@ -4850,6 +4870,7 @@ async function launchReadMultiProducts(value,start=0,onProgress=()=>{},resume=ne
  if(odmKeys&&!expanded.length)throw Error('這個系列的商品都已在本團中，無需重複新增');
  const munyuCanvasProductIds=new Set(),rakutenCanvasProductIds=new Set(),odmCanvasProductIds=new Set();
  const products=launchExpandMultiProducts(launchOdmGroupImports(expanded),start,munyuCanvasProductIds,rakutenCanvasProductIds,odmCanvasProductIds);
+ launchApplyOdmImportPrintDefaults(products,launchCurrent?.items||[],item=>odmCanvasProductIds.has(item.id));
  checkActive();
  Object.defineProperties(products,{importWarnings:{value:[...warnings]},munyuCanvasProductIds:{value:munyuCanvasProductIds},rakutenCanvasProductIds:{value:rakutenCanvasProductIds},odmCanvasProductIds:{value:odmCanvasProductIds}});
  return products;
@@ -9309,6 +9330,10 @@ function launchCancelURLImport(){
 function launchURLImportActive(session){return launchURLImportSession===session&&session.dialog===document.getElementById('launchDialog')&&session.dialog.open&&launchCurrent===(session.newGroup?session.originGroup:session.destination.group);}
 
 function launchURLImportItemKey(item){
+ if(launchTalkingApparelURL(item?.url)&&item.apparelOptions?.variants?.length){
+  const print=launchOdmPrintName({...item,name:'商品'}).match(/^(大圖|小圖)/u)?.[1];
+  if(print)return JSON.stringify([launchApparelURLKey(item.url),item.japaneseName||'',item.role||'',print,item.variantKey||'']);
+ }
  const detailURL=launchURLImportDetailURL(item.url);
  if(detailURL.startsWith('https://munyugurumi.jp/itemdetail?')){
   const {searchParams}=new URL(detailURL),itemID=searchParams.get('ItemID'),sci=searchParams.get('sci');
@@ -9678,6 +9703,7 @@ async function launchReadImportURLs(event){
   session.sources.push({source:data.source,group:data.group});session.warnings.push(...(data.warnings||[]));
  }
  session.items=launchOdmGroupImports(session.items);
+ launchApplyOdmImportPrintDefaults(session.items,session.destination?.group?.items||[],item=>!session.editedOdmNames?.has(launchURLImportItemKey(item)));
  session.loading=false;session.hasRead=true;session.failures=failures;
  session.selected=new Set(session.items.flatMap((item,index)=>!previousKeys.has(launchURLImportItemKey(item))||selectedKeys.has(launchURLImportItemKey(item))?[index]:[]));
  const group=session.newGroup?launchReadURLGroupForm(form):session.destination.group,suggestion=session.sources[0]?.group||{};
@@ -9738,7 +9764,11 @@ function launchRenderNewAnnouncementForm(session){
  if(session.items.length)launchUpdateURLImportSelection();else void launchAutoImportShipping(session);
 }
 function launchToggleURLImport(index,checked){const session=launchURLImportSession;if(!session)return;if(checked)session.selected.add(index);else session.selected.delete(index);launchUpdateURLImportSelection();}
-function launchSetURLImportName(index,value){const item=launchURLImportSession?.items?.[index];if(!item)return;item.name=String(value??'');}
+function launchSetURLImportName(index,value){
+ const session=launchURLImportSession,item=session?.items?.[index];if(!item)return;
+ if(launchTalkingApparelURL(item.url))(session.editedOdmNames??=new Set()).add(launchURLImportItemKey(item));
+ item.name=String(value??'');
+}
 function launchSelectURLImports(checked){const session=launchURLImportSession;if(!session)return;session.selected=new Set(checked?session.items.map((_,index)=>index):[]);session.dialog.querySelectorAll('[data-url-import-item]').forEach(input=>input.checked=checked);launchUpdateURLImportSelection();}
 function launchUpdateURLImportSelection(){
  const session=launchURLImportSession;if(!session)return;const count=session.selected.size,all=session.dialog.querySelector('[data-url-import-all]');all.checked=!!session.items.length&&count===session.items.length;all.indeterminate=count>0&&count<session.items.length;all.disabled=!session.items.length;
