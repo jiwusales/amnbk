@@ -5382,9 +5382,18 @@ function launchOdmFreeSize(item){
  const variants=(item?.apparelOptions||launchOdmLegacyOption(item)?.apparelOptions)?.variants;
  return !!variants?.length&&launchTalkingApparelURL(item.url)&&variants.every(v=>/^(?:F|FREE)$/i.test(v.size));
 }
+// The actual size belongs to variant data; the format is only a list of choices.
+function launchTalkingSizeKeys(options){
+ const listed=Array.isArray(options?.sizes)?options.sizes:[],rows=Array.isArray(options?.variants)?options.variants:[];
+ const alias={FREE:'F','2XL':'XXL','3XL':'XXXL'};
+ const clean=value=>String(value??'').normalize('NFKC').trim().toUpperCase();
+ return new Set([...listed,...rows.map(row=>row?.size)].map(clean).filter(Boolean).map(size=>Object.hasOwn(alias,size)?alias[size]:size));
+}
 function launchTalkingRegularFormat(item){
  const options=item?.apparelOptions;
- if(!launchTalkingApparelURL(item?.url)||launchApparelPricePart(options)||!options?.variants?.length)return null;
+ if(!launchTalkingApparelURL(item?.url)||!options?.variants?.length)return null;
+ if(launchTalkingSizeKeys(options).size===1)return '';
+ if(launchApparelPricePart(options))return null;
  if(launchOdmFreeSize(item))return '';
  if(!options.variants.some(launchTalkingIsXXL)){
   const sizes=options.variants.map(v=>String(v.size||'').trim().toUpperCase()).filter(s=>s&&!/^(?:F|FREE)$/.test(s));
@@ -5588,7 +5597,7 @@ function launchApparelSplitPriceCards(product){
   const only=variants.length===1?variants[0]:null;
   const rowPrices=[...new Set(variants.map(r=>digits(r.price)))];
   const rowOriginals=[...new Set(variants.map(r=>launchApparelVariantOriginal(r)))];
-  const result={...product,id:i?launchId():product.id,size:sizesWithMeasurements.map(x=>x[1]).filter(Boolean).join(' '),format:sizes.join(' '),
+  const result={...product,id:i?launchId():product.id,size:sizesWithMeasurements.map(x=>x[1]).filter(Boolean).join(' '),format:launchTalkingSizeKeys({sizes}).size===1?'':sizes.join(' '),
    code:only?String(only.sku||only.code||''):'',
    original:rowOriginals.length===1?rowOriginals[0]:product.original,
    price:rowPrices.length===1&&rowPrices[0]?rowPrices[0]:i?'':product.price,
@@ -5641,7 +5650,7 @@ function launchApparelHasField(item,field){const variants=item?.apparelOptions?.
 function launchApparelURLKey(value){try{const url=new URL(value),handle=url.pathname.match(/\/products\/([^/]+)/)?.[1];return handle?url.origin+'/products/'+handle:url.origin+url.pathname;}catch{return '';}}
 function launchNormalizeProductSpec(size,format,item={}){
  const legacy=launchOdmLegacyOption(item);
- if(legacy)return {format:legacy.format,size:launchApparelCleanDimensions(size)};
+ if(legacy)return {format:launchTalkingRegularFormat(legacy)??legacy.format,size:launchApparelCleanDimensions(size)};
  if(item.apparelOptions)return {format:launchTalkingRegularFormat(item)??String(format??'').trim(),size:launchApparelCleanDimensions(size)};const spec=jiwuSplitProductSpec(size,format);return {format:spec.format,size:(productInfoIsBibisamaSockURL(item.url)||productInfoIsNintendoSock(item))?productInfoNormalizeEnteredSize(spec.size,item.url,item):launchFormatProductSize(spec.size,item)};}
 // Compact physical measurements only; preserve unsupported specifications for the existing formatter.
 function jiwuCompactProductSize(value,item={}){
@@ -17683,7 +17692,7 @@ function launchOdmFormUpdates(editor,product,photoColors){
  const updates=new Map();
  for(const row of rows){
   const i=row.sourceIndex,old=group.items[i],images=changedPhotos?buckets.get(i):old.images;
-  const next={...old,images,format:row.size==='F'?'':row.size};
+  const next={...old,images,format:launchTalkingSizeKeys(entry.odm.apparelOptions).size===1||row.size==='F'?'':row.size};
   const style=product.apparelOptions?.colorPresentation?.[row.color];
   if(style?.hex)next.catalogCover={family:group.items[entry.index].id,color:style.name||row.colorLabel||row.color,size:row.size,hex:launchTalkingColorHex(style.hex),active:old.catalogCover?.active===true};
   // Keep the original Japanese option suffix for matching saved legacy rows.
