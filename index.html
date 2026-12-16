@@ -1572,6 +1572,7 @@ body[data-page="purchase"] #purchaseHeaderActions{display:flex}
 </style>
 
 <style id="launch-panel-order-style">
+.launchPanelDeleteButton{background:#b83e38!important;color:#fff!important}.launchPanelDeleteButton:disabled{opacity:.38;cursor:not-allowed}
 .launchPanelOrderHelp{margin:0 0 16px;line-height:1.6;color:#777}
 .launchPanelOrderList{display:grid;gap:12px;margin:0 0 18px}
 .launchPanelOrderRow{display:flex;align-items:center;gap:12px;padding:12px;border:1px solid #e2e2e2;border-radius:12px;background:#fafafa}
@@ -2345,12 +2346,11 @@ function launchProductSpec(item){
 }
 function launchVariantFormat(item){return launchProductSpec(item).format||String(item?.size||'');}
 function launchCardSize(value,item={}){
- const description=jiwuLaunchSizeDescription(value);
- if(description)return description;
+ if(jiwuLaunchSizeDescription(value))return "";
  const text=jiwuClothingSize(launchKeepSockCentimeters(value,item)?String(value).replace(/厘米/g,'公分'):launchFormatProductSize(value));
  const parts=text.split(/[／/、,，;；\n]/).map(part=>part.trim());
  return parts.filter(part=>{
-  if(/ø/i.test(part))return true;
+  if(/ø/i.test(part))return /ø\s*[:：]?\s*\d/i.test(part);
   if(!part||/(?:單抽|单抽|抱盒|包盒|整盒|盒裝|盒装|單盒|单盒|單入|单入|單個|单个|隨機|随机|盲抽|盲盒|\d+\s*入|^(?:BOX|BOX\s*\d+|\d+\s*(?:個|个|款|枚|pcs))$)/i.test(part))return false;
   return /\d/.test(part)&&(/(?:[HWDΦφ直徑長寬高厚深縦横丈幅巾肩袖]|\d\s*[×xX*]\s*\d|\d\s*(?:cm|mm|公分|毫米|公厘))/i.test(part)||/^(?:[AB](?:10|[0-9])|\d+(?:\.\d+)?)$/i.test(part));
  }).join('/');
@@ -2360,15 +2360,35 @@ function launchClothingFormatOptions(item){
  const sizes=[...new Set((spec.format||spec.size).normalize('NFKC').toUpperCase().split(/[\s/、,;]+/).filter(Boolean))];
  return sizes.every(size=>/^(?:XXXS|XXS|XS|S|M|L|XL|XXL|XXXL|[2-5]XL|F|FREE)$/.test(size))?sizes:[];
 }
-function launchDisplayedCardSize(item){
- const {format,size}=launchProductSpec(item);
- if(format)return '';
- return !/ø/i.test(size)&&!jiwuLaunchSizeDescription(size)&&launchClothingFormatOptions(item).length>1?'':launchCardSize(size,item);
+function launchCardIsApparel(item){
+ const kind=String(item?.kind||item?.type||'').normalize('NFKC').trim();
+ if(kind&&!/^(?:其他|未分類|未設定)$/.test(kind))return /服飾|服裝|服装|衣著|衣服/.test(kind);
+ return launchInferProductKind(item||{},[])==='服飾';
 }
-function launchOdmCardSizes(item){
- const sizes=launchCatalogClothingSizes(item);
- const label=sizes.length?sizes.join(' '):String(item.format||item.apparelOptions?.variants?.[0]?.size||'').trim();
- return /^(?:F|FREE)$/i.test(label)?'':label;
+function launchCanvasClothesSizes(item){
+ if(!launchCardIsApparel(item))return '';
+ const parse=value=>{
+  const normalized=String(value??'').normalize('NFKC').trim().toUpperCase();
+  if(normalized==='SML')return ['S','M','L'];
+  const parts=normalized.split(/[\s/、,，;；]+/).filter(Boolean);
+  return parts.every(size=>/^(?:XXXS|XXS|XS|S|M|L|XL|XXL|XXXL|[2-5]XL|F|FREE)$/.test(size))?[...new Set(parts)]:[];
+ };
+ const spec=launchProductSpec(item);
+ const explicit=parse(spec.format);
+ const sizes=explicit.length?explicit:launchCatalogClothingSizes(item).flatMap(parse);
+ return [...new Set(sizes)].join(' ');
+}
+function launchDisplayedCardFormat(item){
+ return launchCanvasClothesSizes(item);
+}
+function launchDisplayedCardSize(item){
+ // A variant list is not a dimension; it also must not mask a real dimension.
+ if(launchDisplayedCardFormat(item))return '';
+ return launchCardSize(launchProductSpec(item).size,item);
+}
+function launchCanvasOdmSizeHtml(item){
+ const colors=launchCanvasOdmSwatches(item),label=launchDisplayedCardSize(item);
+ return (colors?launchCanvasOdmSwatchHtml(colors):'')+(label?(colors?.length?' ':'')+esc(label):'');
 }
 // Label order only. Do not reorder image slots, SKU rows or the selected cover.
 function jiwuSwatchColorKey(value){
@@ -2440,7 +2460,7 @@ function launchCanvasOdmSwatchHtml(colors){
  }).join('')+'</span>':'';
 }
 function launchProductColors(item){const name=launchDisplayName(item);return [...new Set(launchCurrent.items.filter(x=>launchDisplayName(x)===name).flatMap(x=>launchHexColors(x.size)))];}
-function launchThumb(g){const banner=g.images?.[0],items=g.items||[],cards=launchOdmCanvasRows(items.map((p,i)=>({p,i}))),visible=cards.slice(0,28).map(row=>row.p),more=cards.length>visible.length||g.itemCount>items.length;return `<div class="launchThumb" aria-hidden="true"><div class="launchThumbPage" style="--launch-main:${launchColor(g.mainColor)}"><div class="launchThumbHead"><img src="${window.jiwuImageURL(launchIcon)}" alt="" loading="lazy" decoding="async">${esc(g.name)}</div>${banner?`<img class="launchThumbBanner" src="${launchImage(banner)}" alt="" loading="lazy" decoding="async" fetchpriority="low">`:'<div class="launchThumbBanner"></div>'}<div class="launchThumbItems">${visible.map(p=>`<div class="launchThumbCard">${p.images?.[0]?`<img src="${launchImage(p.images[0])}" alt="" loading="lazy" decoding="async" fetchpriority="low">`:'<span class="launchThumbBlank"></span>'}<b>${launchCanvasTitleHtml(p)}</b><strong>${esc(p.price)}</strong><small class="launchThumbFormat">${launchCanvasOdmSwatches(p)?'':esc(launchProductSpec(p).format)}</small><small>${launchCanvasOdmSwatches(p)?launchCanvasOdmSwatchHtml(launchCanvasOdmSwatches(p)):esc(launchDisplayedCardSize(p))}</small></div>`).join('')}${more?'<div class="launchThumbMore">更多商品</div>':''}</div><div class="launchThumbFooter">${esc(launchFooterText(g))}</div></div></div>`;}
+function launchThumb(g){const banner=g.images?.[0],items=g.items||[],cards=launchOdmCanvasRows(items.map((p,i)=>({p,i}))),visible=cards.slice(0,28).map(row=>row.p),more=cards.length>visible.length||g.itemCount>items.length;return `<div class="launchThumb" aria-hidden="true"><div class="launchThumbPage" style="--launch-main:${launchColor(g.mainColor)}"><div class="launchThumbHead"><img src="${window.jiwuImageURL(launchIcon)}" alt="" loading="lazy" decoding="async">${esc(g.name)}</div>${banner?`<img class="launchThumbBanner" src="${launchImage(banner)}" alt="" loading="lazy" decoding="async" fetchpriority="low">`:'<div class="launchThumbBanner"></div>'}<div class="launchThumbItems">${visible.map(p=>`<div class="launchThumbCard">${p.images?.[0]?`<img src="${launchImage(p.images[0])}" alt="" loading="lazy" decoding="async" fetchpriority="low">`:'<span class="launchThumbBlank"></span>'}<b>${launchCanvasTitleHtml(p)}</b><strong>${esc(p.price)}</strong><small class="launchThumbFormat">${esc(launchDisplayedCardFormat(p))}</small><small>${launchCanvasOdmSizeHtml(p)}</small></div>`).join('')}${more?'<div class="launchThumbMore">更多商品</div>':''}</div><div class="launchThumbFooter">${esc(launchFooterText(g))}</div></div></div>`;}
 const launchThumbObserver=new MutationObserver(records=>records.forEach(record=>record.addedNodes.forEach(node=>{if(!(node instanceof Element))return;const nested=node.querySelectorAll?[...node.querySelectorAll('img.launchThumbBanner')]:[],banners=[...(node.matches&&node.matches('img.launchThumbBanner')?[node]:[]),...nested];banners.forEach(img=>{img.loading='eager';img.fetchPriority='high';});})));launchThumbObserver.observe(document.getElementById('app'),{childList:true,subtree:true});
 function launchMark(){launchDirty=true;const b=document.getElementById('launchSave');if(b)b.textContent='SAVE *';document.querySelectorAll('[data-launch-save]').forEach(x=>x.textContent='SAVE *');}
 // Order and storefront cover changes stay in the editor until the user presses SAVE.
@@ -3703,7 +3723,7 @@ function launchRenderEditor(){
  const mobileTools=`<div class="launchMobileEditorTools">${mobileRows}${panelButtons?`<div class="launchPanelTabs">${panelButtons}</div>`:''}</div>`;
  const latestCanvasActions=`<button class="btn light" type="button" onclick="launchOpenProductList()">商品列表</button><button class="btn light" type="button" onclick="launchAllProducts()">商品資訊</button><button class="btn light" type="button" data-launch-card-columns onclick="launchCardColumns()">卡片</button><button class="btn light" type="button" onclick="launchAds()">廣告</button>${panelOrderButton}<button class="btn light" type="button" onclick="launchGrab()">抓抓</button>${launchWebsiteButton()}<button class="btn light launchMobileOnly" type="button" aria-label="復原上一步" onclick="launchUndo()">⬅︎</button><button class="btn light" type="button" aria-label="重新整理" onclick="launchRequestRefresh()">↻</button>${launchDraftBatchButton(g)||`<button class="btn" id="launchSave" type="button" onclick="launchSaveClick()">SAVE${launchDirty?' *':''}</button>`}`;
  const desktopControls=`<div class="launchZoomControls" aria-label="畫布工具">${isDraft?'<button type="button" aria-label="移除全部原價" onclick="launchHideAllCosts()">⛁</button>':''}<button type="button" aria-label="復原上一步" onclick="launchUndo()">⬅︎</button><button type="button" aria-label="放大畫布" onclick="launchAdjustZoom(.1)">＋</button><button type="button" aria-label="縮小畫布" onclick="launchAdjustZoom(-.1)">－</button></div>`;
- document.getElementById('app').innerHTML=`<section class="launchPage ${launchBusy?'launchBusy':''} ${g.status==='最新開團'?'launchLatestCanvas':''}">${isLatest?'':`<div class="launchTools launchPrimaryTools"><span class="launchRightTools">${desktopPrimary}</span></div>`}${isLatest?`<div class="launchTools launchLatestCanvasActions">${latestCanvasActions}</div>${panelTabs}`:`<div class="launchTools launchEditorTools launchDesktopEditorTools"><span class="launchEditorToolsLeft">${editActions}</span><span class="launchEditorToolsRight">${desktopSecondary}</span></div>${mobileTools}`}<div class="launchEditor"><div class="launchPaper" id="launchPaper" style="--launch-main:${launchColor(activePanel.mainColor||g.mainColor)}"><div class="launchHeading"><img src="${window.jiwuImageURL(launchIcon)}" alt="JIWU"><div id="launchTitleWrap" class="launchTitle"><button class="launchTitle" onclick="launchEditTitle()">${esc(launchCanvasDisplayTitle(g))}</button></div></div><div class="launchBanners">${banner?`<div class="launchBanner"><button class="launchBannerEdit" aria-label="修改首圖" onclick="launchBannerURLs()"><img src="${launchImage(banner)}" alt="開團 Banner" style="${launchBannerStyle(activePanel)}"></button><button class="launchBannerPosition" aria-label="調整首圖位置與大小" onclick="launchBannerPosition(event)">調整</button><button aria-label="移除 Banner" onclick="launchRemoveActiveBanner()">×</button></div>`:`<button class="launchBannerEmpty" onclick="launchBannerURLs()">貼上 Banner 網址</button>`}</div><div class="launchCards">${panelItems.map(({p,i})=>`<article class="launchProduct ${Number(p.scale||1)>=1.5?'launchResized':''}" data-launch-index="${i}" data-launch-product-id="${esc(p.id)}" tabindex="0" role="button" aria-label="編輯 ${esc(launchCanvasProductTitle(p))}" onclick="launchProductDialog(${i})" onkeydown="if(event.key==='Enter'&&event.target===this)launchProductDialog(${i})">${launchProductImageURL(p)?`<a class="launchProductPictures" data-launch-product-link="${i}" href="${esc(launchProductImageURL(p))}" target="_blank" rel="noopener noreferrer" aria-label="開啟 ${esc(launchCanvasProductTitle(p))} 商品網址" onclick="event.stopPropagation()">`:'<div class="launchProductPictures">'}${p.images.length?p.images.slice(0,1).map(u=>`<img data-launch-image-menu src="${launchImage(u)}" alt="${esc(launchCanvasProductTitle(p))}" decoding="async">`).join(''):'<span class="launchPlaceholder">商品圖片</span>'}${launchProductImageURL(p)?'</a>':'</div>'}<h3>${launchCanvasTitleHtml(p)}</h3><p class="launchCode">${esc(p.code)}</p><p><b>${esc(String(p.price||'').replace(/^\$/,''))}</b></p><p class="launchFormat">${launchCanvasOdmSwatches(p)?'':esc(launchProductSpec(p).format)}</p><p class="launchSize">${launchCanvasOdmSwatches(p)?launchCanvasOdmSwatchHtml(launchCanvasOdmSwatches(p)):esc(launchDisplayedCardSize(p))}</p></article>`).join('')}</div><button class="launchFooter" onclick="launchEditFooter()">官方LINE @jiwusales｜${esc(g.footer||'')}</button></div></div>${desktopControls}<p id="launchOverflowNote" class="launchHelp"></p><div id="launchNotice" class="launchNotice" role="status">${esc(launchMessage)}</div>${launchAvailabilityFooter()}</section>`;
+ document.getElementById('app').innerHTML=`<section class="launchPage ${launchBusy?'launchBusy':''} ${g.status==='最新開團'?'launchLatestCanvas':''}">${isLatest?'':`<div class="launchTools launchPrimaryTools"><span class="launchRightTools">${desktopPrimary}</span></div>`}${isLatest?`<div class="launchTools launchLatestCanvasActions">${latestCanvasActions}</div>${panelTabs}`:`<div class="launchTools launchEditorTools launchDesktopEditorTools"><span class="launchEditorToolsLeft">${editActions}</span><span class="launchEditorToolsRight">${desktopSecondary}</span></div>${mobileTools}`}<div class="launchEditor"><div class="launchPaper" id="launchPaper" style="--launch-main:${launchColor(activePanel.mainColor||g.mainColor)}"><div class="launchHeading"><img src="${window.jiwuImageURL(launchIcon)}" alt="JIWU"><div id="launchTitleWrap" class="launchTitle"><button class="launchTitle" onclick="launchEditTitle()">${esc(launchCanvasDisplayTitle(g))}</button></div></div><div class="launchBanners">${banner?`<div class="launchBanner"><button class="launchBannerEdit" aria-label="修改首圖" onclick="launchBannerURLs()"><img src="${launchImage(banner)}" alt="開團 Banner" style="${launchBannerStyle(activePanel)}"></button><button class="launchBannerPosition" aria-label="調整首圖位置與大小" onclick="launchBannerPosition(event)">調整</button><button aria-label="移除 Banner" onclick="launchRemoveActiveBanner()">×</button></div>`:`<button class="launchBannerEmpty" onclick="launchBannerURLs()">貼上 Banner 網址</button>`}</div><div class="launchCards">${panelItems.map(({p,i})=>`<article class="launchProduct ${Number(p.scale||1)>=1.5?'launchResized':''}" data-launch-index="${i}" data-launch-product-id="${esc(p.id)}" tabindex="0" role="button" aria-label="編輯 ${esc(launchCanvasProductTitle(p))}" onclick="launchProductDialog(${i})" onkeydown="if(event.key==='Enter'&&event.target===this)launchProductDialog(${i})">${launchProductImageURL(p)?`<a class="launchProductPictures" data-launch-product-link="${i}" href="${esc(launchProductImageURL(p))}" target="_blank" rel="noopener noreferrer" aria-label="開啟 ${esc(launchCanvasProductTitle(p))} 商品網址" onclick="event.stopPropagation()">`:'<div class="launchProductPictures">'}${p.images.length?p.images.slice(0,1).map(u=>`<img data-launch-image-menu src="${launchImage(u)}" alt="${esc(launchCanvasProductTitle(p))}" decoding="async">`).join(''):'<span class="launchPlaceholder">商品圖片</span>'}${launchProductImageURL(p)?'</a>':'</div>'}<h3>${launchCanvasTitleHtml(p)}</h3><p class="launchCode">${esc(p.code)}</p><p><b>${esc(String(p.price||'').replace(/^\$/,''))}</b></p><p class="launchFormat">${esc(launchDisplayedCardFormat(p))}</p><p class="launchSize">${launchCanvasOdmSizeHtml(p)}</p></article>`).join('')}</div><button class="launchFooter" onclick="launchEditFooter()">官方LINE @jiwusales｜${esc(g.footer||'')}</button></div></div>${desktopControls}<p id="launchOverflowNote" class="launchHelp"></p><div id="launchNotice" class="launchNotice" role="status">${esc(launchMessage)}</div>${launchAvailabilityFooter()}</section>`;
  const paper=document.getElementById('launchPaper');
  // Retain the same display item across fitting, image loads, and PNG rendering.
  paper.querySelectorAll('.launchProduct').forEach((card,n)=>{
@@ -3783,7 +3803,44 @@ function launchOpenProductList(){if(!launchCurrent||launchCurrent.status!=='最�
 
 function launchPanelOrder(){
  if(!launchCurrent||!['尚未上架','最新開團'].includes(launchCurrent.status)||launchBusy||!Array.isArray(launchCurrent.panels)||launchCurrent.panels.length<1)return;
- launchDialog(`<h2>畫布排序</h2><div class="launchPanelOrderList" role="list" aria-live="polite">${launchCurrent.panels.map((panel,index)=>{const hidden=launchCanvasHiddenPrints(index),count=launchOdmCanvasRows(launchCurrent.items.map((p,i)=>({p,i})).filter(({p})=>launchCanvasShown(p,index,hidden))).length;return `<div class="launchPanelOrderRow" role="listitem" data-launch-panel-order="${index}"><button type="button" class="launchPanelDragHandle" aria-label="拖曳交換畫布 ${launchPanelLabel(index)}" title="拖曳交換；也可用鍵盤上下鍵交換" onpointerdown="launchPanelDrag(event,${index})" onkeydown="launchPanelDragKey(event,${index})">☰</button>${panel.image?`<img class="launchPanelOrderPreview" draggable="false" src="${launchImage(panel.image)}" alt="畫布 ${launchPanelLabel(index)} Banner">`:'<span class="launchPanelOrderPreview">無首圖</span>'}<div class="launchPanelOrderLabel"><strong>${launchPanelLabel(index)}</strong><small>${count} 件商品${index===launchPanelIndex?' · 目前畫布':''}</small></div></div>`;}).join('')}</div><div class="launchTools"><button type="button" class="btn light" onclick="launchAddPanelFromOrder()">新增畫布</button><button type="button" class="btn" onclick="document.getElementById('launchDialog').close()">完成</button></div>`);
+ launchDialog(`<h2>畫布排序</h2><div class="launchPanelOrderList" role="list" aria-live="polite">${launchCurrent.panels.map((panel,index)=>{const hidden=launchCanvasHiddenPrints(index),count=launchOdmCanvasRows(launchCurrent.items.map((p,i)=>({p,i})).filter(({p})=>launchCanvasShown(p,index,hidden))).length;return `<div class="launchPanelOrderRow" role="listitem" data-launch-panel-order="${index}"><button type="button" class="launchPanelDragHandle" aria-label="拖曳交換畫布 ${launchPanelLabel(index)}" title="拖曳交換；也可用鍵盤上下鍵交換" onpointerdown="launchPanelDrag(event,${index})" onkeydown="launchPanelDragKey(event,${index})">☰</button>${panel.image?`<img class="launchPanelOrderPreview" draggable="false" src="${launchImage(panel.image)}" alt="畫布 ${launchPanelLabel(index)} Banner">`:'<span class="launchPanelOrderPreview">無首圖</span>'}<div class="launchPanelOrderLabel"><strong>${launchPanelLabel(index)}</strong><small>${count} 件商品${index===launchPanelIndex?' · 目前畫布':''}</small></div><div class="launchPanelOrderActions"><button type="button" class="btn launchPanelDeleteButton" aria-label="刪除畫布 ${launchPanelLabel(index)}" ${launchCurrent.panels.length<=1?'disabled title="至少保留一張畫布"':''} onclick="launchOpenPanelDelete(${index})">×</button></div></div>`;}).join('')}</div><div class="launchTools"><button type="button" class="btn light" onclick="launchAddPanelFromOrder()">新增畫布</button><button type="button" class="btn" onclick="document.getElementById('launchDialog').close()">完成</button></div>`);
+}
+function launchOpenPanelDelete(index){
+ const g=launchCurrent,panels=g?.panels||[];
+ if(!g||launchBusy||!['尚未上架','最新開團'].includes(g.status)||panels.length<2||!panels[index])return;
+ const panel=panels[index],ids=new Set(Array.isArray(panel.productIds)?panel.productIds:g.items.filter(item=>Number(item.panel||0)===index&&item.visible!==false).map(item=>item.id));
+ const count=g.items.filter(item=>ids.has(item.id)).length,destination=index?index-1:1;
+ launchDialog(`<h2>刪除畫布 ${launchPanelLabel(index)}？</h2><p class="launchPanelOrderHelp">${count?'這張畫布的商品會移到選定的畫布，商品本身不會刪除。':'只會移除這張畫布，不會刪除商品。'}</p>${count?`<label>商品移到 <select id="launchDeletePanelDestination">${panels.map((_,n)=>n===index?'':`<option value="${n}" ${n===destination?'selected':''}>畫布 ${launchPanelLabel(n)}</option>`).join('')}</select></label>`:''}<div class="launchTools"><button type="button" class="btn light" onclick="launchPanelOrder()">取消</button><button type="button" class="btn launchPanelDeleteButton" onclick="launchDeletePanel(${index},Number(document.getElementById('launchDeletePanelDestination')?.value??${destination}))">刪除畫布</button></div>`);
+}
+function launchDeletePanel(index,destination){
+ const g=launchCurrent,panels=g?.panels;
+ if(!g||launchBusy||!['尚未上架','最新開團'].includes(g.status)||!Array.isArray(panels)||panels.length<2||!Number.isInteger(index)||!Number.isInteger(destination)||index===destination||!panels[index]||!panels[destination])return;
+ launchPushUndo();
+ const from=panels[index],target=panels[destination];
+ const panelIds=(p,i)=>Array.isArray(p.productIds)?p.productIds:g.items.filter(item=>Number(item.panel||0)===i&&item.visible!==false).map(item=>item.id);
+ const sourceIds=panelIds(from,index),targetIds=panelIds(target,destination);
+ const visibleBefore=new Set([...(target.showSmallPrintIds||[]),...(from.showSmallPrintIds||[])]);
+ if(g.status==='尚未上架'){
+  const fromHidden=launchCanvasHiddenPrints(index),targetHidden=launchCanvasHiddenPrints(destination);
+  for(const pair of new Set(launchCatalogPrintPairs(g).values())){
+   const small=g.items[pair.peerIndex];if(small&&((sourceIds.includes(small.id)&&!fromHidden.has(small.id))||(targetIds.includes(small.id)&&!targetHidden.has(small.id))))visibleBefore.add(small.id);
+  }
+ }
+ const valid=new Set(g.items.map(item=>item.id));
+ target.productIds=[...new Set([...targetIds,...sourceIds])].filter(id=>valid.has(id));
+ if(visibleBefore.size)target.showSmallPrintIds=[...visibleBefore].filter(id=>target.productIds.includes(id));
+ panels.forEach((p,i)=>{if(!Object.hasOwn(p,'adTitle'))p.adTitle=launchCanvasTitle(g,i);});
+ const shift=i=>i>index?i-1:i;
+ panels.splice(index,1);
+ if(Array.isArray(g.ads)&&g.ads.length>index)g.ads.splice(index,1);
+ for(const item of g.items){
+  const i=Number(item.panel||0);
+  item.panel=i===index?shift(destination):(Number.isInteger(i)&&i>=0&&i<=panels.length?shift(i):0);
+ }
+ launchPanelIndex=shift(launchPanelIndex===index?destination:launchPanelIndex);
+ g.images=panels.map(panel=>panel.image||'').filter(Boolean);
+ if(index===0){g.canvasTitle=String(panels[0].adTitle||'');g.adName=g.canvasTitle||g.name;}
+ launchMark();launchRenderEditor();launchPanelOrder();
 }
 function launchSwapPanels(from,to){
  const g=launchCurrent;
@@ -4207,9 +4264,10 @@ function launchApplyCardPresentation(){
   const size=card.querySelector('.launchSize'),odmColors=launchCanvasOdmSwatches(item),colors=odmColors??launchProductColors(item);
   if(size){
    const sizeText=launchDisplayedCardSize(item);
-   size.innerHTML=odmColors?launchCanvasOdmSwatchHtml(odmColors):colors.length?`<span class="launchColorSwatches" aria-label="${esc(colors.join('、'))}">${colors.map(color=>`<i class="launchColorSwatch" style="background-color:${color};border:${launchCanvasSwatchBorder([color])}"></i>`).join('')}</span>`+((/ø/i.test(sizeText)||jiwuLaunchSizeDescription(sizeText))?' '+esc(sizeText):''):esc(sizeText);
+   const swatches=odmColors?launchCanvasOdmSwatchHtml(odmColors):colors.length?`<span class="launchColorSwatches" aria-label="${esc(colors.join('、'))}">${colors.map(color=>`<i class="launchColorSwatch" style="background-color:${color};border:${launchCanvasSwatchBorder([color])}"></i>`).join('')}</span>`:'';
+   size.innerHTML=swatches+(sizeText?(swatches?' ':'')+esc(sizeText):'');
   }
-  const format=card.querySelector('.launchFormat');if(format)format.textContent=odmColors?(odmColors.length?'':launchOdmCardSizes(item)):/單抽|单抽|抱盒|BOX/i.test(launchVariantFormat(item))?'':launchProductSpec(item).format;
+  const format=card.querySelector('.launchFormat');if(format){format.textContent=launchDisplayedCardFormat(item);if(size)size.after(format);}
  });
  const footer=document.querySelector('.launchFooter');if(footer)footer.textContent=launchFooterText(launchCurrent);
 
