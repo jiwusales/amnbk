@@ -5252,7 +5252,16 @@ function launchTalkingBindPhotoRows(form){
   urlField.style.cssText='box-sizing:border-box;width:100%!important;min-width:0!important;max-width:none!important;margin:0!important';
   field.placeholder=state.colors.length===1?'顏色名稱或 #色碼（選填）':color?'顏色名稱＋色碼': '自訂顏色名稱或 #色碼（選填）';
   field.setAttribute('aria-label',color?color+' 顏色與色碼':'這張圖片的顏色與色碼');
+  if(state.manualOnly&&row.dataset.manualColorImage&&row.dataset.manualColorImage!==url&&state.drafts.has(row.dataset.manualColorImage)&&!state.drafts.has(url)){
+   state.drafts.set(url,state.drafts.get(row.dataset.manualColorImage));
+  }
+  if(state.manualOnly&&url)row.dataset.manualColorImage=url;
   if(document.activeElement!==field)field.value=state.drafts.get(color||url)??state.drafts.get(url)??state.defaults.get(color)??'';
+  if(state.manualOnly){
+   field.placeholder='顏色／花色名稱＋色碼（格紋可不填色碼）';
+   launchManualPhotoSwatch(row,field,url);
+   field.oninput=()=>launchManualPhotoSwatch(row,field,launchSafeURL(urlField.value));
+  }
   if(!field.dataset.manual)field.dataset.initialColor=field.value;
  }
 }
@@ -18436,6 +18445,26 @@ function launchCatalogPaintVariantImage(card,index,imageIndex=0){
  if(item)card.querySelector('.inventoryImageWrap').innerHTML=launchCatalogProductImage(item,index,single,singleIndex,imageIndex);
 }
 // Colour covers are a display preference. Never reorder photos or rewrite variant data.
+function launchManualPhotoSwatch(row,field,url){
+ const wrap=field.parentElement;let chip=wrap.querySelector('[data-manual-photo-chip]');
+ if(!chip){
+  chip=document.createElement('span');chip.dataset.manualPhotoChip='';chip.className='launchPhotoSwatch';chip.setAttribute('aria-hidden','true');
+  chip.style.cssText='position:absolute;bottom:5px;right:7px;width:22px;height:22px;border-radius:6px;pointer-events:none';
+  wrap.style.position='relative';wrap.append(chip);field.style.setProperty('padding-right','35px','important');
+ }
+ const raw=field.value.trim(),hex=raw.startsWith('#')?launchTalkingColorHex(raw):launchTalkingParsePhotoColor(raw,'',true)?.hex;
+ chip.replaceChildren();chip.hidden=!raw;chip.style.background='';
+ if(hex){
+  const a=hex.split('+');chip.style.background=a.length===2?'linear-gradient(45deg,'+a[0]+' 50%,'+a[1]+' 50%)':hex;
+ }else if(url&&raw){
+  const image=document.createElement('img');image.alt='';image.loading='lazy';image.src=launchImage(url);chip.append(image);
+ }
+}
+function launchManualPhotoLinked(item){
+ const images=(item.images||[]).map(launchSafeURL),formats=String(item.format||'').split(/[、,，;；/／\s]+/).filter(Boolean);
+ const names=new Map((item.manualPhotoColors||[]).map(v=>[launchSafeURL(v.image),v.name]));
+ return !item.apparelOptions&&images.length>1&&images.length===formats.length&&images.every((image,i)=>image&&names.get(image)===formats[i]);
+}
 function launchManualPhotoFields(form,item){
  const tools=form.querySelector('.launchProductImageTools');
  if(!tools||form.jiwuDrawEdit||form.jiwuLegacyOdm)return;
@@ -18443,13 +18472,21 @@ function launchManualPhotoFields(form,item){
  button.type='button';button.className='btn light';button.textContent='照片顏色';
  button.dataset.catalogPhotoColors='';
  const drafts=new Map((item.manualPhotoColors||[]).map(v=>[v.image,[v.name,v.hex].filter(Boolean).join(' ')]));
- form.jiwuManualColors={manualOnly:true,enabled:drafts.size>0,colors:[],mapping:new Map(),defaults:new Map(),drafts,recoveredPhotos:new Map()};
- button.onclick=()=>{
+ const linkedFormats=launchManualPhotoLinked(item);
+ form.jiwuManualColors={manualOnly:true,enabled:drafts.size>0,linkedFormats,colors:[],mapping:new Map(),defaults:new Map(),drafts,recoveredPhotos:new Map()};
+ const open=focus=>{
   form.jiwuManualColors.enabled=true;button.hidden=true;
   form.jiwuTalkingPhotoColors=form.jiwuManualColors;launchTalkingBindPhotoRows(form);
-  form.querySelector('input[data-talking-photo-color]')?.focus();
+  if(focus)form.querySelector('input[data-talking-photo-color]')?.focus();
  };
+ button.onclick=()=>open(true);
  tools.querySelector('small')?.before(button);
+ if(drafts.size)open(false);
+ if(linkedFormats){
+  const label=form.querySelector('.launchProductFormat');if(label)label.style.display='none';
+  const hint=document.createElement('small');hint.textContent='顏色／花色填在每張圖片網址下，將依順序成為選款。格紋不填色碼，會用圖片當色標。';
+  tools.before(hint);
+ }
 }
 function launchReadManualColors(product,form){
  const state=form.jiwuManualColors;
@@ -18463,6 +18500,14 @@ function launchReadManualColors(product,form){
   const data=hex?{name:'',hex}:launchTalkingParsePhotoColor(value,'',true);
   if(!data||data.name.length>80){alert('請填寫顏色名稱或有效色碼，例如 淡粉 #ddb4ac');field.focus();return false;}
   photos.set(image,{image,...data});
+ }
+ if(state.linkedFormats){
+  const images=launchSplitProductImages(product.images).map(launchSafeURL);
+  const names=images.map(image=>String(photos.get(image)?.name||'').trim());
+  if(names.length!==photos.size||names.some(name=>!name||/[、,，;；/／\s]/.test(name))||new Set(names).size!==names.length){
+   alert('每張圖片請填一個不重複的顏色或花色名稱，不用空格或分隔符。');return false;
+  }
+  product.format=names.join('、');
  }
  product.manualPhotoColors=[...photos.values()];
  return true;
@@ -18667,7 +18712,7 @@ function launchCatalogCardHTML(group,entry,position,index=launchLegacyCoverIndex
   const sizes=peer?[]:launchCatalogClothingSizes(display);
   const hasSizes=sizes.length>1;
   const size=legacyRow?.size||(sizes.includes(previousSize)?previousSize:sizes.includes(p.catalogCover?.size)?p.catalogCover.size:sizes[0]);
-  const formats=peer||hasSizes||entry.odm?[]:launchCatalogFormatOptions(p);
+  const formats=peer||hasSizes||entry.odm||launchManualPhotoLinked(p)?[]:launchCatalogFormatOptions(p);
   const choice=legacyRow||launchCatalogOdmChoice(p,size,previousColor);
   const view=entry.odm?{...p,name:display.name}:launchCatalogOdmProduct(p,choice);
   const selected=entry.odm&&launchCanvasSelectionApplies(p)?entry.indices.some(i=>launchIsProductSelected(group.items[i])):launchIsProductSelected(p)||!!partner&&launchIsProductSelected(partner);
