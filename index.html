@@ -1657,6 +1657,10 @@ body[data-page="purchase"] #purchaseHeaderActions{display:flex}
 :is(#launchDialog,.launchProductListPage) .launchCatalogCard :is(.launchListKind,.launchStockToggle){font:8px/11px Arial;color:#777;border:1px solid #aaa;border-radius:999px;background:transparent;padding:1px 5px;margin:0;min-width:0;width:auto;max-width:40%;height:auto;appearance:none;text-align:center}
 :is(#launchDialog,.launchProductListPage) .launchCatalogCard .launchStockToggle.isShortage{color:#fff;border-color:#d9544d;background:#d9544d}
 .launchCatalogCard.launchSortTarget{outline:2px solid #617aa6;outline-offset:1px}
+#launchDialog .launchAllGrid.launchCatalogGrid:has(>[data-launch-card-span="2"],>[data-launch-card-span="3"]){align-items:start}
+#launchDialog .launchCatalogGrid>[data-launch-card-span="2"]{grid-column-end:span 2}
+#launchDialog .launchCatalogGrid>[data-launch-card-span="3"]{grid-column-end:span 3}
+#launchDialog .launchCatalogGrid>:is([data-launch-card-span="2"],[data-launch-card-span="3"]) .inventoryProductImage{max-width:min(100%,130px)}
 @media(max-width:850px){
 :is(#launchDialog,.launchProductListPage) .launchAllGrid.launchCatalogGrid{grid-template-columns:repeat(auto-fill,minmax(min(112px,calc((100% - 15px)/4)),1fr));gap:5px}
 :is(#launchDialog,.launchProductListPage) .launchAllItem.launchCatalogCard{padding:4px 3px}
@@ -5259,8 +5263,8 @@ function launchTalkingBindPhotoRows(form){
   if(document.activeElement!==field)field.value=state.drafts.get(color||url)??state.drafts.get(url)??state.defaults.get(color)??'';
   if(state.manualOnly){
    field.placeholder='顏色／花色名稱＋色碼（格紋可不填色碼）';
-   launchManualPhotoSwatch(row,field,url);
-   field.oninput=()=>launchManualPhotoSwatch(row,field,launchSafeURL(urlField.value));
+   launchManualPhotoSwatch(row,field);
+   field.oninput=()=>launchManualPhotoSwatch(row,field);
   }
   if(!field.dataset.manual)field.dataset.initialColor=field.value;
  }
@@ -18445,20 +18449,52 @@ function launchCatalogPaintVariantImage(card,index,imageIndex=0){
  if(item)card.querySelector('.inventoryImageWrap').innerHTML=launchCatalogProductImage(item,index,single,singleIndex,imageIndex);
 }
 // Colour covers are a display preference. Never reorder photos or rewrite variant data.
-function launchManualPhotoSwatch(row,field,url){
+// Visual samples are generated from the label, never from a product photograph.
+function launchFabricSwatch(label,hex=''){
+ const name=String(label??'').normalize('NFKC').trim();
+ const mode=/千鳥|千鸟|houndstooth|ハウンドトゥース/i.test(name)?'houndstooth':
+  /點點|点点|波點|波点|圓點|圆点|水玉|ドット|polka\s*dot/i.test(name)?'dots':
+  /格紋|格纹|格子|千鳥?格|チェック|gingham|plaid/i.test(name)?'check':'';
+ if(!mode)return null;
+ const explicit=launchTalkingColorHex(hex).split('+').filter(Boolean);
+ const grayscale=/黑灰|灰黑|黑底|黑色|炭黑|深黑/i.test(name);
+ const white=/黑白|白黑|白底|白色|純白/i.test(name)&&!/米白/.test(name);
+ const palette=grayscale?['#373539','#A9A5AB','#716D73']:white?['#F5F3EE','#2B2828','#9F9892']:
+  /粉/.test(name)?['#F7DEDA','#AB696D','#DBA1A1']:/藍|蓝/.test(name)?['#E0E7EC','#41566D','#8FA3B3']:
+  /綠|绿/.test(name)?['#DCE0D1','#59614C','#A6AF94']:/紅|红/.test(name)?['#F1D9D5','#924840','#C18678']:
+  /棕|咖|焦糖/.test(name)?['#E4D2C0','#795A46','#B79A83']:['#F2E8D6','#967C60','#C7B397'];
+ let [base,ink,cross]=palette;
+ if(explicit.length){
+  base=explicit[0];
+  if(explicit.length===2)ink=explicit[1];
+  else{
+   let v=base.slice(1);
+   if(v.length===3)v=[...v].map(c=>c+c).join('');
+   const rgb=[0,2,4].map(i=>parseInt(v.slice(i,i+2),16));
+   ink=(rgb[0]*.2126+rgb[1]*.7152+rgb[2]*.0722)>145?'#3B3535':'#F3EBDD';
+  }
+  cross=ink;
+ }
+ // A single repeat tile naturally scales into both a 12px colour dot and the 22px photo-edit chip.
+ const svg=mode==='houndstooth'?
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path fill="'+ink+'" d="M0 0H6V3L9 0H12L8 4V7L12 3V6L9 9V12H6V9L3 12H0L4 8V5L0 9V6L3 3H0Z"/></svg>':
+  mode==='dots'?'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><circle cx="2" cy="2" r="1.2" fill="'+ink+'"/><circle cx="6" cy="6" r="1.2" fill="'+ink+'"/></svg>':
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><path fill="'+ink+'" opacity=".53" d="M0 0H8V3H0ZM0 0H3V8H0Z"/><path fill="'+cross+'" d="M0 0H3V3H0Z"/><path fill="'+ink+'" opacity=".21" d="M6 0H7V8H6ZM0 6H8V7H0Z"/></svg>';
+ return {mode,base,background:'url("data:image/svg+xml,'+encodeURIComponent(svg)+'") 50% 50% / '+(mode==='houndstooth'?'9px':'8px')+' repeat '+base};
+}
+function launchManualPhotoSwatch(row,field){
  const wrap=field.parentElement;let chip=wrap.querySelector('[data-manual-photo-chip]');
  if(!chip){
   chip=document.createElement('span');chip.dataset.manualPhotoChip='';chip.className='launchPhotoSwatch';chip.setAttribute('aria-hidden','true');
-  chip.style.cssText='position:absolute;bottom:5px;right:7px;width:22px;height:22px;border-radius:6px;pointer-events:none';
   wrap.style.position='relative';wrap.append(chip);field.style.setProperty('padding-right','35px','important');
  }
- const raw=field.value.trim(),hex=raw.startsWith('#')?launchTalkingColorHex(raw):launchTalkingParsePhotoColor(raw,'',true)?.hex;
- chip.replaceChildren();chip.hidden=!raw;chip.style.background='';
- if(hex){
-  const a=hex.split('+');chip.style.background=a.length===2?'linear-gradient(45deg,'+a[0]+' 50%,'+a[1]+' 50%)':hex;
- }else if(url&&raw){
-  const image=document.createElement('img');image.alt='';image.loading='lazy';image.src=launchImage(url);chip.append(image);
- }
+ const raw=field.value.trim(),parsed=launchTalkingParsePhotoColor(raw,'',true);
+ const hex=raw.startsWith('#')?launchTalkingColorHex(raw):parsed?.hex||'';
+ const fabric=launchFabricSwatch(parsed?.name||raw,hex),parts=hex.split('+');
+ chip.replaceChildren();chip.hidden=!raw;
+ if(fabric)chip.dataset.fabricSwatch=fabric.mode;else delete chip.dataset.fabricSwatch;
+ chip.style.background=fabric?.background||(hex?(parts.length===2?'linear-gradient(45deg,'+parts[0]+' 50%,'+parts[1]+' 50%)':hex):'#f4efea');
+ chip.style.borderColor=fabric||!hex||launchCanvasSwatchBorder(parts)!=='0'?'#d3c9c3':'transparent';
 }
 function launchManualPhotoLinked(item){
  const images=(item.images||[]).map(launchSafeURL),formats=String(item.format||'').split(/[、,，;；/／\s]+/).filter(Boolean);
@@ -18484,7 +18520,7 @@ function launchManualPhotoFields(form,item){
  if(drafts.size)open(false);
  if(linkedFormats){
   const label=form.querySelector('.launchProductFormat');if(label)label.style.display='none';
-  const hint=document.createElement('small');hint.textContent='顏色／花色填在每張圖片網址下，將依順序成為選款。格紋不填色碼，會用圖片當色標。';
+  const hint=document.createElement('small');hint.textContent='顏色／花色填在每張圖片網址下，將依順序成為選款。格紋或點點不填色碼時，會顯示對應的花色示意。';
   tools.before(hint);
  }
 }
@@ -18569,7 +18605,9 @@ function launchCatalogOdmColors(item,selected,index){
   // A caption without a colour code can still select its own photo.
   const photo=row?.photo||rows.find(v=>v.color===color&&v.photo)?.photo;
   const selectable=!!(row?.variantId&&jiwuSeparatePrices(item));
-  const content=selectable&&!photo&&!hex?label:hex?'<i aria-hidden="true" style="background:'+bg+';border:'+launchCanvasSwatchBorder(parts)+'"></i>':
+  const fabric=launchFabricSwatch(style.label,hex);
+  const content=fabric?'<i aria-hidden="true" class="launchPhotoSwatch" data-fabric-swatch="'+fabric.mode+'" style="background:'+esc(fabric.background)+'"></i>':
+   selectable&&!photo&&!hex?label:hex?'<i aria-hidden="true" style="background:'+bg+';border:'+launchCanvasSwatchBorder(parts)+'"></i>':
    '<i aria-hidden="true" class="launchPhotoSwatch">'+(photo?'<img src="'+esc(launchImage(photo))+'" alt="" loading="lazy" draggable="false">':'')+'</i>';
   return '<button type="button" class="launchCatalogVariant" data-odm-color="'+esc(color)+'" aria-pressed="'+(color===selected.color)+'" aria-label="'+label+'" '+(row?.photo||selectable?'':'disabled ')+'onpointerdown="launchHoldCatalogPriceFocus(event)" onclick="launchChooseCatalogCover('+index+',this)">'+content+'</button>';
  }).join('')+'</div>';
@@ -18703,6 +18741,12 @@ function launchCatalogSwitchPrint(button){
  card.outerHTML=launchCatalogCardHTML(group,entry,Number(card.dataset.launchCatalogPosition),index,size,color);
  launchPaintCatalogSuggestedPrices();
 }
+function launchCatalogCardSpan(display,formats,sizes,choice,hasPeer){
+ if(hasPeer)return 1;
+ const colors=choice?new Set(launchCatalogColorRows(display).map(row=>row.color).filter(Boolean)).size:0;
+ const options=Math.max(formats.length,sizes.length,colors);
+ return options>=24?3:options>=12?2:1;
+}
 function launchCatalogCardHTML(group,entry,position,index=launchLegacyCoverIndex(group,entry),previousSize='',previousColor=''){
   const {printTitle}=entry;
   const peerIndex=entry.odm?-1:index===entry.index?entry.peerIndex:entry.index;
@@ -18714,11 +18758,12 @@ function launchCatalogCardHTML(group,entry,position,index=launchLegacyCoverIndex
   const size=legacyRow?.size||(sizes.includes(previousSize)?previousSize:sizes.includes(p.catalogCover?.size)?p.catalogCover.size:sizes[0]);
   const formats=peer||hasSizes||entry.odm||launchManualPhotoLinked(p)?[]:launchCatalogFormatOptions(p);
   const choice=legacyRow||launchCatalogOdmChoice(p,size,previousColor);
+  const span=launchCatalogCardSpan(display,formats,sizes,choice,peer);
   const view=entry.odm?{...p,name:display.name}:launchCatalogOdmProduct(p,choice);
   const selected=entry.odm&&launchCanvasSelectionApplies(p)?entry.indices.some(i=>launchIsProductSelected(group.items[i])):launchIsProductSelected(p)||!!partner&&launchIsProductSelected(partner);
   const name=esc(launchDisplayName(display));
   const availabilityClass=launchAvailabilityChangeClass(p)+(entry.odm?' launchLegacyOdm':'');
-  return `<article class="launchAllItem inventoryCard launchCatalogCard${print?' launchCatalogPrintCard':''}${peer?' launchCatalogDrawCard':hasSizes?' launchCatalogSizeCard':formats.length?' launchCatalogFormatCard':''}${availabilityClass}" data-launch-sort-index="${index}" data-launch-product-id="${esc(p.id)}" data-launch-catalog-position="${position}" ondragstart="return false" onpointerdown="launchCatalogPointer(event,${position})" ontouchstart="launchCatalogTouch(event,${position})">
+  return `<article class="launchAllItem inventoryCard launchCatalogCard${print?' launchCatalogPrintCard':''}${peer?' launchCatalogDrawCard':hasSizes?' launchCatalogSizeCard':formats.length?' launchCatalogFormatCard':''}${availabilityClass}" data-launch-sort-index="${index}" data-launch-product-id="${esc(p.id)}" data-launch-catalog-position="${position}" data-launch-card-span="${span}" ondragstart="return false" onpointerdown="launchCatalogPointer(event,${position})" ontouchstart="launchCatalogTouch(event,${position})">
    ${p.isDraft&&launchCanvasSelectionApplies(p)?`<input class="launchDraftCanvasToggle" type="checkbox" data-launch-product-select="${index}" aria-label="顯示於畫布 ${name}" title="顯示於目前畫布" ${selected?'checked':''} onchange="launchSetProductVisible(${index},this.checked,${peerIndex})">`:`<input hidden data-launch-product-select="${index}" type="checkbox" ${selected?'checked':''}>
    <button class="launchCatalogSelect" type="button" aria-label="選取 ${name}" aria-pressed="${selected}" onclick="launchCatalogSelect(${index},${peerIndex})" onkeydown="launchCatalogSortKey(event,${position})"></button>`}
    ${p.isDraft?'<span class="launchProductDraftBadge">草稿</span>':''}
@@ -18754,7 +18799,8 @@ function launchCatalogSelect(index,peerIndex=-1){
 function launchCatalogSyncSelection(){document.querySelectorAll('.launchCatalogCard').forEach(card=>{const input=card.querySelector('[data-launch-product-select]');card.querySelector('.launchCatalogSelect')?.setAttribute('aria-pressed',!!input?.checked);});}
 function launchCatalogDragSession(card,index,x,y){
  const host=card.closest('dialog')||card.closest('.launchProductListPage');let target=index,frame,done=false;
- const locate=()=>{let best=Infinity;host.querySelectorAll('[data-launch-catalog-position]').forEach(row=>{const r=row.getBoundingClientRect(),d=Math.hypot(x-(r.left+r.right)/2,y-(r.top+r.bottom)/2);if(d<best){best=d;target=Number(row.dataset.launchCatalogPosition);}});host.querySelectorAll('[data-launch-catalog-position]').forEach(row=>row.classList.toggle('launchSortTarget',Number(row.dataset.launchCatalogPosition)===target));};
+ const locate=()=>{let best=Infinity;const wide=host.id==='launchDialog'&&host.querySelector('[data-launch-card-span="2"],[data-launch-card-span="3"]');host.querySelectorAll('[data-launch-catalog-position]').forEach(row=>{const r=row.getBoundingClientRect(),xGap=Math.max(r.left-x,0,x-r.right),yGap=Math.max(r.top-y,0,y-r.bottom);
+ const d=wide?Math.hypot(xGap,yGap):Math.hypot(x-(r.left+r.right)/2,y-(r.top+r.bottom)/2);if(d<best){best=d;target=Number(row.dataset.launchCatalogPosition);}});host.querySelectorAll('[data-launch-catalog-position]').forEach(row=>row.classList.toggle('launchSortTarget',Number(row.dataset.launchCatalogPosition)===target));};
  const tick=()=>{const page=host.classList.contains('launchProductListPage'),r=page?{top:0,bottom:innerHeight}:host.getBoundingClientRect(),scroll=page?document.scrollingElement:host;if(y<r.top+50)scroll.scrollTop-=10;else if(y>r.bottom-50)scroll.scrollTop+=10;locate();frame=requestAnimationFrame(tick);};
  card.classList.add('launchDragging');frame=requestAnimationFrame(tick);
  return {move(nx,ny){x=nx;y=ny;locate();},finish(cancel){if(done)return;done=true;cancelAnimationFrame(frame);card.classList.remove('launchDragging');host.querySelectorAll('.launchSortTarget').forEach(e=>e.classList.remove('launchSortTarget'));window.launchCatalogSuppressClick=performance.now()+400;if(!cancel&&target!==index)launchAllMove(index,target,false,launchCatalogEntries(launchCurrent));}};
@@ -18791,7 +18837,10 @@ function launchCatalogTouch(e,index){
    const size=()=>{
     const card=grid.querySelector('.launchCatalogCard');
     if(!card||!grid.clientWidth)return;
-    const h=Math.max(1,Math.round(card.getBoundingClientRect().width/.65-(matchMedia('(max-width:850px)').matches?22:26)));
+    const columns=getComputedStyle(grid).gridTemplateColumns;
+    const firstTrack=columns.match(/^([0-9.]+)px(?:\s|$)/);
+    const base=grid.closest('#launchDialog')&&firstTrack?Number(firstTrack[1]):card.getBoundingClientRect().width;
+    const h=Math.max(1,Math.round(base/.65-(matchMedia('(max-width:850px)').matches?22:26)));
     grid.style.setProperty('--inventory-card-height',h+'px');
    };
    new ResizeObserver(size).observe(grid);
@@ -19133,6 +19182,10 @@ body:has(.launchCatalogCard :is([data-launch-clothing-size],[data-odm-color]):ac
  .launchDialog .launchDrawEditVariant{gap:8px;padding:8px}
  .launchDialog .launchProductFields .launchDrawEditVariant input{padding-inline:8px}
 }
+</style>
+<style id="jiwu-photo-pattern-chips">
+#launchDialog [data-manual-photo-chip]{position:absolute;bottom:5px;right:7px;width:22px;height:22px;box-sizing:border-box;border:1px solid transparent;border-radius:6px;overflow:hidden;pointer-events:none}
+#launchDialog [data-manual-photo-chip][hidden]{display:none!important}
 </style>
 <style id="launch-catalog-print-pairs-20261212">
 .launchOdmColors{display:flex;justify-content:center;align-items:center;flex-wrap:wrap;width:100%;gap:2px;margin:4px 0}
