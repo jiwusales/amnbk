@@ -18458,17 +18458,35 @@ function launchBindMatrixPhotoRows(form,box){
   if(row.jiwuMatrixPhoto)continue;
   const wrap=launchPhotoFormatWrap(row,urlField);
   const inputs={key:current};
-  const make=(type,label,value)=>{
+  const make=(type,label,value,host=wrap)=>{
    const field=document.createElement('input');field.type='text';field.value=state.values.get(current)?.[type]??value;
    field.setAttribute('aria-label',current+' '+label);
    field.dataset[type]='';
    field.style.cssText='box-sizing:border-box;display:block!important;width:100%!important;min-width:0!important;max-width:none!important;margin:0!important';
    field.addEventListener('input',()=>{state.status.hidden=true;const value=state.values.get(current)||{};value[type]=field.value;state.values.set(current,value);});
-   wrap.append(field);
+   host.append(field);
    return field;
   };
   urlField.style.cssText='box-sizing:border-box;width:100%!important;min-width:0!important;max-width:none!important;margin:0!important';
-  inputs.color=make('launchEditMatrixColor','顏色',current);
+  const colorBox=document.createElement('div');
+  colorBox.style.cssText='display:block;position:relative;min-width:0;width:100%';
+  wrap.append(colorBox);
+  const saved=state.photos.find(entry=>launchMatrixPhotoColor(entry)===current);
+  const hex=launchTalkingColorHex(saved?.hex);
+  inputs.color=make('launchEditMatrixColor','顏色與色碼',[current,hex].filter(Boolean).join(' '),colorBox);
+  inputs.color.placeholder='顏色名稱＋色碼（選填）';
+  const paint=()=>{
+   launchManualPhotoSwatch(row,inputs.color);
+   const chip=colorBox.querySelector('[data-manual-photo-chip]');
+   const parsed=launchTalkingParsePhotoColor(inputs.color.value,current,false);
+   if(!chip)return;
+   chip.hidden=!parsed?.hex&&!chip.dataset.fabricSwatch;
+   if(parsed?.hex){
+    const parts=parsed.hex.split('+');
+    chip.style.background=parts.length===2?'linear-gradient(45deg,'+parts[0]+' 50%,'+parts[1]+' 50%)':parsed.hex;
+   }
+  };
+  inputs.color.addEventListener('input',paint);paint();
   inputs.styles=make('launchEditMatrixStyle','款式',state.matrix.get(current).map(row=>row.style).join('、'));
   row.jiwuMatrixPhoto=inputs;
  }
@@ -18481,14 +18499,16 @@ function launchReadMatrixColors(product,form){
  for(const row of form.querySelectorAll('.launchProductImageRow')){
   const meta=row.jiwuMatrixPhoto;
   if(!meta)continue;
-  const color=meta.color.value.trim(),url=launchSafeURL(row.querySelector('[data-product-image-url]')?.value);
+  const input=meta.color.value.trim(),parsed=input?launchTalkingParsePhotoColor(input,meta.key,false):null;
+  const color=parsed?.name||'',url=launchSafeURL(row.querySelector('[data-product-image-url]')?.value);
+  if(input.includes('#')&&!parsed)return show('請填有效色碼，例如「黑色 #252321」。',meta.color);
   const styles=meta.styles.value.split(/[、,，;；\n]/u).map(v=>v.trim());
   const prior=matrix.get(meta.key);
   if(!color||color.length>20||/[、,，;；/／・·]/u.test(color))return show('請填一個有效的顏色名稱。',meta.color);
   if(styles.length!==prior.length||styles.some(style=>!style||style.length>35||/[／/・·]/u.test(style)))return show('請保留 '+prior.length+' 個款式，以「、」分開。',meta.styles);
   if(new Set(styles.map(name=>name.normalize('NFKC').toLowerCase())).size!==styles.length)return show('同一顏色的款式不能重複。',meta.styles);
   edits.set(meta.key,{color,styles,meta});
-  if(url)linked.set(url,{image:url,name:'配色：'+color,hex:''});
+  if(url)linked.set(url,{image:url,name:'配色：'+color,hex:parsed?.hex||''});
  }
  const colorNames=[...matrix.keys()].map(key=>edits.get(key)?.color??key);
  if(new Set(colorNames.map(v=>v.normalize('NFKC').toLowerCase())).size!==colorNames.length)return show('顏色名稱不能重複。',[...edits.values()].at(-1)?.meta.color);
