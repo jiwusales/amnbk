@@ -19470,6 +19470,30 @@ body:has(.launchCatalogCard :is([data-launch-clothing-size],[data-odm-color]):ac
  outline:2px solid var(--main);outline-offset:1px;
 }
 </style>
+<style id="jiwu-neutral-focus">
+/* Neutral focus styling replaces the browser's blue ring. Keep keyboard cues. */
+html{-webkit-tap-highlight-color:transparent}
+body :is(button,input,select,textarea,a,[tabindex],[contenteditable],summary):focus-visible{
+ outline:2px solid #806b56!important;
+ outline-offset:2px;
+}
+body :is(button,input,select,textarea,a,[tabindex],[contenteditable],summary):focus:not(:focus-visible){
+ outline:none!important;
+}
+body :is(input,textarea,select):focus{
+ box-shadow:none!important;
+ border-color:#a68c73;
+}
+body :is(dialog,h1,h2,h3,h4,h5,h6,[role="heading"],[tabindex="-1"]):focus,
+body :is(.paymentCardIcon,#paymentCardGear,#paymentAccountsClose,#paymentReceiptClose):focus{
+ outline:none!important;box-shadow:none!important;
+}
+body :is(.paymentCardIcon,#paymentCardGear,#paymentAccountsClose,#paymentReceiptClose):focus-visible{
+ color:#3d332a;
+ box-shadow:inset 0 -2px 0 #806b56!important;
+}
+
+</style>
 <script id="jiwu-payment-cards">
 (()=>{
  const $=id=>document.getElementById(id);
@@ -19503,7 +19527,11 @@ body:has(.launchCatalogCard :is([data-launch-clothing-size],[data-odm-color]):ac
   .paymentCardRows{margin:8px 0}.paymentCardRow{position:relative;overflow:hidden;border-bottom:1px solid #eee8e2;min-height:46px}
   .paymentCardAccountSurface{position:relative;display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:46px;background:#fff;touch-action:pan-y;transition:transform .16s ease;transform:translateX(var(--paymentSwipe,0px))}
   .paymentCardAccountDelete{position:absolute;right:0;top:0;bottom:0;width:70px;padding:0;border:0;background:#cf484d;color:#fff;font:inherit;cursor:pointer}
-  .paymentCardRow.isDragging .paymentCardAccountSurface{transition:none;user-select:none}.paymentCardAccountSurface>div{min-width:0;overflow-wrap:anywhere}
+  .paymentCardAccountSurface{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+  .paymentCardRow.isDragging .paymentCardAccountSurface{transition:none}
+  .paymentCardRow.isReordering{z-index:1;box-shadow:0 2px 6px #0002;border-radius:7px}
+  .paymentCardRow.isReordering .paymentCardAccountSurface{background:#eee6db;cursor:grabbing;transform:none}
+  .paymentCardAccountSurface>div{min-width:0;overflow-wrap:anywhere}
   @media(hover:hover){.paymentCardRow:hover .paymentCardAccountSurface{transform:translateX(var(--paymentSwipe,-70px))}}
   .paymentCardRow:has(.paymentCardAccountDelete:focus-visible) .paymentCardAccountSurface{transform:translateX(-70px)}
   .paymentCardUndo{margin-left:7px}
@@ -19572,7 +19600,7 @@ body:has(.launchCatalogCard :is([data-launch-clothing-size],[data-odm-color]):ac
   const list=$('paymentAccountRows');list.replaceChildren();
   for(const a of accountList){
    const row=tag('div');row.className='paymentCardRow';row.dataset.accountSwipe=a.id;
-   const front=tag('div');front.className='paymentCardAccountSurface';
+   const front=tag('div');front.className='paymentCardAccountSurface';front.tabIndex=0;front.setAttribute('aria-label',a.name+'，長按可拖曳排序，鍵盤可用 Alt 加上下鍵');
    const stack=tag('div');const mark=tag('div',a.account_number||labels[a.kind]);mark.className='paymentCardDetail';
    stack.append(tag('strong',a.name),mark);
    const edit=tag('button','編輯');edit.type='button';edit.className='btn light';edit.onclick=()=>editAccount(a);
@@ -19580,31 +19608,82 @@ body:has(.launchCatalogCard :is([data-launch-clothing-size],[data-odm-color]):ac
    del.onclick=()=>void setAccountDisabled(a,true);
    front.append(stack,edit);row.append(del,front);list.append(row);
    if(swipeOpenId===a.id)front.style.setProperty('--paymentSwipe','-70px');
-   let gesture=null,suppressClick=false;
+   let gesture=null,suppressClick=false,hold=0;
+   const clearHold=()=>{clearTimeout(hold);hold=0;};
    const settle=opens=>{
     row.classList.remove('isDragging');
     if(opens){swipeOpenId=a.id;for(const other of list.querySelectorAll('.paymentCardAccountSurface'))if(other!==front)other.style.removeProperty('--paymentSwipe');front.style.setProperty('--paymentSwipe','-70px');}
     else{if(swipeOpenId===a.id)swipeOpenId=null;front.style.removeProperty('--paymentSwipe');}
    };
-   front.addEventListener('pointerdown',e=>{if(!e.isPrimary||e.button!==0)return;gesture={id:e.pointerId,x:e.clientX,y:e.clientY,start:swipeOpenId===a.id?-70:0,drag:false};});
+   const shiftTo=y=>{
+    const box=$('paymentAccountsDialog').getBoundingClientRect();
+    if(y<box.top+42)$('paymentAccountsDialog').scrollTop-=11;
+    else if(y>box.bottom-42)$('paymentAccountsDialog').scrollTop+=11;
+    const siblings=[...list.children].filter(node=>node!==row);
+    const target=siblings.find(node=>{const rect=node.getBoundingClientRect();return y<rect.top+rect.height/2;});
+    if(target){if(row.nextElementSibling!==target)list.insertBefore(row,target);}
+    else if(list.lastElementChild!==row)list.append(row);
+   };
+   front.addEventListener('pointerdown',e=>{
+    if(!e.isPrimary||e.button!==0||accountActionPending)return;
+    clearHold();gesture={id:e.pointerId,type:e.pointerType,x:e.clientX,y:e.clientY,start:swipeOpenId===a.id?-70:0,drag:false,reorder:false};
+    if(e.target.closest('button')||$('paymentAccountForm').hidden===false)return;
+    hold=setTimeout(()=>{
+     if(!gesture||gesture.drag||accountActionPending||!$('paymentAccountsDialog').open)return;
+     settle(false);gesture.reorder=true;row.classList.add('isReordering');
+     if(gesture.type!=='touch')try{front.setPointerCapture?.(gesture.id);}catch{}
+    },410);
+   });
    front.addEventListener('pointermove',e=>{
     if(!gesture||gesture.id!==e.pointerId)return;
+    if(gesture.reorder){shiftTo(e.clientY);return;}
     const dx=e.clientX-gesture.x,dy=e.clientY-gesture.y;
     if(!gesture.drag){
-     if(Math.abs(dy)>10&&Math.abs(dy)>Math.abs(dx)){gesture=null;return;}
+     if(Math.abs(dy)>10&&Math.abs(dy)>Math.abs(dx)){clearHold();gesture=null;return;}
      if(Math.abs(dx)<10||Math.abs(dx)<=Math.abs(dy))return;
-     gesture.drag=true;row.classList.add('isDragging');front.setPointerCapture?.(e.pointerId);
+     clearHold();gesture.drag=true;row.classList.add('isDragging');try{front.setPointerCapture?.(e.pointerId);}catch{}
     }
     front.style.setProperty('--paymentSwipe',Math.max(-70,Math.min(0,gesture.start+dx))+'px');
    });
    const finish=(e,cancelled)=>{
-    if(!gesture||gesture.id!==e.pointerId)return;
+    if(!gesture)return;
+    clearHold();
+    if(gesture.reorder){
+     suppressClick=true;row.classList.remove('isReordering');gesture=null;
+     if(cancelled||!$('paymentAccountsDialog').open)paintAccounts();
+     else void saveAccountOrder([...list.children].map(node=>node.dataset.accountSwipe));
+     setTimeout(()=>suppressClick=false,300);return;
+    }
     if(gesture.drag){suppressClick=true;settle(cancelled?gesture.start<0:gesture.start+e.clientX-gesture.x<-35);setTimeout(()=>suppressClick=false,250);}
     gesture=null;
    };
-   front.addEventListener('pointerup',e=>finish(e,false));front.addEventListener('pointercancel',e=>finish(e,true));
+   front.addEventListener('pointerup',e=>{if(gesture?.id===e.pointerId)finish(e,false);});
+   front.addEventListener('pointercancel',e=>{if(gesture?.id===e.pointerId&&!(gesture.reorder&&gesture.type==='touch'))finish(e,true);});
+   front.addEventListener('touchmove',e=>{if(gesture?.reorder){e.preventDefault();if(e.touches[0])shiftTo(e.touches[0].clientY);}},{passive:false});
+   front.addEventListener('touchend',e=>{if(gesture?.reorder){e.preventDefault();finish(e,false);}});
+   front.addEventListener('touchcancel',e=>{if(gesture)finish(e,true);});
+   front.addEventListener('contextmenu',e=>{if(gesture&&!e.target.closest('button'))e.preventDefault();});
+   front.addEventListener('keydown',e=>{
+    if(!e.altKey||!['ArrowUp','ArrowDown'].includes(e.key)||accountActionPending)return;
+    e.preventDefault();const order=accountList.map(v=>v.id),pos=order.indexOf(a.id),to=pos+(e.key==='ArrowUp'?-1:1);
+    if(to<0||to>=order.length)return;[order[pos],order[to]]=[order[to],order[pos]];
+    void saveAccountOrder(order).then(()=>[...list.children].find(n=>n.dataset.accountSwipe===a.id)?.querySelector('.paymentCardAccountSurface')?.focus());
+   });
    front.addEventListener('click',e=>{if(suppressClick){e.preventDefault();e.stopImmediatePropagation();}else if(swipeOpenId===a.id&&!e.target.closest('button'))settle(false);},true);
   }
+ }
+ async function saveAccountOrder(order){
+  if(accountActionPending||order.length!==accountList.length)return;
+  const previous=accountList,ids=previous.map(a=>a.id);
+  if(order.every((id,i)=>id===ids[i]))return;
+  const byId=new Map(previous.map(a=>[a.id,a]));
+  if(new Set(order).size!==ids.length||order.some(id=>!byId.has(id)))return;
+  accountActionPending=true;
+  const status=$('paymentAccountError');status.textContent='';
+  accountList=order.map(id=>byId.get(id));swipeOpenId=null;paintAccounts();paintSelect(selection,!!selection);
+  try{await api('paymentCardReorderAccounts',{accountIds:order});status.textContent='順序已儲存';}
+  catch(e){accountList=previous;paintAccounts();paintSelect(selection,!!selection);status.textContent=e.message;}
+  finally{accountActionPending=false;}
  }
  async function setAccountDisabled(a,disabled,restoreSelection=false){
   if(accountActionPending)return;
@@ -19653,7 +19732,7 @@ body:has(.launchCatalogCard :is([data-launch-clothing-size],[data-odm-color]):ac
   const b=$('paymentAccountSave'), error=$('paymentAccountError');if(b.disabled)return;
   b.disabled=true;error.textContent='';
   try{const {account}=await api('paymentCardSaveAccount',{account:{id:editing,kind:$('paymentAccountKind').value,name:$('paymentAccountName').value,bank_code:$('paymentAccountBank').value,account_number:$('paymentAccountNumber').value,friend_url:$('paymentAccountFriend').value}});
-   accountList=[...accountList.filter(x=>x.id!==account.id),account];paintAccounts();paintSelect(account.id);$('paymentAccountForm').hidden=true;error.textContent='已儲存';
+   accountList=accountList.some(x=>x.id===account.id)?accountList.map(x=>x.id===account.id?account:x):[...accountList,account];paintAccounts();paintSelect(account.id);$('paymentAccountForm').hidden=true;error.textContent='已儲存';
   }catch(e){error.textContent=e.message;}finally{b.disabled=false;}
  }
  const imageData=f=>new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(Error('讀取 QR 圖片失敗'));r.readAsDataURL(f);});
