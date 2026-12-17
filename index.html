@@ -16375,6 +16375,8 @@ const storedPayment=normalizePayment(getPaymentMethod(order.items[0]));
 const payment=storedPayment==='面交'?'LB':(storedPayment||'LB');
 const acceptsLast5=['寶中信','中信','LB','花LB','國泰'].includes(payment);
 const orderRows=order.items.map(row=>row.row).join(',');
+const paymentItemIds=order.items.map(row=>Number(row.itemId)).filter(id=>Number.isSafeInteger(id)&&id>0).sort((a,b)=>a-b);
+const paymentItemsKey=paymentItemIds.length===order.items.length?paymentItemIds.join(','):'';
 const paymentCommitted=last5!=='';
 const openedWithoutPayment=order.items.every(row=>isOpenedRow(row))&&!paymentCommitted&&deposit==='';
 const faceToFace=order.items.some(isFaceToFace);
@@ -16417,7 +16419,9 @@ ${openedWithoutPayment?'':`
 ${orderCardPaymentText(last5,payment)?`<span class="orderLast5">${esc(orderCardPaymentText(last5,payment))}</span>`:''}
 ${numberValue(deposit)!==0?`<span class="orderDeposit"><span class="orderDepositLabel">訂金</span>${depositMarkup}</span>`:''}
 `}
+${paymentItemsKey?`<span class="paymentCardReport" hidden data-payment-report="${esc(paymentItemsKey)}"></span>`:''}
 <button type="button" class="btn light reconcileButton ${reconciled?'isDone':''}" onclick="toggleOnlineReconciled(this)">${reconciled?'完成':'對帳'}</button>
+${paymentItemsKey?`<button type="button" class="btn paymentCardOpen" data-payment-items="${esc(paymentItemsKey)}" data-payment-amount="${Number(orderTotal)||0}">匯款卡</button>`:''}
 </div>
 </div>
 `;
@@ -16440,6 +16444,7 @@ html+=`<nav class="onlineOrderPager" aria-label="訂單分頁" style="display:fl
 res.innerHTML=html;
 prepareOnlineCardLayout(res);
 syncFaceButtons();
+window.jiwuPaymentCardRender?.();
 }
 function changeOnlineOrderPage(number){
 const res=document.getElementById('onlineResult'),page=res?.onlineOrderPage;if(!page)return;
@@ -19465,5 +19470,180 @@ body:has(.launchCatalogCard :is([data-launch-clothing-size],[data-odm-color]):ac
  outline:2px solid var(--main);outline-offset:1px;
 }
 </style>
+<script id="jiwu-payment-cards">
+(()=>{
+ const $=id=>document.getElementById(id);
+ const banks={'013':'國泰世華','822':'中國信託','824':'連線銀行'};
+ const short={'013':'國泰','822':'中信','824':'連線銀行'};
+ const labels={transfer:'銀行轉帳',cardless:'無卡',ipass:'iPASS',friend:'LINE 好友'};
+ const tag=(n,t)=>{const el=document.createElement(n);if(t!==undefined)el.textContent=t;return el;};
+ const refs=x=>(x||'').split(',').map(Number).filter(y=>Number.isSafeInteger(y)&&y>0).sort((a,b)=>a-b);
+ const keyOf=x=>x.map(Number).sort((a,b)=>a-b).join(',');
+ const nonce=()=>{
+  if(typeof crypto.randomUUID==='function')return crypto.randomUUID();
+  const b=crypto.getRandomValues(new Uint8Array(16));b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;
+  const h=Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');
+  return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);
+ };
+ const api=(action,params={})=>apiRequest(action,{requestId:nonce(),...params});
+ let trigger,selection='',due=0,itemIds=[],accountList=[],editing=null,busy=false,requestId=null,uncertain=false,reportCache=new Map(),observeTimer,pending=false,initialized=false;
+ const newReq=()=>{requestId=nonce();uncertain=false;if(initialized)$('paymentCardSend').disabled=false;};
+ function init(){
+  if(initialized)return;initialized=true;
+  const css=tag('style',`
+  #paymentCardDialog,#paymentAccountsDialog,#paymentReceiptDialog{border:1px solid #ded6ce;border-radius:13px;background:#fff;color:#514237;width:min(420px,calc(100% - 28px));max-height:calc(100dvh - 30px);overflow:auto;padding:20px;box-shadow:0 7px 26px #0002}
+  #paymentCardDialog::backdrop,#paymentAccountsDialog::backdrop,#paymentReceiptDialog::backdrop{background:#0005}
+  .paymentCardHeading{text-align:center;margin:0 0 14px;font-size:22px}.paymentCardBrand{text-align:center;margin:0 0 5px;color:#766755;font-weight:650}
+  .paymentCardField{display:block;margin:9px 0;font-weight:600}.paymentCardField input,.paymentCardField select{font:inherit;font-size:16px;display:block;width:100%;min-height:42px;padding:7px 9px;border:1px solid #ddd4cc;border-radius:7px;margin-top:3px;background:white;color:#514237}
+  .paymentCardIcon{appearance:none;cursor:pointer;display:grid;place-items:center;width:44px;height:44px;padding:0;border:none;background:transparent;color:#706356;box-shadow:none}
+  .paymentCardIcon:focus:not(:focus-visible){outline:none}.paymentCardIcon:focus-visible{outline:2px solid #766755;outline-offset:-4px}.paymentCardGear{position:absolute;right:8px;top:7px}.paymentCardIcon svg{width:22px;height:22px}
+  .paymentCardTop{display:flex;align-items:center;justify-content:space-between}.paymentCardTop h2{margin:0;font-size:20px}
+  .paymentCardRows{margin:8px 0}.paymentCardRow{border-bottom:1px solid #eee8e2;display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:46px}
+  .paymentCardDetail{font-size:13px;color:#71675d;overflow-wrap:anywhere}.paymentCardActions{display:flex;gap:8px;align-items:center;margin-top:12px}.paymentCardError{font-size:13px;color:#a02c3c}
+  .paymentCardReport{display:inline-flex;align-items:center;gap:6px;font-size:inherit}.paymentReceiptLink{border:0;background:transparent;font:inherit;color:inherit;text-decoration:underline;cursor:pointer;padding:0}.paymentReceiptImg{display:block;max-width:100%;max-height:63dvh;margin:10px auto 0;object-fit:contain}
+  .paymentCardOpen{min-height:inherit}.groupCardMeta .paymentCardOpen{align-self:center}
+  #paymentCardDialog [hidden],#paymentAccountsDialog [hidden],#paymentReceiptDialog [hidden],.paymentCardReport[hidden]{display:none!important}
+  `);
+  document.head.append(css);
+  const root=tag('div');
+  root.innerHTML=`
+  <dialog id="paymentCardDialog" aria-labelledby="paymentCardTitle">
+   <button type="button" class="paymentCardIcon paymentCardGear" id="paymentCardGear" aria-label="收款帳號設定"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round" aria-hidden="true"><path d="M9.8 3.5h4.4l.5 2.7 1.7 1 2.6-.9 2.2 3.8-2.1 1.8v2.1l2.1 1.8-2.2 3.8-2.6-.9-1.7 1-.5 2.7H9.8l-.5-2.7-1.7-1-2.6.9-2.2-3.8 2.1-1.8v-2.1l-2.1-1.8L5 6.3l2.6.9 1.7-1z" transform="translate(0 -1)"/><circle cx="12" cy="12" r="3.05"/></svg></button>
+   <p class="paymentCardBrand"><img src="https://raw.githubusercontent.com/jiwusales/imgh/main/images_1350/logo-banner_e06bad65.png" alt="吉物販售" width="120"></p><h2 class="paymentCardHeading" id="paymentCardTitle">匯款卡</h2><p id="paymentRecipient"></p>
+   <form id="paymentCardForm"><label class="paymentCardField">收款金額（NT$）<input id="paymentCardAmount" type="text" inputmode="numeric" pattern="[0-9]{1,7}" required></label>
+    <label class="paymentCardField">收款帳號<select id="paymentCardAccount" required></select></label>
+    <label class="paymentCardField" id="paymentCardQrField" hidden>上傳 QR Code 圖片<input id="paymentCardQr" type="file" accept="image/png,image/jpeg,image/webp"></label>
+    <div class="paymentCardActions"><button type="button" class="btn light" id="paymentCardClose">取消</button><button class="btn" id="paymentCardSend" type="submit">發送 LINE</button></div>
+    <p id="paymentCardError" class="paymentCardError" role="status"></p>
+   </form>
+  </dialog>
+  <dialog id="paymentAccountsDialog" aria-labelledby="paymentAccountsTitle">
+    <div class="paymentCardTop"><h2 id="paymentAccountsTitle" tabindex="-1" autofocus>收款帳號</h2><button type="button" id="paymentAccountsClose" class="paymentCardIcon" aria-label="關閉設定">×</button></div>
+    <div id="paymentAccountRows" class="paymentCardRows"></div><button type="button" class="btn light" id="paymentAccountNew">＋ 新增帳號</button>
+    <form id="paymentAccountForm" hidden>
+     <label class="paymentCardField">收款方式<select id="paymentAccountKind"></select></label>
+     <label class="paymentCardField">顯示名稱<input id="paymentAccountName" required maxlength="60" autocomplete="off"></label>
+     <div id="paymentAccountBankFields"><label class="paymentCardField">銀行<select id="paymentAccountBank"></select></label>
+     <label class="paymentCardField">收款帳號<input id="paymentAccountNumber" autocomplete="off" spellcheck="false"></label></div>
+     <label class="paymentCardField" id="paymentAccountFriendField" hidden>LINE 加好友連結<input id="paymentAccountFriend" type="url" autocomplete="off"></label>
+     <div class="paymentCardActions"><button type="button" id="paymentAccountCancel" class="btn light">取消</button><button class="btn" id="paymentAccountSave" type="submit">儲存</button></div>
+    </form><p id="paymentAccountError" class="paymentCardError" role="status"></p>
+  </dialog>
+  <dialog id="paymentReceiptDialog" aria-labelledby="paymentReceiptTitle"><div class="paymentCardTop"><h2 id="paymentReceiptTitle">無卡明細</h2><button type="button" id="paymentReceiptClose" class="paymentCardIcon" aria-label="關閉">×</button></div><p id="paymentReceiptAmount"></p><img id="paymentReceiptImage" alt="無卡存款照片" class="paymentReceiptImg"></dialog>`;
+  document.body.append(root);
+  for(const [v,l] of Object.entries(labels))$('paymentAccountKind').add(new Option(l,v));
+  for(const [v,l] of Object.entries(banks))$('paymentAccountBank').add(new Option(l+'('+v+')',v));
+  $('paymentCardClose').onclick=()=>$('paymentCardDialog').close();
+  $('paymentAccountsClose').onclick=()=>$('paymentAccountsDialog').close();
+  $('paymentReceiptClose').onclick=()=>$('paymentReceiptDialog').close();
+  $('paymentReceiptDialog').addEventListener('close',()=>$('paymentReceiptImage').removeAttribute('src'));
+  $('paymentCardGear').onclick=()=>{editing=null;$('paymentAccountForm').hidden=true;$('paymentAccountError').textContent='';paintAccounts();$('paymentAccountsDialog').showModal();};
+  $('paymentAccountNew').onclick=()=>editAccount();
+  $('paymentAccountCancel').onclick=()=>$('paymentAccountForm').hidden=true;
+  $('paymentAccountKind').onchange=accountFields;
+  $('paymentCardAccount').onchange=()=>{selection=$('paymentCardAccount').value;syncCard();};
+  $('paymentAccountForm').onsubmit=saveAccount;
+  $('paymentCardForm').onsubmit=sendCard;
+ }
+ function paintAccounts(){
+  const list=$('paymentAccountRows');list.replaceChildren();
+  for(const a of accountList){
+   const row=tag('div');row.className='paymentCardRow';const stack=tag('div');const mark=tag('div',a.account_number||labels[a.kind]);mark.className='paymentCardDetail';
+   stack.append(tag('strong',a.name),mark);
+   const edit=tag('button','編輯');edit.type='button';edit.className='btn light';edit.onclick=()=>editAccount(a);
+   row.append(stack,edit);list.append(row);
+  }
+ }
+ function editAccount(a){
+  editing=a?.id??null;$('paymentAccountKind').value=a?.kind??'transfer';$('paymentAccountName').value=a?.name??'';
+  $('paymentAccountBank').value=a?.bank_code??'824';$('paymentAccountNumber').value=a?.account_number??'';
+  $('paymentAccountFriend').value=a?.friend_url??'';$('paymentAccountForm').hidden=false;$('paymentAccountError').textContent='';accountFields();
+ }
+ function accountFields(){
+  const kind=$('paymentAccountKind').value,isBank=kind==='transfer'||kind==='cardless';
+  $('paymentAccountBankFields').hidden=!isBank;$('paymentAccountFriendField').hidden=kind!=='friend';
+  $('paymentAccountNumber').required=isBank;$('paymentAccountFriend').required=kind==='friend';
+ }
+ function syncCard(){
+  const a=accountList.find(x=>x.id===selection);$('paymentCardQrField').hidden=a?.kind!=='ipass';$('paymentCardQr').required=a?.kind==='ipass';
+ }
+ function paintSelect(wanted){
+  const select=$('paymentCardAccount');select.replaceChildren();
+  if(!accountList.length)select.add(new Option('請先用齒輪新增收款帳號',''));
+  for(const a of accountList)select.add(new Option(a.name+(a.bank_code?' · '+banks[a.bank_code]+'('+a.bank_code+')':''),a.id));
+  selection=accountList.some(x=>x.id===wanted)?wanted:(accountList.find(x=>x.kind==='transfer'&&x.bank_code==='824')?.id||accountList[0]?.id||'');
+  select.value=selection;syncCard();
+ }
+ async function saveAccount(evt){
+  evt.preventDefault();
+  const b=$('paymentAccountSave'), error=$('paymentAccountError');if(b.disabled)return;
+  b.disabled=true;error.textContent='';
+  try{const {account}=await api('paymentCardSaveAccount',{account:{id:editing,kind:$('paymentAccountKind').value,name:$('paymentAccountName').value,bank_code:$('paymentAccountBank').value,account_number:$('paymentAccountNumber').value,friend_url:$('paymentAccountFriend').value}});
+   accountList=[...accountList.filter(x=>x.id!==account.id),account];paintAccounts();paintSelect(account.id);$('paymentAccountForm').hidden=true;error.textContent='已儲存';
+  }catch(e){error.textContent=e.message;}finally{b.disabled=false;}
+ }
+ const imageData=f=>new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(Error('讀取 QR 圖片失敗'));r.readAsDataURL(f);});
+ async function sendCard(event){
+  event.preventDefault();if(busy||uncertain)return;
+  const a=accountList.find(x=>x.id===selection),amount=Number($('paymentCardAmount').value);
+  if(!a||!Number.isSafeInteger(amount)||amount<1)return;
+  busy=true;$('paymentCardSend').disabled=true;const err=$('paymentCardError');err.textContent='發送中…';
+  const amountKind=amount===due?'匯款':'訂金';
+  try{
+   let image;
+   if(a.kind==='ipass'){const file=$('paymentCardQr').files[0];if(!file||file.size>4000000)throw Error('請選 4 MB 以內的 QR 圖片');image=await imageData(file);}
+   await api('paymentCardSend',{requestId,itemIds,amount,amountKind,accountId:a.id,image});
+   err.textContent='已發送';uncertain=true;void readReports();
+  }catch(e){err.textContent=e.message;if(/不確定|不要重複|未確認|連線暫時失敗/.test(e.message))uncertain=true;else requestId=nonce();}
+  finally{busy=false;$('paymentCardSend').disabled=uncertain;}
+ }
+ async function openCard(button){
+  init();
+  if($('paymentCardDialog').open)return;
+  trigger=button;due=Number(button.dataset.paymentAmount)||0;itemIds=refs(button.dataset.paymentItems);if(!itemIds.length)return;
+  $('paymentCardAmount').value=due?String(due):'';$('paymentCardQr').value='';$('paymentCardError').textContent='';$('paymentRecipient').textContent='確認收件人…';newReq();$('paymentCardSend').disabled=true;
+  $('paymentCardDialog').showModal();
+  const stamp=requestId;
+  const recipient=api('paymentCardRecipient',{itemIds}).then(value=>{if(stamp===requestId)$('paymentRecipient').textContent='LINE 收件人：'+value.name;},err=>{if(stamp===requestId)$('paymentRecipient').textContent=err.message;throw err;});
+  const accounts=api('paymentCardAccounts',{}).then(value=>{if(stamp===requestId){accountList=value.accounts;paintSelect(selection);}});
+  try{await Promise.all([recipient,accounts]);if(stamp===requestId)$('paymentCardSend').disabled=false;}
+  catch(e){if(stamp===requestId)$('paymentCardError').textContent=e.message;}
+ }
+ async function openReceipt(c){
+  init();$('paymentReceiptAmount').textContent='收款金額 NT$ '+c.amount.toLocaleString('zh-TW');$('paymentReceiptImage').removeAttribute('src');$('paymentReceiptDialog').showModal();
+  try{const data=await api('paymentCardReceipt',{cardId:c.id});if($('paymentReceiptDialog').open)$('paymentReceiptImage').src=data.image;}
+  catch(e){$('paymentReceiptAmount').textContent=e.message;}
+ }
+ function paintReports(){
+  for(const el of document.querySelectorAll('[data-payment-report]')){
+   const c=reportCache.get(el.dataset.paymentReport),stamp=c?.id||'';
+   if(el.dataset.painted===stamp)continue;
+   el.dataset.painted=stamp;el.replaceChildren();el.hidden=!c;
+   if(!c)continue;
+   const label=short[c.bank_code]||'',date=new Date(c.reported_at).toLocaleDateString('en-US',{timeZone:'Asia/Taipei',month:'numeric',day:'numeric'});
+   if(c.kind==='transfer')el.append(tag('span',label+(c.reported_last5||'')));
+   if(c.kind==='cardless'){const b=tag('button',label+date+'無卡');b.type='button';b.className='paymentReceiptLink';b.onclick=()=>openReceipt(c);el.append(b);}
+   el.append(tag('span',c.amount_kind+' $'+c.amount.toLocaleString('zh-TW')));
+  }
+ }
+ async function readReports(){
+  if(pending||document.body.dataset.page!=='online'||!authToken)return;
+  const visibles=[...document.querySelectorAll('[data-payment-report]')].filter(e=>e.getClientRects().length||e.closest('.groupCard')?.getClientRects().length);
+  const itemIds=[...new Set(visibles.flatMap(e=>refs(e.dataset.paymentReport)))].slice(0,600);
+  if(!itemIds.length)return;
+  pending=true;
+  try{
+   const data=await api('paymentCardStatus',{itemIds}),next=new Map();
+   for(const c of data.cards){if(!c.reported_at)continue;const k=keyOf(c.order_item_ids||[]);if(!next.has(k))next.set(k,c);}
+   reportCache=next;paintReports();
+  }catch{ /* Existing online workflow can operate if the payment service is unavailable. */ }
+  finally{pending=false;}
+ }
+ document.addEventListener('click',e=>{const b=e.target.closest?.('[data-payment-items]');if(b){e.preventDefault();void openCard(b);}});
+ window.jiwuPaymentCardRender=()=>{paintReports();clearTimeout(observeTimer);observeTimer=setTimeout(readReports,400);};
+ setInterval(()=>{if(!document.hidden)void readReports();},30000);
+})();
+
+</script>
 </body>
 </html>
