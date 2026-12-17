@@ -1980,7 +1980,7 @@ body[data-page="launch"] .launchAdd{display:inline-flex}.launchAdd{display:none}
 body[data-page="launch"],body[data-page="launch"] .page{background:#FAFAFB}body[data-page="launch"] .page{height:calc(100dvh - 120px);max-width:none;padding:0;overflow-y:auto;overscroll-behavior:contain}.launchThumbHead{background:var(--launch-main,#617AA6)}.launchHeading{background:var(--launch-main,#617AA6)}.launchBannerEmpty{width:100%;border:2px dashed #bdc8df}.launchBannerEmpty,.launchMore,.launchFooter{color:var(--launch-main,#617AA6)}.launchProduct,.launchMore{border-color:var(--launch-main,#617AA6)}
 /* 開團圖：依 1080 × 1350 畫布設計，對照既有團圖的 82px 標題、400px Banner 與七欄商品。 */
 .launchPaper,.launchPaper button,.launchPaper input{font-family:"Hiragino Maru Gothic ProN","Hiragino Sans","Arial Rounded MT Bold",system-ui,sans-serif}.launchHeading{height:7.593cqw;padding:0 4.63cqw;gap:1.85cqw}.launchHeading img{width:6.48cqw;height:5.56cqw}.launchTitle{font-size:3.15cqw;font-weight:500;letter-spacing:.025em}.launchBanners{height:37.04cqw}.launchBannerEmpty{font-size:2.2cqw}.launchCards{grid-template-columns:repeat(7,minmax(0,1fr));gap:.85cqw;padding:3.7cqw 4.63cqw 10cqw}.launchProduct{aspect-ratio:.72;border-width:.25cqw;border-radius:1cqw;font-size:1cqw;padding:.55cqw .45cqw}.launchProductPictures{height:58%}.launchProduct h3{font-size:.9em;line-height:1.2;margin:.45em 0 .1em;font-weight:700}.launchProduct p{font-size:1em;line-height:1.15}.launchProduct b{font-size:1em}.launchProduct .launchHandle{inline-size:2.1cqw;block-size:2.1cqw}.launchProduct .launchHandle::after{font-size:1.85cqw;line-height:2.1cqw}.launchMore{width:12.1%;aspect-ratio:.72;border-width:.25cqw;border-radius:1cqw;font-size:1.35cqw}.launchFooter{bottom:2.35cqw;font-size:2.05cqw;font-weight:500}.launchThumbHead{font-family:"Hiragino Maru Gothic ProN","Hiragino Sans","Arial Rounded MT Bold",system-ui,sans-serif;font-weight:500}
-.launchProduct .launchSize{display:block;color:#8B8B8B;font-size:.8em;min-height:1.15em}
+.launchProduct .launchSize{display:block;color:#8B8B8B;font-size:.8em;min-height:1.15em}.launchProduct .launchSize[data-launch-size-unreadable]{display:none!important}
 .launchPrimaryTools{width:100%;justify-content:space-between;align-items:center}.launchRightTools{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}.launchBackButton{margin-right:auto}
 body[data-page="launch"] .launchAdd{display:none!important}.launchPreviewGrid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}.launchPreviewTile{overflow:hidden;border:1px solid #e2e5ef!important;border-radius:14px!important;background:#fff!important;padding:0!important;color:#344b3c;display:flex!important;flex-direction:column}.launchPreviewBanner{width:100%;aspect-ratio:1080/400;background:#eff2f8;overflow:hidden;flex:none}.launchPreviewBanner img{display:block;width:100%;height:100%;object-fit:cover}.launchPreviewTile strong{display:grid;margin:0!important;padding:10px 12px;box-sizing:border-box;min-height:calc(2.7em + 20px);font-size:12px;line-height:1.35;place-items:center;align-content:center}.launchPreviewName:only-child{min-height:74px}
 /* 首頁縮圖不是裁切 Banner，而是完整 1080 × 1350 團圖等比縮小。 */
@@ -10680,12 +10680,19 @@ function launchWrapCardName(card){
 }
 
 function launchFitSingleLine(el){
+ const isDimension=el?.classList.contains('launchSize');
+ if(isDimension)el.removeAttribute('data-launch-size-unreadable');
  if(!el||!el.textContent.trim()||el.querySelector('.launchColorSwatches'))return;
  el.style.fontSize='';
  const style=getComputedStyle(el),ctx=document.createElement('canvas').getContext('2d'),size=parseFloat(style.fontSize);
  ctx.font=style.fontWeight+' '+style.fontSize+' '+style.fontFamily;
  const text=el.textContent.trim(),spacing=parseFloat(style.letterSpacing)||0,width=ctx.measureText(text).width+Math.max(0,[...text].length-1)*spacing,available=el.clientWidth-(parseFloat(style.paddingLeft)||0)-(parseFloat(style.paddingRight)||0);
- if(width>available&&available>0)el.style.fontSize=(size*available/width*.99)+'px';
+ if(width>available&&available>0){
+  const fitted=size*available/width*.99;
+  // Long dimension lists stay in the editor but never shrink into a speck on the canvas.
+  if(isDimension&&fitted<size*.65)el.setAttribute('data-launch-size-unreadable','');
+  else el.style.fontSize=fitted+'px';
+ }
 }
 function launchFitCardText(){document.querySelectorAll('.launchProduct').forEach(card=>{if(card.style.display==='none'||card.style.visibility==='hidden')return;card.style.removeProperty('font-size');card.querySelectorAll('.launchSize,.launchFormat,b').forEach(el=>el.style.fontSize='');launchWrapCardName(card);card.querySelectorAll('.launchSize,.launchFormat,b').forEach(launchFitSingleLine);let size=parseFloat(getComputedStyle(card).fontSize),min=size*.68,tries=0;while(card.scrollHeight>card.clientHeight+1&&size>min&&tries++<10){size*=.92;card.style.fontSize=size+'px';launchWrapCardName(card);}card.querySelectorAll('.launchSize,.launchFormat,b').forEach(launchFitSingleLine);});}
 function launchFitCards(){
@@ -10866,7 +10873,7 @@ async function launchBuildPNG(){
 
  const title=paper.querySelector('.launchTitle button')||paper.querySelector('.launchTitle');if(title)launchDrawExportTitle(title,group,panelIndex,drawText);
  // 僅繪製畫布上的資料欄位。價格只畫 <b>，避免外層 <p> 再畫一次而出現黑色重影。
- paper.querySelectorAll('.launchProduct h3,.launchProduct b,.launchProduct .launchDraftPrice>span,.launchProduct .launchFormat,.launchProduct .launchSize,.launchFooter').forEach(drawText);
+ paper.querySelectorAll('.launchProduct h3,.launchProduct b,.launchProduct .launchDraftPrice>span,.launchProduct .launchFormat,.launchProduct .launchSize:not([data-launch-size-unreadable]),.launchFooter').forEach(drawText);
  const more=paper.querySelector('.launchMore');if(more){const r=drawBox(more);ctx.fillStyle=getComputedStyle(more).color;ctx.textAlign='center';ctx.textBaseline='middle';let fontSize=parseFloat(getComputedStyle(more).fontSize)*scale;ctx.font=`700 ${fontSize}px sans-serif`;const lines=['到最新開團','看看更多','酷東西！'];const maxWidth=Math.max(...lines.map(t=>ctx.measureText(t).width));fontSize*=Math.min(1,(r.w*.85)/maxWidth);ctx.font=`700 ${fontSize}px sans-serif`;lines.forEach((text,i)=>ctx.fillText(text,r.x+r.w/2,r.y+r.h/2+(i-1)*fontSize*1.55));ctx.textAlign='left';} 
  const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));if(!blob)throw new Error('輸出失敗');return launchPNGDpi(await blob.arrayBuffer());
 }
