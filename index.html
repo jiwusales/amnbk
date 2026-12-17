@@ -19514,6 +19514,7 @@ body :is(.paymentCardIcon,#paymentCardGear,#paymentAccountsClose,#paymentReceipt
  let swipeOpenId=null,accountActionPending=false;
  let trigger,selection='',due=0,itemIds=[],accountList=[],editing=null,busy=false,requestId=null,uncertain=false,reportCache=new Map(),observeTimer,pending=false,initialized=false;
  const newReq=()=>{requestId=nonce();uncertain=false;if(initialized)$('paymentCardSend').disabled=false;};
+ let qrSource=null,qrCrop=null,qrUrl='',cropSeq=0,cropRect=null,cropDrag=null;
  function init(){
   if(initialized)return;initialized=true;
   const css=tag('style',`
@@ -19538,6 +19539,17 @@ body :is(.paymentCardIcon,#paymentCardGear,#paymentAccountsClose,#paymentReceipt
   .paymentCardDetail{font-size:13px;color:#71675d;overflow-wrap:anywhere}.paymentCardActions{display:flex;gap:8px;align-items:center;margin-top:12px}.paymentCardError{font-size:13px;color:#a02c3c}
   .groupCardMeta .paymentCardOpen.isSent{background:var(--main,#a68c73);color:#fff}.paymentCardReport{display:inline-flex;align-items:center;gap:6px;font-size:inherit}.paymentReceiptLink{border:0;background:transparent;font:inherit;color:inherit;text-decoration:underline;cursor:pointer;padding:0}.paymentReceiptImg{display:block;max-width:100%;max-height:63dvh;margin:10px auto 0;object-fit:contain}
   
+  #paymentQrCropDialog{border:1px solid #ded6ce;border-radius:13px;background:#fff;color:#514237;width:min(460px,calc(100% - 24px));max-height:calc(100dvh - 24px);padding:14px;overflow:auto}
+  #paymentQrCropDialog::backdrop{background:#0005}
+  .paymentQrCropStage{position:relative;width:max-content;max-width:100%;margin:8px auto;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
+  .paymentQrCropStage[hidden]{display:none!important}
+  .paymentQrCropStage img{display:block;max-width:100%;max-height:55dvh;margin:auto;pointer-events:none}
+  .paymentQrCropBox{position:absolute;border:2px solid white;box-shadow:0 0 0 1px #514237,0 0 0 1200px #0007;cursor:move}
+  .paymentQrHandle{position:absolute;width:40px;height:40px;appearance:none;border:0;background:none;display:grid;place-items:center;cursor:nwse-resize;padding:0}
+  .paymentQrHandle::after{content:'';width:12px;height:12px;border-radius:50%;background:#fff;border:1px solid #514237}
+  .paymentQrHandle:first-child{left:-2px;top:-2px;transform:translate(-50%,-50%)}
+  .paymentQrHandle:last-child{right:-2px;bottom:-2px;transform:translate(50%,50%)}
+  #paymentQrCropEdit{margin-top:8px}.paymentQrCropCaption{font-size:13px;color:#71675d;margin:4px 0}
   #paymentCardDialog [hidden],#paymentAccountsDialog [hidden],#paymentReceiptDialog [hidden],.paymentCardReport[hidden]{display:none!important}
   `);
   document.head.append(css);
@@ -19548,10 +19560,16 @@ body :is(.paymentCardIcon,#paymentCardGear,#paymentAccountsClose,#paymentReceipt
    <p class="paymentCardBrand"><img src="https://raw.githubusercontent.com/jiwusales/imgh/main/images_1350/logo-banner_e06bad65.png" alt="吉物販售" width="120"></p><h2 class="paymentCardHeading" id="paymentCardTitle" tabindex="-1" autofocus>匯款卡</h2><p id="paymentRecipient"></p>
    <form id="paymentCardForm"><label class="paymentCardField">收款金額（NT$）<input id="paymentCardAmount" type="text" inputmode="numeric" pattern="[0-9]{1,7}" required></label>
     <label class="paymentCardField">收款帳號<select id="paymentCardAccount" required></select></label>
-    <label class="paymentCardField" id="paymentCardQrField" hidden>上傳 QR Code 圖片<input id="paymentCardQr" type="file" accept="image/png,image/jpeg,image/webp"></label>
+    <div id="paymentCardQrField" hidden><label class="paymentCardField">上傳 QR Code 圖片<input id="paymentCardQr" type="file" accept="image/png,image/jpeg,image/webp"></label><button type="button" class="btn light" id="paymentQrCropEdit" hidden>裁切圖片</button> <span id="paymentQrCropStatus" class="paymentCardDetail" role="status"></span></div>
     <div class="paymentCardActions"><button type="button" class="btn light" id="paymentCardClose">取消</button><button class="btn" id="paymentCardSend" type="submit">發送 LINE</button></div>
     <p id="paymentCardError" class="paymentCardError" role="status"></p>
    </form>
+  </dialog>
+  <dialog id="paymentQrCropDialog" aria-labelledby="paymentQrCropTitle">
+   <div class="paymentCardTop"><h2 id="paymentQrCropTitle" tabindex="-1" autofocus>裁切 QR Code</h2><button type="button" id="paymentQrCropClose" class="paymentCardIcon" aria-label="關閉裁切">×</button></div>
+   <p class="paymentQrCropCaption">拖曳裁切框或兩個角，QR Code 四周留一點白邊。</p>
+   <div id="paymentQrCropStage" class="paymentQrCropStage" hidden><img id="paymentQrCropImage" alt="待裁切的 QR Code"><div id="paymentQrCropBox" class="paymentQrCropBox"><button class="paymentQrHandle" data-crop-corner="start" type="button" aria-label="移動裁切框左上角，使用方向鍵"></button><button class="paymentQrHandle" data-crop-corner="end" type="button" aria-label="移動裁切框右下角，使用方向鍵"></button></div></div>
+   <div class="paymentCardActions"><button type="button" id="paymentQrCropOriginal" class="btn light">使用原圖</button><button type="button" id="paymentQrCropApply" class="btn" disabled>使用裁切</button></div><p id="paymentQrCropError" class="paymentCardError" role="status"></p>
   </dialog>
   <dialog id="paymentAccountsDialog" aria-labelledby="paymentAccountsTitle">
     <div class="paymentCardTop"><h2 id="paymentAccountsTitle" tabindex="-1" autofocus>收款帳號</h2><button type="button" id="paymentAccountsClose" class="paymentCardIcon" aria-label="關閉設定">×</button></div>
@@ -19580,7 +19598,8 @@ body :is(.paymentCardIcon,#paymentCardGear,#paymentAccountsClose,#paymentReceipt
   };
   cardDialog.addEventListener('pointerdown',e=>{backdropDown=isBackdrop(e);});
   cardDialog.addEventListener('pointercancel',()=>{backdropDown=false;});
-  cardDialog.addEventListener('close',()=>{backdropDown=false;});
+  cardDialog.addEventListener('close',()=>{backdropDown=false;if(!cardDialog.open)resetQr();});
+  initQrCrop();
   cardDialog.addEventListener('click',e=>{
    const dismiss=backdropDown&&isBackdrop(e);backdropDown=false;
    if(dismiss&&!busy)cardDialog.close();
@@ -19735,6 +19754,95 @@ body :is(.paymentCardIcon,#paymentCardGear,#paymentAccountsClose,#paymentReceipt
    accountList=accountList.some(x=>x.id===account.id)?accountList.map(x=>x.id===account.id?account:x):[...accountList,account];paintAccounts();paintSelect(account.id);$('paymentAccountForm').hidden=true;error.textContent='已儲存';
   }catch(e){error.textContent=e.message;}finally{b.disabled=false;}
  }
+ function closeCrop(){
+  cropSeq++;cropDrag=null;
+  const dialog=$('paymentQrCropDialog');
+  if(dialog.open)dialog.close();
+ }
+ function resetQr(){
+  closeCrop();if(qrUrl)URL.revokeObjectURL(qrUrl);
+  qrUrl='';qrSource=null;qrCrop=null;cropRect=null;
+  $('paymentCardQr').value='';$('paymentQrCropEdit').hidden=true;$('paymentQrCropStatus').textContent='';
+  $('paymentQrCropImage').removeAttribute('src');
+ }
+ const cropClamp=(v,min,max)=>Math.max(min,Math.min(v,max));
+ function showCropBox(){
+  const [x,y,r,b]=cropRect,style=$('paymentQrCropBox').style;
+  Object.assign(style,{left:x*100+'%',top:y*100+'%',width:(r-x)*100+'%',height:(b-y)*100+'%'});
+ }
+ function changeCrop(base,mode,dx,dy){
+  let [x,y,r,b]=base;
+  if(mode==='start'){x=cropClamp(x+dx,0,r-.05);y=cropClamp(y+dy,0,b-.05);}
+  else if(mode==='end'){r=cropClamp(r+dx,x+.05,1);b=cropClamp(b+dy,y+.05,1);}
+  else {dx=cropClamp(dx,-x,1-r);dy=cropClamp(dy,-y,1-b);x+=dx;y+=dy;r+=dx;b+=dy;}
+  cropRect=[x,y,r,b];showCropBox();
+ }
+ function openQrCrop(){
+  if(!qrSource||!qrUrl||busy||uncertain)return;
+  const dialog=$('paymentQrCropDialog'),im=$('paymentQrCropImage'),stage=$('paymentQrCropStage'),apply=$('paymentQrCropApply'),err=$('paymentQrCropError');
+  if(dialog.open)return;
+  const seq=++cropSeq;err.textContent='';apply.disabled=true;stage.hidden=true;cropDrag=null;dialog.showModal();
+  const ready=()=>{if(seq!==cropSeq)return;if(!im.naturalWidth||!im.naturalHeight)return;cropRect=qrCrop?.rect.slice()||[.03,.03,.97,.97];stage.hidden=false;apply.disabled=false;showCropBox();};
+  im.onload=ready;im.onerror=()=>{if(seq===cropSeq)err.textContent='讀不到圖片，請改用 JPG、PNG 或 WebP。';};
+  im.src=qrUrl;if(im.complete)ready();
+ }
+ function initQrCrop(){
+  const input=$('paymentCardQr'),stage=$('paymentQrCropStage'),dialog=$('paymentQrCropDialog'),apply=$('paymentQrCropApply');
+  input.onchange=()=>{
+   const file=input.files[0];if(!file)return;
+   if(qrUrl)URL.revokeObjectURL(qrUrl);
+   qrUrl='';qrSource=null;qrCrop=null;$('paymentQrCropEdit').hidden=true;$('paymentQrCropStatus').textContent='';
+   const err=$('paymentCardError');
+   if(!(file.size>0&&file.size<=24000000&&['image/png','image/jpeg','image/webp'].includes(file.type))){input.value='';err.textContent='請選 24 MB 以內的 JPG、PNG 或 WebP。';return;}
+   err.textContent='';qrSource=file;qrUrl=URL.createObjectURL(file);$('paymentQrCropEdit').hidden=false;openQrCrop();
+  };
+  $('paymentQrCropEdit').onclick=openQrCrop;
+  $('paymentQrCropClose').onclick=closeCrop;
+  dialog.addEventListener('cancel',e=>{e.preventDefault();closeCrop();});
+  $('paymentQrCropOriginal').onclick=()=>{
+   if(qrSource.size>4000000){$('paymentQrCropError').textContent='原圖超過 4 MB，請先裁切。';return;}
+   qrCrop=null;$('paymentQrCropStatus').textContent='使用原圖';closeCrop();
+  };
+  stage.onpointerdown=e=>{
+   if(!cropRect||cropDrag||e.button!==0)return;
+   const handle=e.target.closest('[data-crop-corner]');
+   if(!handle&&!e.target.closest('#paymentQrCropBox'))return;
+   const bounds=stage.getBoundingClientRect();if(!bounds.width||!bounds.height)return;
+   e.preventDefault();stage.setPointerCapture(e.pointerId);
+   cropDrag={id:e.pointerId,base:cropRect.slice(),mode:handle?.dataset.cropCorner||'move',x:e.clientX,y:e.clientY,bounds};
+  };
+  stage.onpointermove=e=>{const p=cropDrag;if(p?.id===e.pointerId)changeCrop(p.base,p.mode,(e.clientX-p.x)/p.bounds.width,(e.clientY-p.y)/p.bounds.height);};
+  stage.onpointerup=stage.onpointercancel=stage.onlostpointercapture=e=>{if(cropDrag?.id===e.pointerId)cropDrag=null;};
+  stage.onkeydown=e=>{
+   const delta={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key],mode=e.target.dataset.cropCorner;
+   if(!delta||!mode||!cropRect)return;
+   e.preventDefault();const step=e.shiftKey?.05:.01;changeCrop(cropRect,mode,delta[0]*step,delta[1]*step);
+  };
+  apply.onclick=async()=>{
+   if(!cropRect||apply.disabled||cropDrag)return;apply.disabled=true;
+   const im=$('paymentQrCropImage'),seq=cropSeq,[x,y,r,b]=cropRect.slice(),err=$('paymentQrCropError');
+   err.textContent='';
+   const W=im.naturalWidth,H=im.naturalHeight,l=Math.floor(x*W),t=Math.floor(y*H),w=Math.min(W,Math.ceil(r*W))-l,h=Math.min(H,Math.ceil(b*H))-t;
+   const canvas=document.createElement('canvas');
+   try{
+    if(Math.min(w,h)<48)throw Error('裁切範圍太小，請保留完整 QR Code。');
+    let blob;
+    for(const cap of [1800,1200,900]){
+     const k=Math.min(1,cap/Math.max(w,h));
+     canvas.width=Math.max(1,Math.round(w*k));canvas.height=Math.max(1,Math.round(h*k));
+     const c=canvas.getContext('2d',{alpha:false});if(!c)throw Error('目前無法裁切圖片');
+     c.fillStyle='#fff';c.fillRect(0,0,canvas.width,canvas.height);c.imageSmoothingEnabled=false;
+     c.drawImage(im,l,t,w,h,0,0,canvas.width,canvas.height);
+     blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+     if(seq!==cropSeq)return;
+     if(blob?.size&&blob.size<=4000000)break;
+    }
+    if(!blob?.size||blob.size>4000000)throw Error('裁切後的圖片仍太大，請縮小範圍。');
+    qrCrop={blob,rect:[x,y,r,b]};$('paymentQrCropStatus').textContent='已裁切';closeCrop();
+   }catch(e){if(seq===cropSeq)err.textContent=e.message||'裁切失敗，請再試一次。';}
+   finally{canvas.width=canvas.height=1;if(seq===cropSeq)apply.disabled=false;}
+  };
+ }
  const imageData=f=>new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(Error('讀取 QR 圖片失敗'));r.readAsDataURL(f);});
  async function sendCard(event){
   event.preventDefault();if(busy||uncertain)return;
@@ -19744,7 +19852,7 @@ body :is(.paymentCardIcon,#paymentCardGear,#paymentAccountsClose,#paymentReceipt
   const amountKind='訂金';
   try{
    let image;
-   if(a.kind==='ipass'){const file=$('paymentCardQr').files[0];if(!file||file.size>4000000)throw Error('請選 4 MB 以內的 QR 圖片');image=await imageData(file);}
+   if(a.kind==='ipass'){const file=qrCrop?.blob||qrSource;if(!file||file.size>4000000)throw Error('請選 4 MB 以內的 QR 圖片');image=await imageData(file);}
    await api('paymentCardSend',{requestId,itemIds,amount,amountKind,accountId:a.id,image});
    sentOrders.add(keyOf(itemIds));paintSentOrders();err.textContent='已發送';uncertain=true;void readReports();
   }catch(e){err.textContent=e.message;if(/不確定|不要重複|未確認|連線暫時失敗/.test(e.message))uncertain=true;else requestId=nonce();}
@@ -19754,7 +19862,7 @@ body :is(.paymentCardIcon,#paymentCardGear,#paymentAccountsClose,#paymentReceipt
   init();
   if($('paymentCardDialog').open)return;
   trigger=button;due=Number(button.dataset.paymentAmount)||0;itemIds=refs(button.dataset.paymentItems);if(!itemIds.length)return;
-  $('paymentCardAmount').value=due?String(due):'';$('paymentCardQr').value='';$('paymentCardError').textContent='';$('paymentRecipient').textContent='確認收件人…';newReq();$('paymentCardSend').disabled=true;
+  $('paymentCardAmount').value=due?String(due):'';resetQr();$('paymentCardError').textContent='';$('paymentRecipient').textContent='確認收件人…';newReq();$('paymentCardSend').disabled=true;
   $('paymentCardDialog').showModal();
   const stamp=requestId;
   const recipient=api('paymentCardRecipient',{itemIds}).then(value=>{if(stamp===requestId)$('paymentRecipient').textContent='LINE 收件人：'+value.name;},err=>{if(stamp===requestId)$('paymentRecipient').textContent=err.message;throw err;});
