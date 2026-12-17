@@ -1211,6 +1211,13 @@ font-size:13px
 .restockSection{margin:14px 0 12px;width:100%;box-sizing:border-box;border:1px solid var(--border);border-radius:12px;overflow:hidden}
 .restockSection .cardHead{font-size:13px;gap:8px}
 .restockItems{padding:3px 13px}
+.restockSwipeRow{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;border-bottom:1px solid #f0f0f0;touch-action:pan-y}
+.restockSwipeRow:last-child{border-bottom:0}
+.restockSwipeRow>.groupCardItem{min-width:0;border-bottom:0}
+.restockSwipeDelete{display:none}
+.restockSwipeRow.showRestockDelete{grid-template-columns:minmax(0,1fr) min(77px,30%);column-gap:8px}
+.restockSwipeRow.showRestockDelete>.restockSwipeDelete{display:block;min-height:0;min-width:0;margin:3px 0;padding:3px 4px;line-height:1.2;font-size:13px;white-space:nowrap;overflow:hidden}
+.restockSwipeDelete:disabled{opacity:.55}
 .restockOriginalDate{font-size:12px;color:#999;margin-right:7px;white-space:nowrap}
 @media(max-width:850px){
 .groupSummary.customerSummary{font-size:clamp(10px,3vw,12px);min-width:0;padding:10px 8px}
@@ -15276,14 +15283,16 @@ async function processOnlineEditQueue(){
 if(onlineEditWorkerRunning)return;onlineEditWorkerRunning=true;
 try{while(onlineEditQueue.length){
 const job=onlineEditQueue[0];
-if(job.progressId)launchMoveProgress(job.progressId,job.progressName,'傳送中','',job.delete?'刪除訂單':'儲存訂單');
+const actionLabel=job.restockOnly?'刪除補貨登記':job.delete?'刪除訂單':'儲存訂單';
+if(job.progressId)launchMoveProgress(job.progressId,job.progressName,'傳送中','',actionLabel);
 try{
 const selected=onlineEditBase.filter(row=>job.keys.includes(row.editKey));
 if(selected.length!==job.keys.length)throw new Error('原訂單商品已變動');
 const rows=selected.map(row=>Number(row.row));
+if(job.restockOnly&&(selected.length!==1||String(selected[0].itemId??'')!==job.restockOnly||!isRestockRow(selected[0])||!Number.isInteger(rows[0])||rows[0]<2))throw new Error('補貨登記資料已變動');
 const items=job.items.map(item=>({...item,row:onlineEditBase.find(row=>row.editKey===item.key)?.row||0}));
 const knownIdsBeforeSave=new Set(onlineEditBase.map(row=>String(row.itemId??'')));
-const result=await launchPost(job.delete?'deleteOnlineOrder':'editOnlineOrder',{rows:JSON.stringify(rows),...(job.delete?{}:{items:JSON.stringify(items),...(job.source!==undefined?{source:job.source}:{}),...(job.mergeOrders?{mergeOrders:job.mergeOrders}:{}),note:job.note,noteChanged:job.noteChanged!==false,...(job.orderTime!==undefined?{orderTime:job.orderTime}:{}),...(job.payment!==undefined?{payment:job.payment,last5:job.last5}:{})})},job.progressId);
+const result=await launchPost(job.delete?'deleteOnlineOrder':'editOnlineOrder',{rows:JSON.stringify(rows),...(job.restockOnly?{_rowRefs:[{row:rows[0],id:job.restockOnly}]}:{}),...(job.delete?{}:{items:JSON.stringify(items),...(job.source!==undefined?{source:job.source}:{}),...(job.mergeOrders?{mergeOrders:job.mergeOrders}:{}),note:job.note,noteChanged:job.noteChanged!==false,...(job.orderTime!==undefined?{orderTime:job.orderTime}:{}),...(job.payment!==undefined?{payment:job.payment,last5:job.last5}:{})})},job.progressId);
 if(result.deletedShipItems!==undefined&&(job.delete||items.filter(item=>item.row).length<rows.length)){
  refreshAfterOnlineRemoval(result.deletedShipItems);
  if(result.deletedShipItems&&!result.stockRestorePending?.length)launchCompletionToast('出貨區已同步移除 '+result.deletedShipItems+' 件商品');
@@ -15298,9 +15307,9 @@ const keyByRow=new Map(onlineEditBase.filter(row=>!removed.includes(Number(row.r
 added.forEach((item,i)=>keyByRow.set(last+1+i-removed.length,item.key));
 const keyById=new Map(onlineEditBase.filter(row=>row.itemId).map(row=>[String(row.itemId),row.editKey]));
 onlineHeaders=server.headers;onlineEditBase=server.rows.map(row=>({...row,editKey:keyById.get(String(row.itemId))||keyByRow.get(Number(row.row))||'edit-'+(++onlineEditKey)}));
-if(job.progressId)launchMoveProgress(job.progressId,job.progressName,'完成','',job.delete?'刪除訂單':'儲存訂單');
+if(job.progressId)launchMoveProgress(job.progressId,job.progressName,'完成','',actionLabel);
 if(result.stockRestorePending?.length)launchCompletionToast('商品已刪除；'+result.stockRestorePending.map(item=>'庫存「'+item.stockMarker+'」已保留，'+item.quantity+' 件待確認還原（'+item.sku+'）').join('；'),true);
-}catch(e){if(job.progressId)launchMoveProgress(job.progressId,job.progressName,'失敗',e.message+'（這筆畫面已還原）',job.delete?'刪除訂單':'儲存訂單');else alert((job.delete?'訂單刪除失敗':'訂單儲存失敗')+'，這筆畫面已還原：'+e.message);}
+}catch(e){if(job.progressId)launchMoveProgress(job.progressId,job.progressName,'失敗',e.message+'（這筆畫面已還原）',actionLabel);else alert((job.delete?'訂單刪除失敗':'訂單儲存失敗')+'，這筆畫面已還原：'+e.message);}
 onlineEditQueue.shift();onlineMutationRevision++;renderPendingOnlineEdits();
 }}
 finally{onlineEditWorkerRunning=false;onlineOrderEditPending=false;onlineRows=onlineEditBase||onlineRows;onlineLoadedAt=Date.now();saveOnlineSessionCache();}
@@ -16197,10 +16206,41 @@ function isRestockRow(row){
 return cargoCategory(getOnlineData(row,['貨況','狀態']))==='補貨登記';
 }
 function renderRestockSection(rows){
-return `<section class="restockSection"><div class="cardHead"><strong>補貨登記</strong><span>${rows.length} 件</span></div><div class="restockItems">${rows.map(row=>`<div class="groupCardItem"><input class="check restockPurchaseCheck" type="checkbox" aria-label="已買到 ${esc(getOnlineData(row,['名稱','商品名稱']))}" onchange="purchaseRestockItem(this,${Number(row.row)})" ${pendingRestockRows.has(Number(row.row))?'checked disabled':''}><span class="groupCardItemName"><span class="restockOriginalDate">${esc(formatOnlineTime(getOnlineData(row,['購買時間','時間'])))}</span>${String(getGroupName(row)||'').trim()?`<button class="groupLink" onclick='openGroup(${JSON.stringify(String(getGroupName(row)))})'>${esc(getGroupName(row))}</button>｜`:''}${esc(getOnlineData(row,['名稱','商品名稱']))}</span><span class="groupCardItemPrice">$${money(getOnlineData(row,['售價','價格'])||0)}</span></div>`).join('')}</div></section>`;
+return `<section class="restockSection"><div class="cardHead"><strong>補貨登記</strong><span>${rows.length} 件</span></div><div class="restockItems">${rows.map(row=>`<div class="restockSwipeRow" data-restock-item-id="${esc(String(row.itemId??''))}" ontouchstart="startRestockSwipe(event,this)" ontouchend="endRestockSwipe(event,this)" ontouchcancel="this._restockSwipe=null"><div class="groupCardItem"><input class="check restockPurchaseCheck" type="checkbox" aria-label="已買到 ${esc(getOnlineData(row,['名稱','商品名稱']))}" onchange="purchaseRestockItem(this,${Number(row.row)})" ${pendingRestockRows.has(Number(row.row))?'checked disabled':''}><span class="groupCardItemName"><span class="restockOriginalDate">${esc(formatOnlineTime(getOnlineData(row,['購買時間','時間'])))}</span>${String(getGroupName(row)||'').trim()?`<button class="groupLink" onclick='openGroup(${JSON.stringify(String(getGroupName(row)))})'>${esc(getGroupName(row))}</button>｜`:''}${esc(getOnlineData(row,['名稱','商品名稱']))}</span><span class="groupCardItemPrice">$${money(getOnlineData(row,['售價','價格'])||0)}</span></div><button type="button" class="restockSwipeDelete orderDelete" onclick="deleteRestockItem(this)" ${restockSwipeBusy()?'disabled':''}>刪除</button></div>`).join('')}</div></section>`;
+}
+function restockSwipeBusy(){return pendingRestockRows.size>0||onlineEditQueue.some(job=>job.restockOnly);}
+function startRestockSwipe(event,row){
+row._restockSwipe=null;
+if(event.touches.length!==1||event.target.closest('input,select,textarea,.restockSwipeDelete'))return;
+const t=event.touches[0];row._restockSwipe={x:t.clientX,y:t.clientY};
+}
+function endRestockSwipe(event,row){
+const start=row._restockSwipe;row._restockSwipe=null;
+if(!start||!event.changedTouches.length)return;
+const t=event.changedTouches[0],dx=t.clientX-start.x,dy=t.clientY-start.y;
+if(Math.abs(dx)<=50||Math.abs(dx)<=Math.abs(dy)*1.5)return;
+if(event.cancelable)event.preventDefault();
+row.parentElement?.querySelectorAll('.showRestockDelete').forEach(open=>{if(open!==row)open.classList.remove('showRestockDelete');});
+row.classList.toggle('showRestockDelete',dx<0);
+}
+function deleteRestockItem(button){
+if(button.disabled||restockSwipeBusy())return;
+const id=button.closest('.restockSwipeRow')?.dataset.restockItemId||'';
+const target=onlineRows.find(row=>String(row.itemId??'')===id);
+if(!/^[1-9][0-9]*$/.test(id)||!target||!isRestockRow(target)||!Number.isInteger(Number(target.row))||Number(target.row)<2){alert('補貨登記已更新，請重新整理後再刪除');return;}
+const label=String(getOnlineData(target,['名稱','商品名稱'])||'此商品');
+if(!confirm('確定刪除這一件補貨登記「'+label+'」？'))return;
+onlineRows.forEach(row=>{if(!row.editKey)row.editKey='edit-'+(++onlineEditKey);});
+if(!onlineOrderEditPending)onlineEditBase=structuredClone(onlineRows);
+button.disabled=true;
+const job={keys:[target.editKey],items:[],note:'',delete:true,restockOnly:id,progressId:'restock-delete-'+launchId(),progressName:label};
+onlineEditQueue.push(job);onlineOrderEditPending=true;onlineMutationRevision++;
+launchMoveProgress(job.progressId,label,'排隊中','','刪除補貨登記');
+renderPendingOnlineEdits();void processOnlineEditQueue();
 }
 async function purchaseRestockItem(checkbox,rowNumber){
 if(!checkbox.checked||pendingRestockRows.has(rowNumber))return;
+if(onlineEditQueue.some(job=>job.restockOnly)){checkbox.checked=false;return;}
 const row=onlineRows.find(item=>Number(item.row)===rowNumber);
 if(!row||!isRestockRow(row)){checkbox.checked=false;return;}
 const customer=String(getCustomerName(row)||'').trim();
