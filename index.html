@@ -5294,6 +5294,7 @@ function launchTalkingSharedPhotoColor(url,colors){
 function launchTalkingBindPhotoRows(form){
  const state=form?.jiwuTalkingPhotoColors,box=form?.querySelector('.launchProductImages');
  if(!box)return;
+ if(form.jiwuMatrixColors){launchBindMatrixPhotoRows(form,box);return;}
  const used=new Set();
  for(const row of box.querySelectorAll('.launchProductImageRow')){
   const urlField=row.querySelector('[data-product-image-url]');if(!urlField)continue;
@@ -8445,7 +8446,7 @@ function launchRenderProductForm(index,mode,editor){
  if(mode==='single'){
   const root=document.getElementById('launchDialog'),form=root.querySelector('form');
   if(odm)form.jiwuLegacyOdm=odm;
-  if(!draw&&!odm){launchMountMatrixColorEditor(form,p);launchManualPhotoFields(form,p);}
+  if(!draw&&!odm){launchMountMatrixColorEditor(form,p);if(!form.jiwuMatrixColors)launchManualPhotoFields(form,p);}
   else if(odm)launchPhotoFormatMount(form,p,false);
   if(editor)launchPrintEditorMount(editor,form);
   else if(index<0||(!draw&&!launchIsPrizeGroup())){
@@ -18406,54 +18407,90 @@ function launchCatalogFormatOptions(item){
  if(!explicit&&(options.length!==item.images?.length||/單抽|单抽|抱盒|盒裝|盒装|\bBOX\b|(?:^|\s)(?:全)?\d+\s*(?:入|款)(?:$|\s)/i.test(format)))return [];
  return options;
 }
+function launchMatrixPhotoColor(entry){
+ const name=String(entry?.name||'');
+ return name.startsWith('配色：')?name.slice(3):'';
+}
+function launchMatrixPhotoIndex(item,color){
+ const hit=(item.manualPhotoColors||[]).find(entry=>launchMatrixPhotoColor(entry)===color);
+ return hit?(item.images||[]).indexOf(hit.image):-1;
+}
 function launchMountMatrixColorEditor(form,item){
  const label=form.elements.namedItem('format')?.closest('.launchProductFormat');
- if(!label||item.apparelOptions||launchManualPhotoLinked(item))return;
+ const box=form.querySelector('.launchProductImages');
+ if(!label||!box||item.apparelOptions||launchManualPhotoLinked(item))return;
  const options=launchCatalogFormatOptions(item),matrix=jiwuColorStyleMatrix(options);
  if(!matrix)return;
- const colors=[...matrix.keys()],rows=[...matrix.values()].flat().sort((a,b)=>a.index-b.index);
- const styles=[...new Set(rows.map(row=>row.style))];
- form.jiwuMatrixColors={colors,styles,rows,original:item.format};
- const section=document.createElement('fieldset');
- section.style.cssText='grid-column:1/-1;min-width:0;margin:0;padding:7px 10px 10px;border:1px solid #e2d9d0;border-radius:10px';
- section.innerHTML=`<legend style="padding:0 5px">顏色</legend><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,110px),1fr));gap:7px">${colors.map((color,i)=>`<input type="text" data-launch-edit-matrix-color style="width:100%!important;max-width:none!important;min-width:0;box-sizing:border-box" aria-label="顏色 ${i+1}" maxlength="20" value="${esc(color)}">`).join('')}</div><p data-launch-matrix-error role="status" style="margin:6px 0 0;color:#a43844;font-size:.85rem" hidden></p>`;
- label.after(section);
+ const byURL=new Map();
+ for(const entry of item.manualPhotoColors||[]){
+  const color=launchMatrixPhotoColor(entry),url=launchSafeURL(entry.image);
+  if(matrix.has(color)&&url)byURL.set(url,color);
+ }
+ if(!byURL.size)return;
+ const rows=[...matrix.values()].flat().sort((a,b)=>a.index-b.index);
+ const status=document.createElement('p');
+ status.dataset.launchMatrixError='';status.setAttribute('role','status');status.style.cssText='margin:6px 0 0;color:#a43844;font-size:.85rem';status.hidden=true;
+ box.querySelector('.launchProductImageTools').after(status);
+ form.jiwuMatrixColors={matrix,rows,byURL,status,values:new Map(),original:item.format,photos:item.manualPhotoColors||[]};
  label.hidden=true;label.style.display='none';
- const stylesSection=document.createElement('fieldset');
- stylesSection.style.cssText=section.style.cssText;
- stylesSection.dataset.launchEditMatrixStyles='';
- stylesSection.innerHTML=`<legend style="padding:0 5px">款式</legend><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,72px),1fr));gap:7px">${styles.map((style,i)=>`<input type="text" data-launch-edit-matrix-style style="width:100%!important;max-width:none!important;min-width:0;box-sizing:border-box;text-align:center" aria-label="款式 ${i+1}" maxlength="35" value="${esc(style)}">`).join('')}</div><small>同一款式名稱套用到有這個款式的顏色。</small><p data-launch-matrix-style-error role="status" style="margin:6px 0 0;color:#a43844;font-size:.85rem" hidden></p>`;
- form.querySelector('.launchProductImageRows').after(stylesSection);
- for(const [box,selector] of [[section,'[data-launch-matrix-error]'],[stylesSection,'[data-launch-matrix-style-error]']]){
-  box.addEventListener('input',()=>{box.querySelector(selector).hidden=true;});
+ launchBindMatrixPhotoRows(form,box);
+}
+function launchBindMatrixPhotoRows(form,box){
+ const state=form.jiwuMatrixColors;
+ const used=new Set();
+ for(const row of box.querySelectorAll('.launchProductImageRow')){
+  const urlField=row.querySelector('[data-product-image-url]');
+  if(!urlField)continue;
+  const url=launchSafeURL(urlField.value);
+  const current=row.jiwuMatrixPhoto?.key||state.byURL.get(url);
+  if(!current||used.has(current))continue;
+  used.add(current);
+  if(url)state.byURL.set(url,current);
+  if(row.jiwuMatrixPhoto)continue;
+  const wrap=launchPhotoFormatWrap(row,urlField);
+  const inputs={key:current};
+  const make=(type,label,value)=>{
+   const field=document.createElement('input');field.type='text';field.value=state.values.get(current)?.[type]??value;
+   field.setAttribute('aria-label',current+' '+label);
+   field.dataset[type]='';
+   field.style.cssText='box-sizing:border-box;display:block!important;width:100%!important;min-width:0!important;max-width:none!important;margin:0!important';
+   field.addEventListener('input',()=>{state.status.hidden=true;const value=state.values.get(current)||{};value[type]=field.value;state.values.set(current,value);});
+   wrap.append(field);
+   return field;
+  };
+  urlField.style.cssText='box-sizing:border-box;width:100%!important;min-width:0!important;max-width:none!important;margin:0!important';
+  inputs.color=make('launchEditMatrixColor','顏色',current);
+  inputs.styles=make('launchEditMatrixStyle','款式',state.matrix.get(current).map(row=>row.style).join('、'));
+  row.jiwuMatrixPhoto=inputs;
  }
 }
 function launchReadMatrixColors(product,form){
- const {colors,styles,rows,original}=form.jiwuMatrixColors;
- const fields=[...form.querySelectorAll('[data-launch-edit-matrix-color]')];
- const names=fields.map(field=>field.value.trim());
- const show=(message,field,style=false)=>{const status=form.querySelector(style?'[data-launch-matrix-style-error]':'[data-launch-matrix-error]');status.textContent=message;status.hidden=false;field?.focus();return false;};
- const invalid=names.findIndex(name=>!name||/[、,，;；/／・·]/u.test(name));
- if(invalid>=0)return show('請填一個顏色名稱，不用加分隔符號。',fields[invalid]);
- const keys=names.map(name=>name.normalize('NFKC').toLowerCase());
- const duplicate=keys.findIndex((name,i)=>keys.indexOf(name)<i);
- if(duplicate>=0)return show('顏色名稱不能重複。',fields[duplicate]);
- const styleFields=[...form.querySelectorAll('[data-launch-edit-matrix-style]')];
- const styleNames=styleFields.map(field=>field.value.trim());
- const badStyle=styleNames.findIndex(name=>!name||/[、,，;；/／・·]/u.test(name));
- if(badStyle>=0)return show('每格請填一個款式名稱，不用加分隔符號。',styleFields[badStyle],true);
- const styleKeys=styleNames.map(name=>name.normalize('NFKC').toLowerCase());
- const dupStyle=styleKeys.findIndex((name,i)=>styleKeys.indexOf(name)<i);
- if(dupStyle>=0)return show('款式名稱不能重複。',styleFields[dupStyle],true);
- if(names.every((name,i)=>name===colors[i])&&styleNames.every((name,i)=>name===styles[i])){product.format=original;return true;}
- const map=new Map(colors.map((color,i)=>[color,names[i]]));
- const styleMap=new Map(styles.map((style,i)=>[style,styleNames[i]]));
- const renamed=rows.map(row=>map.get(row.color)===row.color&&styleMap.get(row.style)===row.style?row.value:map.get(row.color)+'・'+styleMap.get(row.style));
- if(!jiwuColorStyleMatrix(renamed)){
-  const i=names.findIndex((name,j)=>name!==colors[j]&&!jiwuColorStyleMatrix([name+'・A',name+'・B','測試色・A','測試色・B']));
-  return show('請用清楚的顏色名稱，例如黑色、深灰色或咖啡色。',fields[i]);
+ const {matrix,rows,original,photos,status}=form.jiwuMatrixColors;
+ const edits=new Map();
+ const linked=new Map(photos.filter(entry=>!launchMatrixPhotoColor(entry)).map(entry=>[entry.image,entry]));
+ const show=(message,field)=>{status.textContent=message;status.hidden=false;field?.focus();return false;};
+ for(const row of form.querySelectorAll('.launchProductImageRow')){
+  const meta=row.jiwuMatrixPhoto;
+  if(!meta)continue;
+  const color=meta.color.value.trim(),url=launchSafeURL(row.querySelector('[data-product-image-url]')?.value);
+  const styles=meta.styles.value.split(/[、,，;；\n]/u).map(v=>v.trim());
+  const prior=matrix.get(meta.key);
+  if(!color||color.length>20||/[、,，;；/／・·]/u.test(color))return show('請填一個有效的顏色名稱。',meta.color);
+  if(styles.length!==prior.length||styles.some(style=>!style||style.length>35||/[／/・·]/u.test(style)))return show('請保留 '+prior.length+' 個款式，以「、」分開。',meta.styles);
+  if(new Set(styles.map(name=>name.normalize('NFKC').toLowerCase())).size!==styles.length)return show('同一顏色的款式不能重複。',meta.styles);
+  edits.set(meta.key,{color,styles,meta});
+  if(url)linked.set(url,{image:url,name:'配色：'+color,hex:''});
  }
- product.format=renamed.join('、');
+ const colorNames=[...matrix.keys()].map(key=>edits.get(key)?.color??key);
+ if(new Set(colorNames.map(v=>v.normalize('NFKC').toLowerCase())).size!==colorNames.length)return show('顏色名稱不能重複。',[...edits.values()].at(-1)?.meta.color);
+ const byIndex=new Map();
+ for(const [key,{color,styles}] of edits){
+  matrix.get(key).forEach((row,i)=>{if(row.color!==color||row.style!==styles[i])byIndex.set(row.index,color+'・'+styles[i]);});
+ }
+ const renamed=rows.map(row=>byIndex.get(row.index)??row.value);
+ if(byIndex.size&&!jiwuColorStyleMatrix(renamed))return show('請保留可辨識的顏色名稱，且不同顏色需保留至少兩個共用款式。',[...edits.values()].at(-1)?.meta.styles);
+ product.format=byIndex.size?renamed.join('、'):original;
+ product.manualPhotoColors=[...linked.values()];
  return true;
 }
 function launchCatalogMatrixTabs(matrix,index,active=[...matrix.values()][0][0]){
@@ -18474,7 +18511,9 @@ function launchCatalogMatrixChange(button,index){
   :rows.find(row=>row.index===Number(button.dataset.launchMatrixStyle));
  if(!next||next===current)return;
  panel.outerHTML=launchCatalogMatrixTabs(matrix,index,next);
- if(item.images?.length===formats.length&&item.images.every(launchSafeURL))launchCatalogPaintVariantImage(card,index,next.index);
+ const mapped=launchMatrixPhotoIndex(item,next.color);
+ if(mapped>=0)launchCatalogPaintVariantImage(card,index,mapped);
+ else if(item.images?.length===formats.length&&item.images.every(launchSafeURL))launchCatalogPaintVariantImage(card,index,next.index);
 }
 function launchCatalogFormatTabs(options,index){
  return `<div class="launchCatalogSizes launchCatalogFormats" role="group" aria-label="格式">${options.map((option,i)=>`<button type="button" class="launchCatalogVariant" data-launch-format-option="${i}" title="${esc(option)}" aria-pressed="${i===0}" onclick="launchCatalogSwitchFormat(this,${index})">${esc(option)}</button>`).join('')}</div>`;
@@ -18888,6 +18927,7 @@ function launchCatalogColorRows(item){
   rows.push({...variant,color,photo,colorLabel:style?.name||variant.colorLabel,colorHex:style?.hex||variant.colorHex});
  }
  for(const data of [...(options.manualPhotoColors||[]),...(item.manualPhotoColors||[])]){
+  if(launchMatrixPhotoColor(data))continue;
   const photo=launchSafeURL(data?.image),label=String(data?.name||data?.hex||'').trim();
   if(!label||!photo||!item.images?.includes(photo)||rows.some(v=>v.photo===photo))continue;
   rows.push({color:'photo:'+item.images.indexOf(photo),colorLabel:label,colorHex:data.hex,photo,manual:true});
