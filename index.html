@@ -19486,6 +19486,7 @@ body:has(.launchCatalogCard :is([data-launch-clothing-size],[data-odm-color]):ac
   return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);
  };
  const api=(action,params={})=>apiRequest(action,{requestId:nonce(),...params});
+ const sentOrders=new Set();let sentAuth=null;
  let trigger,selection='',due=0,itemIds=[],accountList=[],editing=null,busy=false,requestId=null,uncertain=false,reportCache=new Map(),observeTimer,pending=false,initialized=false;
  const newReq=()=>{requestId=nonce();uncertain=false;if(initialized)$('paymentCardSend').disabled=false;};
  function init(){
@@ -19500,7 +19501,7 @@ body:has(.launchCatalogCard :is([data-launch-clothing-size],[data-odm-color]):ac
   .paymentCardTop{display:flex;align-items:center;justify-content:space-between}.paymentCardTop h2{margin:0;font-size:20px}
   .paymentCardRows{margin:8px 0}.paymentCardRow{border-bottom:1px solid #eee8e2;display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:46px}
   .paymentCardDetail{font-size:13px;color:#71675d;overflow-wrap:anywhere}.paymentCardActions{display:flex;gap:8px;align-items:center;margin-top:12px}.paymentCardError{font-size:13px;color:#a02c3c}
-  .paymentCardReport{display:inline-flex;align-items:center;gap:6px;font-size:inherit}.paymentReceiptLink{border:0;background:transparent;font:inherit;color:inherit;text-decoration:underline;cursor:pointer;padding:0}.paymentReceiptImg{display:block;max-width:100%;max-height:63dvh;margin:10px auto 0;object-fit:contain}
+  .groupCardMeta .paymentCardOpen.isSent{background:var(--main,#a68c73);color:#fff}.paymentCardReport{display:inline-flex;align-items:center;gap:6px;font-size:inherit}.paymentReceiptLink{border:0;background:transparent;font:inherit;color:inherit;text-decoration:underline;cursor:pointer;padding:0}.paymentReceiptImg{display:block;max-width:100%;max-height:63dvh;margin:10px auto 0;object-fit:contain}
   
   #paymentCardDialog [hidden],#paymentAccountsDialog [hidden],#paymentReceiptDialog [hidden],.paymentCardReport[hidden]{display:none!important}
   `);
@@ -19593,7 +19594,7 @@ body:has(.launchCatalogCard :is([data-launch-clothing-size],[data-odm-color]):ac
    let image;
    if(a.kind==='ipass'){const file=$('paymentCardQr').files[0];if(!file||file.size>4000000)throw Error('請選 4 MB 以內的 QR 圖片');image=await imageData(file);}
    await api('paymentCardSend',{requestId,itemIds,amount,amountKind,accountId:a.id,image});
-   err.textContent='已發送';uncertain=true;void readReports();
+   sentOrders.add(keyOf(itemIds));paintSentOrders();err.textContent='已發送';uncertain=true;void readReports();
   }catch(e){err.textContent=e.message;if(/不確定|不要重複|未確認|連線暫時失敗/.test(e.message))uncertain=true;else requestId=nonce();}
   finally{busy=false;$('paymentCardSend').disabled=uncertain;}
  }
@@ -19614,6 +19615,7 @@ body:has(.launchCatalogCard :is([data-launch-clothing-size],[data-odm-color]):ac
   try{const data=await api('paymentCardReceipt',{cardId:c.id});if($('paymentReceiptDialog').open)$('paymentReceiptImage').src=data.image;}
   catch(e){$('paymentReceiptAmount').textContent=e.message;}
  }
+ function paintSentOrders(){for(const el of document.querySelectorAll('[data-payment-items]'))el.classList.toggle('isSent',sentOrders.has(el.dataset.paymentItems));}
  function paintReports(){
   for(const el of document.querySelectorAll('[data-payment-report]')){
    const c=reportCache.get(el.dataset.paymentReport),stamp=c?.id||'';
@@ -19627,6 +19629,7 @@ body:has(.launchCatalogCard :is([data-launch-clothing-size],[data-odm-color]):ac
   }
  }
  async function readReports(){
+  if(sentAuth!==authToken){sentAuth=authToken;sentOrders.clear();paintSentOrders();}
   if(pending||document.body.dataset.page!=='online'||!authToken)return;
   const visibles=[...document.querySelectorAll('[data-payment-report]')].filter(e=>e.getClientRects().length||e.closest('.groupCard')?.getClientRects().length);
   const itemIds=[...new Set(visibles.flatMap(e=>refs(e.dataset.paymentReport)))].slice(0,600);
@@ -19634,13 +19637,13 @@ body:has(.launchCatalogCard :is([data-launch-clothing-size],[data-odm-color]):ac
   pending=true;
   try{
    const data=await api('paymentCardStatus',{itemIds}),next=new Map();
-   for(const c of data.cards){if(!c.reported_at)continue;const k=keyOf(c.order_item_ids||[]);if(!next.has(k))next.set(k,c);}
-   reportCache=next;paintReports();
+   for(const c of data.cards){const k=keyOf(c.order_item_ids||[]);if(c.send_state==='sent')sentOrders.add(k);if(c.reported_at&&!next.has(k))next.set(k,c);}
+   reportCache=next;paintReports();paintSentOrders();
   }catch{ /* Existing online workflow can operate if the payment service is unavailable. */ }
   finally{pending=false;}
  }
  document.addEventListener('click',e=>{const b=e.target.closest?.('[data-payment-items]');if(b){e.preventDefault();void openCard(b);}});
- window.jiwuPaymentCardRender=()=>{paintReports();clearTimeout(observeTimer);observeTimer=setTimeout(readReports,400);};
+ window.jiwuPaymentCardRender=()=>{init();paintReports();paintSentOrders();clearTimeout(observeTimer);observeTimer=setTimeout(readReports,400);};
  setInterval(()=>{if(!document.hidden)void readReports();},30000);
 })();
 
