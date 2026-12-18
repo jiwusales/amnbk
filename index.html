@@ -2563,7 +2563,19 @@ function launchListCache(status){try{const saved=JSON.parse(sessionStorage.getIt
 function launchSaveListCache(status,groups){try{const payload=JSON.stringify({savedAt:Date.now(),groups});sessionStorage.setItem(LAUNCH_CACHE_PREFIX+status,payload);localStorage.setItem(LAUNCH_CACHE_PREFIX+status,payload);}catch(_){}}
 function launchClearListCache(){launchStates.forEach(status=>{sessionStorage.removeItem(LAUNCH_CACHE_PREFIX+status);localStorage.removeItem(LAUNCH_CACHE_PREFIX+status);});localStorage.removeItem(LAUNCH_URL_CACHE_KEY);}
 function launchPost(action,params={},progressId){const snapshot=backendPrepareWrite(action,params);if(action==='launchSave')launchKeepRoleEditsInGroup(snapshot);return backendTrackWrite(action,()=>launchPostRequest(action,snapshot),snapshot,progressId);}
-async function launchPostRequest(action,params={}){return apiRequest(action,params);}
+// Nagano's official product feed is checked by the backend, not the Chrome stock bridge.
+function launchIsNativeNaganoCheck(action,params,group){
+ if(action!=='launchCheckAvailability'||!params.itemId||params.itemIds||group?.id!==params.id)return false;
+ const item=group.items?.find(row=>row.id===params.itemId);
+ try{
+  const url=new URL(item?.url||'');
+  return url.origin==='https://nagano-market.jp'&&!url.username&&!url.password&&/^\/(?:(?:ja|en|zh(?:-TW|-CN|-Hant|-Hans)?)\/)?(?:collections\/[^/]+\/)?products\/[a-z0-9_-]+\/?$/i.test(url.pathname);
+ }catch{return false;}
+}
+async function launchPostRequest(action,params={}){
+ return launchIsNativeNaganoCheck(action,params,launchCurrent)
+  ?launchNativeAdminRequest(action,params):apiRequest(action,params);
+}
 
 async function launchFillFromInventory(){
  if(!launchCurrent)return;
@@ -11129,7 +11141,8 @@ async function launchSaveWireParams(params){
  }catch{/* Older browsers can still use the existing JSON format. */}
  return params;
 }
-async function apiRequest(action,params={}){
+async function apiRequest(action,params={}){return launchNativeAdminRequest(action,params);}
+async function launchNativeAdminRequest(action,params={}){
 let browserURL='';
 if(action==='launchProductInfo')browserURL=params.item?.url||'';
 else if(action==='launchScrape')browserURL=launchCurrent?.items?.find(item=>item.id===params.itemId)?.url||'';
