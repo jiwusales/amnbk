@@ -4481,7 +4481,7 @@ function launchValidateDraftBatch(drafts){
 }
 async function launchPublishDraftBatch(){
  const group=launchCurrent;
- if(group?.status!=='最新開團'||launchDraftBatchPending.has(group.id)||launchPresentationNeedsSave(group))return;
+ if(group?.status!=='最新開團'||launchDraftBatchPending.has(group.id))return;
  const drafts=group.items.filter(item=>item.isDraft===true);
  if(!drafts.length||!launchValidateDraftBatch(drafts))return;
  const id=group.id,publishItemIds=drafts.map(item=>item.id);
@@ -4490,7 +4490,7 @@ async function launchPublishDraftBatch(){
  try{
   const storedDrafts=new Set((readBackendSnapshot('launchGroup_'+id)?.items||[]).filter(item=>item.isDraft===true).map(item=>item.id));
   if(publishItemIds.some(itemId=>!storedDrafts.has(itemId))){
-   await launchSaveClick({group,skipAutoShipping:true,actionLabel:'儲存草稿',successMessage:'商品草稿已儲存',preserveScroll:true,render:false});
+   await launchSaveClick({group,userInitiated:true,skipAutoShipping:true,actionLabel:'儲存草稿',successMessage:'商品草稿已儲存',preserveScroll:true,render:false});
    if(launchFailedSaves.has(id))return;
   }
   const current=launchCurrent;
@@ -4501,7 +4501,7 @@ async function launchPublishDraftBatch(){
   if(!launchValidateDraftBatch(batch))return;
   for(const item of batch)item.price=launchDraftPublishPrice(item.price);
   await launchSaveClick({
-   publishItemIds,actionLabel:'儲存並上架',successMessage:`已上架 ${batch.length} 項商品`,preserveScroll:true,
+   publishItemIds,userInitiated:true,actionLabel:'儲存並上架',successMessage:`已上架 ${batch.length} 項商品`,preserveScroll:true,
    onSuccess:()=>{
     const dialog=document.getElementById('launchDialog');
     if(launchCurrent?.id===id&&dialog?.open&&dialog.querySelector('.launchAllProductsTitle'))launchAllProducts();
@@ -4530,7 +4530,7 @@ function launchClearFailedProgress(id){
  }
 }
 async function launchSaveClick(options={}){
- const source=options.group||launchCurrent,explicitSave=arguments.length===0;
+ const source=options.group||launchCurrent,explicitSave=arguments.length===0||options.userInitiated===true;
  if(!explicitSave&&launchPresentationNeedsSave(source))return false;
  // Background moves clear launchCurrent immediately; capture their snapshot before yielding.
  if(!options.previousStatus&&!options.skipAutoShipping&&!options.publishItemIds?.length&&source===launchCurrent){await launchAutoDomesticShipping();if(source!==launchCurrent)return;}
