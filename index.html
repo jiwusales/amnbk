@@ -927,6 +927,29 @@ background-size:75%!important
 .inventoryScanActions,.inventoryScanStatus{margin:0 0 8px}
 .inventoryScanStatus:empty{display:none}
 .inventoryScanStatus{margin-top:8px;overflow-wrap:anywhere}
+.inventoryScanDialog:has(.inventoryScanOffer){width:min(460px,calc(100% - 24px));color:var(--text)}
+.inventoryScanOffer{display:grid;gap:14px}
+.inventoryScanCode{display:flex;gap:12px;align-items:baseline;color:#777}
+.inventoryScanCode bdi{font-weight:700;font-size:19px;color:#444;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;flex:1;min-width:0}
+.inventoryScanOffer [data-choice],.inventoryScanOffer [data-review]{display:grid;gap:10px}
+.inventoryScanOffer .btn,.inventoryScanOffer input{width:100%;min-width:0;min-height:44px}
+.inventoryScanOffer :is(input,button):focus-visible{outline:2px solid var(--main);outline-offset:-2px}
+.inventoryScanCount{font-size:14px;color:#777;margin:10px 0 4px}
+.inventoryScanList{max-height:clamp(132px,calc(100dvh - 290px),422px);overflow:auto;overscroll-behavior:contain}
+.inventoryScanProduct{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:10px 4px;background:white;color:inherit;border:0;border-bottom:1px solid var(--border);line-height:1.45}
+button.inventoryScanProduct::after{content:'›';font-size:22px;color:#999}
+.inventoryScanThumb{flex:none;display:grid;place-items:center;width:56px;aspect-ratio:1;border-radius:9px;overflow:hidden;background:var(--soft);color:#999;font-size:13px}
+.inventoryScanThumb:empty::after{content:'無圖片'}
+.inventoryScanThumb img{width:100%;height:100%;object-fit:contain}
+.inventoryScanDetails{flex:1;min-width:0;overflow-wrap:anywhere}
+.inventoryScanDetails small{display:block;font-size:14px;color:#707070;margin-top:3px}
+.inventoryScanOffer [data-review] .inventoryScanProduct{background:var(--soft);border:none;border-radius:12px;padding:12px}
+.inventoryScanOffer [data-review] .inventoryScanThumb{width:76px;background:white}
+.inventoryScanOffer~.dialogActions{justify-content:space-between;flex-wrap:wrap}
+.inventoryScanPhotoTools{display:flex;align-items:center;gap:8px}
+.inventoryScanPhotoTools img{flex:none;width:56px;height:56px;object-fit:contain;background:var(--soft);border-radius:9px}
+.inventoryScanPhotoTools .btn{flex:1;min-width:0;padding:8px 4px;font-size:15px}
+.inventoryScanCount{line-height:1.45;overflow-wrap:anywhere}
 .inventorySearchButton{flex:0 0 42px;height:42px}
 .inventoryGrid{flex:1;min-height:0;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));grid-auto-flow:row;align-content:start;align-items:start;gap:7px;padding:2px}
 #inventoryGrid>.empty{grid-column:1/-1;width:100%;justify-self:stretch;white-space:nowrap;text-align:center}
@@ -11066,7 +11089,7 @@ let isFaceToFaceView=false;isStarredView=false;
 /* =========================================================
    API
 ========================================================= */
-const apiReadActions=new Set(['launchUsdReferenceRate','launchAnnouncementPreview','launchImportProductDetails','launchLineFriendsProductSizes','helperLoadPlan','customerBindingList','launchPriceHistory','manualOrderSuggestions','storeCart','launchImageProxy','backendSync','purchaseChannels','purchaseOrders','purchaseMatch','helperSnapshot','authWarmup','authCheck','storeProduct','inventory','storeActiveSalesperson','storeSales','launchList','launchGet','launchAuxSheet','online','onlineCustomer','group','ship','customerLineChatData']);
+const apiReadActions=new Set(['inventoryPhotoSearch','launchUsdReferenceRate','launchAnnouncementPreview','launchImportProductDetails','launchLineFriendsProductSizes','helperLoadPlan','customerBindingList','launchPriceHistory','manualOrderSuggestions','storeCart','launchImageProxy','backendSync','purchaseChannels','purchaseOrders','purchaseMatch','helperSnapshot','authWarmup','authCheck','storeProduct','inventory','storeActiveSalesperson','storeSales','launchList','launchGet','launchAuxSheet','online','onlineCustomer','group','ship','customerLineChatData']);
 const apiPendingReads=new Map();
 function api(action,params={},progressId){
 if(!apiReadActions.has(action)){const snapshot=backendPrepareWrite(action,params);return backendTrackWrite(action,()=>apiRequest(action,snapshot),snapshot,progressId);}
@@ -13569,9 +13592,9 @@ function inventoryIsMermaidIsland(item){
  }
  return false;
 }
-function inventoryImageUrl(item){
+function inventoryImageUrl(item,imageColumn){
 if(item.image&&/^https?:\/\//i.test(String(item.image)))return String(item.image).split(/[、\s]+/)[0];
-const i=inventoryHeaderIndex(['圖片','商品圖片','圖片網址','圖片連結','商品圖','照片','photo','image','img']);
+const i=imageColumn??inventoryHeaderIndex(['圖片','商品圖片','圖片網址','圖片連結','商品圖','照片','photo','image','img']);
 let value=i>=0?String(item.display?.[i]||item.values?.[i]||'').trim():'';
 let formula=i>=0?String(item.formulas?.[i]||''):'';
 if(!value){const match=formula.match(/(?:IMAGE|HYPERLINK)\s*\(\s*["']([^"']+)/i);if(match)value=match[1];}
@@ -14354,25 +14377,43 @@ function inventoryBarcodeKey(value){
  const code=inventoryBarcodeText(value);
  return /^\d+$/.test(code)?code.replace(/^0+(?=\d)/,''):code;
 }
-async function findInventoryBarcodeMatches(...values){
- const keys=new Set(values.map(inventoryBarcodeKey).filter(Boolean));if(!keys.size)return [];
- const {headers,rows,format}=await api('inventory',{compact:'1',fresh:'1'});
+async function readInventoryBarcodeState(values,includeProducts=false){
+ const keys=new Set(values.map(inventoryBarcodeKey).filter(Boolean));
+ const {headers,rows,format,rowIds}=await api('inventory',{compact:'1',fresh:'1'});
  if(!Array.isArray(headers)||!Array.isArray(rows))throw Error('無法確認庫存，請重新查詢');
- const columns=[],nameColumns=[];
- headers.forEach((header,index)=>{
-  const name=String(header??'').normalize('NFKC').replace(/[\s_-]/g,'').toUpperCase();
-  if(['貨號','商品貨號','條碼','SN','店面條碼'].includes(name))columns.push(index);
-  if(['名稱','商品名稱','品名','商品'].includes(name))nameColumns.push(index);
- });
- if(!columns.length)throw Error('庫存資料缺少條碼欄位');
- const matches=new Set();
- for(const row of rows){
-  const [raw,display]=format==='inventory-matrix-v1'?[row[1],row[2]]:[row.values,row.display];
-  if(!columns.some(index=>keys.has(inventoryBarcodeKey(raw?.[index]))||keys.has(inventoryBarcodeKey(display?.[index]))))continue;
-  const names=nameColumns.map(index=>String(display?.[index]||raw?.[index]||'').trim());
-  matches.add(names.find(Boolean)||'未命名商品');
+ const labels=headers.map(header=>String(header??'').normalize('NFKC').replace(/[\s_-]/g,'').toUpperCase());
+ const columns=names=>labels.flatMap((name,index)=>names.includes(name)?[index]:[]);
+ const codes=columns(['貨號','商品貨號','條碼','SN']),store=columns(['店面條碼']),barcodes=[...codes,...store];
+ const names=columns(['名稱','商品名稱','品名','商品']);
+ if(!codes.length||!store.length)throw Error('庫存資料缺少條碼欄位');
+ const ipCol=columns(inventoryCategoryHeaders)[0],roleCol=columns(['角色','人物','角色名稱'])[0],kindCol=columns(['種類','類型','商品種類','品項'])[0];
+ const formatCol=columns(['格式'])[0],sizeCol=columns(['尺寸','大小','商品尺寸'])[0],jpCol=columns(['日文名','日文原名'])[0];
+ const imageCol=columns(['圖片','商品圖片','圖片網址','圖片連結','商品圖','照片','PHOTO','IMAGE','IMG'])[0]??-1;
+ const matches=new Set(),products=[],ids=new Set();
+ let ip='',incomplete=false;
+ for(const [index,record] of rows.entries()){
+  const item=format==='inventory-matrix-v1'?{row:record[0],values:record[1],display:record[2],formulas:record[3],image:record[4]}:record;
+  const {values:raw,display,formulas}=item;
+  if(!Array.isArray(raw)||display!=null&&!Array.isArray(display))throw Error('庫存資料不完整，請重新查詢');
+  const text=col=>String(display?.[col]??'').trim()||String(raw[col]??'').trim();
+  const name=names.map(text).find(Boolean);
+  if(barcodes.some(col=>keys.has(inventoryBarcodeKey(raw[col]))||keys.has(inventoryBarcodeKey(display?.[col]))))matches.add(name||'未命名商品');
+  if(!includeProducts)continue;
+  ip=text(ipCol)||ip;
+  if(!name||codes.some(col=>text(col)||String(formulas?.[col]??'').trim()))continue;
+  const id=String(item.itemId??rowIds?.[index]??''),row=Number(item.row);
+  if(!/^[1-9]\d*$/.test(id)||ids.has(id)||!Number.isSafeInteger(row)||row<2){incomplete=true;continue;}
+  ids.add(id);
+  const role=text(roleCol),spec=[text(formatCol),text(sizeCol)].filter(Boolean).join(' · '),storeCode=text(store[0]);
+  const detail=[ip,role,spec].filter(Boolean).join(' · ');
+  const search=[name,detail,storeCode,text(kindCol),text(jpCol)].join(' ').normalize('NFKC').toLowerCase();
+  products.push({id,row,name,detail,storeCode,search,image:inventoryImageUrl(item,imageCol)});
  }
- return [...matches];
+ return {matches:[...matches],products,incomplete};
+}
+async function findInventoryBarcodeMatches(...values){
+ if(!values.some(inventoryBarcodeKey))return [];
+ return (await readInventoryBarcodeState(values)).matches;
 }
 let inventoryBarcodeReaderPromise=null;
 function inventoryBarcodeReader(){
@@ -14392,6 +14433,183 @@ function inventoryBarcodeReader(){
   }).catch(error=>{inventoryBarcodeReaderPromise=null;throw error;});
  }
  return inventoryBarcodeReaderPromise.then(Reader=>new Reader());
+}
+function inventoryScanProductHtml(product){
+ const image=product.image?window.jiwuImageURL?.(product.image)??product.image:'';
+ const thumbnail=image?`<img loading="lazy" src="${esc(image)}" alt="" onerror="this.remove()">`:'';
+ return `<span class="inventoryScanThumb" aria-hidden="true">${thumbnail}</span>
+  <span class="inventoryScanDetails"><strong>${esc(product.name)}</strong><small>${esc(product.detail)}</small>${product.storeCode?'<small>店面條碼 '+esc(product.storeCode)+'</small>':''}</span>`;
+}
+async function inventoryScanPhotoJpeg(file){
+ const photo=new Image(),url=URL.createObjectURL(file);
+ try{
+  photo.src=url;await photo.decode();
+  const ratio=Math.min(1,1024/Math.max(photo.naturalWidth,photo.naturalHeight));
+  const canvas=document.createElement('canvas');
+  canvas.width=Math.max(1,Math.round(photo.naturalWidth*ratio));
+  canvas.height=Math.max(1,Math.round(photo.naturalHeight*ratio));
+  const context=canvas.getContext('2d');
+  context.fillStyle='#fff';context.fillRect(0,0,canvas.width,canvas.height);
+  context.drawImage(photo,0,0,canvas.width,canvas.height);
+  const jpeg=canvas.toDataURL('image/jpeg',0.86);
+  if(!jpeg.startsWith('data:image/jpeg;base64,'))throw Error('圖片轉換失敗');
+  // WebKit may add a new EXIF block even after a canvas redraw. Strip JPEG APP1 segments before upload.
+  const encoded=jpeg.slice(jpeg.indexOf(',')+1),bytes=atob(encoded);
+  let pos=2,start=0,clean='';
+  while(bytes.charCodeAt(pos)===0xff){
+   const marker=bytes.charCodeAt(pos+1);
+   if(marker===0xda||marker===0xd9)break;
+   const length=bytes.charCodeAt(pos+2)*256+bytes.charCodeAt(pos+3),end=pos+2+length;
+   if(!Number.isInteger(end)||length<2||end>bytes.length)throw Error('圖片轉換失敗');
+   if(marker===0xe1){clean+=bytes.slice(start,pos);start=end;}
+   pos=end;
+  }
+  return start?btoa(clean+bytes.slice(start)):encoded;
+ }finally{URL.revokeObjectURL(url);}
+}
+function inventoryScanOffer(dialog,code,state){
+ const form=dialog.querySelector('form'),scan=form.querySelector('fieldset'),input=form.elements.barcode;
+ const title=form.querySelector('h3'),status=form.querySelector('[role=status]'),close=form.querySelector('[data-inventory-scan-close]');
+ const panel=document.createElement('section');
+ panel.className='inventoryScanOffer';
+ panel.innerHTML=`<div class="inventoryScanCode">條碼 <bdi>${esc(code)}</bdi></div>
+  <div data-choice>
+   <button type="button" class="btn" data-add>直接新增商品</button>
+   <button type="button" class="btn light" data-assign>指定給無貨號商品</button>
+   <button type="button" class="btn light" data-photo-search>拍照找商品</button>
+  </div>
+  <div data-picker hidden>
+   <input type="search" aria-label="搜尋無貨號商品" placeholder="搜尋名稱、角色、IP 或規格" autocomplete="off">
+   <div class="inventoryScanPhotoTools" hidden>
+    <img alt="本次拍攝的商品" hidden>
+    <button type="button" class="btn light" data-retake>重新拍照</button>
+    <button type="button" class="btn light" data-manual>文字搜尋</button>
+   </div>
+   <p class="inventoryScanCount" aria-live="polite"></p>
+   <div class="inventoryScanList"></div>
+  </div>
+  <input type="file" data-product-photo accept="image/*" capture="environment" hidden>
+  <div data-review hidden><div class="inventoryScanProduct"></div>
+   <button type="button" class="btn" data-confirm>確認指定貨號</button>
+  </div>`;
+ const get=selector=>panel.querySelector(selector);
+ const choice=get('[data-choice]'),picker=get('[data-picker]'),review=get('[data-review]'),search=get('input[type=search]'),list=get('.inventoryScanList'),confirm=get('[data-confirm]');
+ const file=get('[data-product-photo]'),photoTools=get('.inventoryScanPhotoTools'),preview=photoTools.querySelector('img'),count=get('.inventoryScanCount');
+ const back=document.createElement('button');back.type='button';back.className='btn light';
+ scan.hidden=true;scan.after(panel);close.before(back);
+ let selected=null,saving=false,byPhoto=false,photoTicket=0;
+ function clearPhoto(){
+  photoTicket++;preview.hidden=true;preview.removeAttribute('src');
+ }
+ function reset(message='',value=''){
+  clearPhoto();panel.remove();back.remove();scan.hidden=false;title.textContent='掃描條碼';status.textContent=message;
+  dialog.oncancel=null;input.value=value;
+  if(matchMedia('(pointer:fine)').matches){input.focus();input.select();}
+ }
+ function step(view){
+  choice.hidden=view!==choice;picker.hidden=view!==picker;review.hidden=view!==review;
+  if(view===choice){clearPhoto();byPhoto=false;}
+  search.hidden=byPhoto;photoTools.hidden=!byPhoto;
+  title.textContent=view===choice?'查無此條碼':view===picker?(byPhoto?'拍照找商品':'選擇無貨號商品'):'確認商品與貨號';
+  back.textContent=view===choice?'重新掃描':view===picker?'返回':byPhoto?'返回比對結果':'返回清單';
+  status.textContent=view===choice&&state.incomplete?'商品識別資料不完整，請重新查詢':view===choice&&!state.products.length?'目前沒有貨號空白的商品':'';
+  if(view===picker&&!byPhoto&&matchMedia('(pointer:fine)').matches)search.focus();
+ }
+ function renderList(){
+  const terms=search.value.normalize('NFKC').toLowerCase().trim().split(/\s+/);
+  const found=state.products.filter(product=>terms.every(term=>product.search.includes(term)));
+  count.textContent=found.length?'共 '+found.length+' 件無貨號商品':'找不到符合的無貨號商品';
+  showProducts(found);
+ }
+ function showProducts(found){
+  list.replaceChildren();list.scrollTop=0;
+  let shown=0;
+  function more(){
+   for(const product of found.slice(shown,shown+30)){
+    const button=document.createElement('button');button.type='button';button.className='inventoryScanProduct';
+    button.innerHTML=inventoryScanProductHtml(product);
+    button.onclick=()=>{selected=product;review.firstElementChild.innerHTML=inventoryScanProductHtml(product);step(review);};
+    list.append(button);shown++;
+   }
+   if(shown<found.length){
+    const next=document.createElement('button');next.type='button';next.className='btn light';next.textContent='顯示更多';
+    next.onclick=()=>{next.remove();more();};list.append(next);
+   }
+  }
+  more();
+ }
+ function manual(){
+  clearPhoto();byPhoto=false;step(picker);renderList();
+ }
+ const photoButton=get('[data-photo-search]');
+ photoButton.disabled=get('[data-assign]').disabled=state.incomplete||!state.products.length;
+ photoButton.onclick=get('[data-retake]').onclick=()=>{file.value='';file.click();};
+ get('[data-manual]').onclick=manual;
+ file.onchange=async()=>{
+  const photo=file.files?.[0];file.value='';
+  if(!photo||!dialog.open||!panel.isConnected||!review.hidden)return;
+  clearPhoto();byPhoto=true;step(picker);showProducts([]);
+  const ticket=photoTicket,current=()=>dialog.open&&panel.isConnected&&ticket===photoTicket;
+  count.textContent='正在讀取照片…';
+  let image;
+  try{image=await inventoryScanPhotoJpeg(photo);}
+  catch{if(current())count.textContent='無法讀取照片，請重新拍照或用文字搜尋';return;}
+  if(!current())return;
+  preview.src='data:image/jpeg;base64,'+image;preview.hidden=false;
+  count.textContent='正在比對無貨號商品…';
+  try{
+   const result=await api('inventoryPhotoSearch',{image});
+   if(!current())return;
+   if(!result?.ok||!Array.isArray(result.matches))throw Error('照片比對未完成');
+   const products=new Map(state.products.map(product=>[product.id,product]));
+   const ids=new Set(result.matches.map(match=>String(match?.id??'')));
+   const found=[...ids].map(id=>products.get(id)).filter(Boolean).slice(0,5);
+   showProducts(found);
+   const pending=Number(result.pending)>0;
+   const coverage=result.indexed<result.total&&!pending?'已比對 '+result.indexed+'／'+result.total+' 件，顯示最相似的 '+found.length+' 件':'';
+   if(found.length)count.textContent=coverage||'相似的無貨號商品 '+found.length+' 件'+(pending?'，部分商品圖片仍在準備中':'');
+   else if(pending)count.textContent='商品圖片仍在準備中，可先用文字搜尋';
+   else count.textContent='找不到相似的無貨號商品，可重拍或用文字搜尋';
+  }catch(error){
+   if(current())count.textContent='照片比對未完成，請重拍或用文字搜尋。'+jiwuErrorText(error,'system');
+  }
+ };
+ get('[data-add]').onclick=()=>{dialog.close();openInventoryAddDialog(code);};
+ get('[data-assign]').onclick=manual;
+ search.oninput=()=>{if(!byPhoto)renderList();};
+ back.onclick=()=>{if(!review.hidden)step(picker);else if(!picker.hidden)step(choice);else reset();};
+ dialog.oncancel=event=>{if(close.disabled)event.preventDefault();};
+ confirm.onclick=async()=>{
+  if(saving||!selected)return;
+  saving=confirm.disabled=back.disabled=true;
+  status.textContent='正在確認貨號…';
+  try{
+   const fresh=await readInventoryBarcodeState([code],true);
+   if(!dialog.open)return;
+   if(fresh.matches.length){reset('庫存已有此條碼：'+fresh.matches.join('、'));return;}
+   const target=fresh.products.find(product=>product.id===selected.id);
+   if(fresh.incomplete||!target||target.name!==selected.name||target.detail!==selected.detail||target.storeCode!==selected.storeCode||target.image!==selected.image){
+    reset('商品資料已變更，請重新查詢後再指定',code);return;
+   }
+   close.disabled=true;status.textContent='正在指定貨號…';
+   const {id,row}=target;
+   const result=await api('updateInventoryProduct',{row,assignBarcode:code,_rowRefs:[{row,id}]},{silent:true});
+   if(!result?.ok||result.assignedCode!==code)throw Error('無法確認貨號是否已儲存，請重新查詢');
+   reset('已將 '+code+' 指定給「'+target.name+'」');
+   // Refresh only this cell, preserving filters, pending order changes and draft positions.
+   const cached=inventoryRows.find(item=>String(item.itemId)===id);
+   const col=inventoryHeaderIndex(['貨號','商品貨號','條碼','SN']);
+   if(cached&&col>=0){
+    cached.values[col]=code;if(cached.display)cached.display[col]=code;
+    prepareInventoryRows();saveInventorySessionCache();renderInventoryContent();
+   }else{inventoryLoadedAt=0;void loadInventory(true,true);}
+  }catch(error){
+   if(dialog.open)status.textContent=jiwuErrorText(error,'system');
+  }finally{
+   saving=confirm.disabled=back.disabled=close.disabled=false;
+  }
+ };
+ step(choice);
 }
 function openInventoryScanDialog(){
  if(document.getElementById('inventoryScanDialog')||document.getElementById('appDialog'))return;
@@ -14415,18 +14633,18 @@ function openInventoryScanDialog(){
   video.srcObject=null;video.hidden=true;cameraButton.disabled=false;
  }
  async function lookup(value){
-  if(!dialog.open||fieldset.disabled)return;
+  if(!dialog.open||fieldset.disabled||fieldset.hidden)return;
   const code=inventoryBarcodeText(value);
   if(!code){input.focus();return;}
   const returnToInput=document.activeElement===input;
   stopCamera();input.value=code;fieldset.disabled=true;status.textContent='查詢庫存中…';
   try{
-   const matches=await findInventoryBarcodeMatches(code);
+   const state=await readInventoryBarcodeState([code],true),matches=state.matches;
    if(!dialog.open)return;
    if(matches.length){status.textContent='庫存已有此條碼：'+matches.join('、');return;}
-   dialog.close();openInventoryAddDialog(code);
+   inventoryScanOffer(dialog,code,state);
   }catch(error){if(dialog.open)status.textContent='庫存查詢失敗，請重試。'+jiwuErrorText(error,'data');}
-  finally{fieldset.disabled=false;if(dialog.open&&returnToInput){input.focus();input.select();}}
+  finally{fieldset.disabled=false;if(dialog.open&&!fieldset.hidden&&returnToInput){input.focus();input.select();}}
  }
  form.addEventListener('submit',event=>{event.preventDefault();void lookup(input.value);});
  form.querySelector('[data-inventory-scan-close]').onclick=()=>dialog.close();
