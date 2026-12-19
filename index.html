@@ -15462,9 +15462,10 @@ onlineRows.forEach(row=>{if(!row.editKey)row.editKey='edit-'+(++onlineEditKey);}
 const orderRows=(rows||[]).map(Number).filter(row=>row>=2);
 const items=orderRows.map(row=>onlineRows.find(item=>Number(item.row)===row)).filter(Boolean);
 if(!items.length)return;
-const storedMethod=normalizePayment(getPaymentMethod(items[0]));
+const reportedPaymentRow=onlineOrderPaymentRow(items);
+const storedMethod=normalizePayment(getPaymentMethod(reportedPaymentRow)||getPaymentMethod(items[0]));
 const payment=storedMethod==='面交'?'LB':storedMethod||'LB';
-const last5=items.map(getLast5).find(value=>String(value||'').trim())||'';
+const last5=getLast5(reportedPaymentRow)||'';
 document.body.insertAdjacentHTML('beforeend',`<div id="appDialog" class="dialogOverlay"><div class="dialogCard manualOnlineDialog"><form onsubmit="submitOrderEdit(event)"><div class="orderEditHeader" style="margin-bottom:12px"><select id="orderEditSource" aria-label="訂單來源" title="訂單來源">${[...new Set([String(getOnlineData(items[0],['來源','通路','平台'])||'LINE'),'LINE','IG','官網','本帳','熊帳','@'])].map(value=>`<option value="${esc(value)}">${esc(value)}</option>`).join('')}</select><input id="orderEditTime" type="text" inputmode="numeric" maxlength="5" aria-label="日期" title="月/日" placeholder="月/日" value="${esc(orderEditTimeValue(items).slice(5,10).replace('-','/'))}"><input id="orderEditClock" type="text" inputmode="numeric" maxlength="4" aria-label="時間（四位數字，24小時制）" title="時間（四位數字，例如 2036）" placeholder="例如 2036" value="${esc(orderEditTimeValue(items).slice(11,16).replace(':','')||'0000')}"><select id="orderEditPayment" aria-label="付款方式" onchange="syncOrderEditPayment()">${['LB','中信','LP','ipass','寶中信','花LB','國泰','現金'].map(value=>`<option value="${value}" ${payment===value?'selected':''}>${value}</option>`).join('')}</select><input id="orderEditLast5" aria-label="匯款後五碼" placeholder="後五碼（選填）" type="text" value="${esc(['寶中信','中信','LB','花LB','國泰'].includes(payment)?paymentLast5Value(last5):'')}" ${['寶中信','中信','LB','花LB','國泰'].includes(payment)?'':'disabled'}></div><div id="orderEditItems">${items.map(orderEditItemMarkup).join('')}</div><button type="button" class="btn light" onclick="addOrderEditItem()">＋ 新增商品</button><p class="salesHint" style="margin:10px 0 0">只新增備註時，不需要修改上方商品。</p><textarea id="orderEditNote" class="full" rows="3" placeholder="備註（會顯示在商品清單尾端）" style="width:100%;margin-top:6px;resize:vertical">${esc(orderEditableNote(items))}</textarea><input id="orderEditRows" type="hidden" data-edit-keys="${esc(JSON.stringify(items.map(row=>row.editKey)))}" value="${esc(orderRows.join(','))}"><p id="orderRemovalHint" class="salesHint" role="status" hidden>儲存後會一併刪除對應的出貨商品（含已包貨），庫存依原扣除紀錄回補。</p><div class="dialogActions"><button type="button" class="btn orderDelete" onclick="deleteWholeOnlineOrder(document.getElementById('orderEditRows').value.split(',').map(Number),this)">整筆刪除</button><button type="button" class="btn light orderMergeButton" style="margin-right:auto" onclick="openOnlineOrderMergePicker()">合併</button><button type="button" class="btn light" onclick="closeDialog()">取消</button><button class="btn" type="submit">SAVE</button></div></form></div></div>`);
 const form=document.querySelector('#appDialog form');form.dataset.originalTimestamp=orderEditTimeValue(items);form.dataset.originalTime=document.getElementById('orderEditTime').value;form.dataset.originalClock=document.getElementById('orderEditClock').value;form.dataset.originalPayment=payment;form.dataset.originalLast5=document.getElementById('orderEditLast5').value;
 document.querySelector('.orderEditName')?.focus();
@@ -16085,6 +16086,11 @@ function showOnlineCurrentView(){
  if(isCustomerView)showOrderCards(onlineRows.filter(row=>String(getCustomerName(row)||'').trim()===onlineSearchText),onlineSearchText);
  else if(isGroupView)showOrderCards(onlineRows.filter(row=>String(getGroupName(row)||'').trim()===onlineSearchText),onlineSearchText);
  else applyOnlineFilter();
+}
+function onlineOrderPaymentRow(items){
+ return items.find(row=>/(?:^|[^0-9])[0-9]{5}(?![0-9])/.test(String(getLast5(row)||'')))||
+        items.find(row=>String(getLast5(row)||'').trim()&&!/^(?:LB|花LB|中信|寶中信|國泰|連線銀行)$/i.test(String(getLast5(row)||'').trim()))||
+        items.find(row=>String(getLast5(row)||'').trim())||items[0];
 }
 function getPaymentMethod(row){
 const direct=String(
@@ -16722,12 +16728,13 @@ orderTotal+=numberValue(getOnlineData(row,['售價','價格']))+rowShipping;
 });
 const itemDeposits=order.items.length>1&&order.items.slice(1).some(row=>{const value=getOnlineData(row,['訂金']);return value!==''&&value!=null;});
 const deposit=itemDeposits?order.items.reduce((sum,row)=>sum+numberValue(getOnlineData(row,['訂金'])),0):(order.items.map(row=>getOnlineData(row,['訂金'])).find(v=>v!==''&&v!=null)??'');
-const last5=order.items.map(row=>getLast5(row)).find(v=>v!==''&&v!=null)||'';
+const reportedPaymentRow=onlineOrderPaymentRow(order.items);
+const last5=getLast5(reportedPaymentRow)||'';
 const last5Display=String(last5).trim()==='現金'?'💰':last5;
 const orderDates=new Set(order.items.map(row=>formatOnlineTime(getOnlineData(row,['時間','購買時間']))).filter(Boolean));
 const showItemDates=!!order.depositMergeKey&&orderDates.size>1;
 const latestOrderDate=order.items.map(onlineRowOrderTime).filter(value=>value!==undefined&&value!==null&&value!=='').reduce((latest,value)=>timeValue(value)>=timeValue(latest)?value:latest,order.time||'');
-const storedPayment=normalizePayment(getPaymentMethod(order.items[0]));
+const storedPayment=normalizePayment(getPaymentMethod(reportedPaymentRow)||getPaymentMethod(order.items[0]));
 const payment=storedPayment==='面交'?'LB':(storedPayment||'LB');
 const acceptsLast5=['寶中信','中信','LB','花LB','國泰'].includes(payment);
 const orderRows=order.items.map(row=>row.row).join(',');
