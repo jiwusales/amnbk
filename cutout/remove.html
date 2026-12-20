@@ -531,7 +531,6 @@ button:disabled{opacity:.52;cursor:not-allowed}
 .workspace .output-nudge button:is(:active,.touch-pressed):not(:disabled){background:transparent;color:#594938;opacity:.65}
 .output-nudge button:disabled{opacity:.45}
 </style>
-<style>#panelResult:not(.adjusting-split) .output-nudge{display:none}</style>
 </head>
 
 <body class="remove-page">
@@ -1068,8 +1067,7 @@ for(const button of outputNudgeButtons)button.onclick=()=>{
   for(const piece of splitPagePieces()){const p=piece.position??={x:0,y:0};p.x+=dx;p.y+=dy;}
   splitStatus.textContent='';renderSplitPieces();renderFinalPreview();return;
  }
- if(!selectedSplit)return;
- const position=selectedSplit.position??={x:0,y:0};
+ const position=selectedSplit?(selectedSplit.position??={x:0,y:0}):outputPosition;
  position.x+=dx;position.y+=dy;
  renderFinalPreview();if(selectedSplit){splitStatus.textContent='';renderSplitPieces();}
 };
@@ -2378,7 +2376,7 @@ function updateFinal(){
 
 function renderFinalPreview(){
  repairFrame=null;
- const whole=make600Image(canvas,alignedRepair);
+ const whole=make600Image(canvas,alignedRepair,outputPosition);
  if(selectedSplit&&splitPreviewActive){
   finalDataUrl=make600Image(selectedSplit.source,false,selectedSplit.position??={x:0,y:0},selectedSplit.color??outputColor,selectedSplit.centered??outputCentered);
  }else finalDataUrl=whole;
@@ -2392,8 +2390,7 @@ function renderFinalPreview(){
  paintSplitGroup();
  if(showingGroup())$('resultTitle').textContent='③ 成品｜一起調整';
  $('uploadCutBtn').disabled=!finalDataUrl||(selectedSplit?!!splitUploadUrl(selectedSplit):cutoutHandoffVersion===loadVersion);
- outputNudgeButtons.forEach(button=>{button.disabled=(!selectedSplit&&!showingGroup())||!finalDataUrl||autoBusy;});
- $('panelResult').classList.toggle('adjusting-split',!!selectedSplit||showingGroup());
+ outputNudgeButtons.forEach(button=>{button.disabled=!finalDataUrl||autoBusy;});
  paintStagedCutouts();
 }
 
@@ -2432,13 +2429,14 @@ function make600Image(source,trackRepair=false,position=null,color=outputColor,c
 
  const dx=Math.round((600-dw)/2);
  const dy=alignment==='center'?Math.round((600-dh)/2):600-margin-dh;
- if(trackRepair&&sw0===600&&sh0===600)repairFrame=[x1,y1,sw,sh,dx,dy,dw,dh];
  if(position){
   // Keep the full padded subject inside the output so nudges cannot cut off a detail.
   position.x=Math.max(-dx,Math.min(600-dw-dx,position.x));
   position.y=Math.max(-dy,Math.min(600-dh-dy,position.y));
  }
- c.drawImage(source,x1,y1,sw,sh,dx+(position?.x||0),dy+(position?.y||0),dw,dh);
+ const placedX=dx+(position?.x||0),placedY=dy+(position?.y||0);
+ if(trackRepair&&sw0===600&&sh0===600)repairFrame=[x1,y1,sw,sh,placedX,placedY,dw,dh];
+ c.drawImage(source,x1,y1,sw,sh,placedX,placedY,dw,dh);
 
  return out.toDataURL('image/png');
 }
