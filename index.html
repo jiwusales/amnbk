@@ -20413,9 +20413,11 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
    el.dataset.painted=stamp;el.replaceChildren();el.hidden=!c;
    const nativeDeposit=el.parentElement?.querySelector(':scope > .orderDeposit');
    if(nativeDeposit){
-    if(c?.kind==='cardless')nativeDeposit.before(el);
+    if(lbTransfer||c?.kind==='cardless')nativeDeposit.before(el);
     else nativeDeposit.after(el);
    }
+   const lbLast5=String(lbTransfer?.reported_last5??'').trim();
+   const validLBLast5=/^\d{5}$/.test(lbLast5);
    const nativeCode=el.parentElement?.querySelector(':scope > .orderLast5');
    if(nativeCode){
     if(!Object.hasOwn(nativeCode.dataset,'originalPaymentCode'))nativeCode.dataset.originalPaymentCode=nativeCode.textContent;
@@ -20426,13 +20428,16 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
      const mm=parts.find(p=>p.type==='month')?.value,dd=parts.find(p=>p.type==='day')?.value;
      if(nativeBank&&mm&&dd){const expected=nativeBank+mm+dd+'無卡';display=display.split(/\r?\n/).filter(x=>x.replace(/\s+/g,'')!==expected).join('\n');}
     }
+    if(validLBLast5)display=display.split(/\r?\n/).filter(line=>line.trim()!==lbLast5).join('\n');
     if(nativeCode.textContent!==display)nativeCode.textContent=display;
     nativeCode.hidden=!display;
    }
    if(lbTransfer){
-    const alreadyShowsLB=!nativeCode?.hidden&&nativeCode?.textContent.split(/\r?\n/).some(text=>/^LB(?=\s|[0-9]|🐈|$)/i.test(text.trim()));
+    const alreadyShowsLB=!nativeCode?.hidden&&nativeCode?.textContent.split(/\r?\n/).some(text=>validLBLast5
+     ?text.trim().match(/^LB(?:🐈)?\s*([0-9]{5})$/i)?.[1]===lbLast5
+     :/^LB(?=\s|[0-9]|🐈|$)/i.test(text.trim()));
     el.hidden=!!alreadyShowsLB;
-    if(!alreadyShowsLB)el.append(tag('span','LB'));
+    if(!alreadyShowsLB)el.append(tag('span',validLBLast5?'LB '+lbLast5:'LB'));
     continue;
    }
    if(!c||c.kind==='transfer'){el.hidden=true;continue;}
