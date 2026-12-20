@@ -6185,6 +6185,12 @@ function productInfoIsNaganoAnnouncementURL(value){
  try{const url=new URL(value);return ['nagano-info.jp','www.nagano-info.jp'].includes(url.hostname)&&/^\/tenpo_nm\/[a-z0-9_-]+(?:\/index\.html)?\/?$/i.test(url.pathname);}catch{return false;}
 }
 function productInfoReadUnsupported(error){return error?.message==='此網站尚未支援自動抓取，請手動填寫';}
+function launchDraftSource403(group,failure){
+ if(group?.status!=='尚未上架')return false;
+ if([failure?.sourceStatus,failure?.upstreamStatus].some(code=>String(code)==='403'))return true;
+ return [typeof failure==='string'?failure:'',failure?.detail,failure?.message,failure?.error].some(value=>
+  typeof value==='string'&&/(?:來源網站|來源站|網站|官網|商品頁)[^\n]{0,82}?(?:HTTP\s*403|[（(]403[）)])/i.test(value));
+}
 function productInfoIsBibisamaURL(value){try{const url=new URL(String(value||''));return url.protocol==='https:'&&['bibisama.com','www.bibisama.com'].includes(url.hostname)&&!url.username&&!url.password&&!url.port&&/^(?:\/collections\/[^/]+)?\/products\/[^/]+\/?$/.test(url.pathname);}catch{return false;}}
 function productInfoIsNintendoURL(value){
  try{const url=new URL(String(value||''));return url.origin==='https://store-jp.nintendo.com'&&!url.username&&!url.password&&!url.port&&/^\/item\/(?:goods|hardware-accessory|software|point-item)\/[A-Za-z0-9_-]+\/?$/.test(url.pathname);}catch{return false;}
@@ -8574,7 +8580,10 @@ function launchRefreshProductImages(groupId,itemId,requestedURL){
 }
 async function launchCompleteProductInfo(groupId,submitted,pending,fillImage=false,initialSave){
  const progressId='product-info-'+launchId();
- launchMoveProgress(progressId,submitted.name,'讀取中','','商品資料');
+ // Wait to show an automatic source-read card for drafts. A source 403 is
+ // reported on the product, not as a series of red cards over the editor.
+ const deferProgress=launchCurrent?.id===groupId&&launchCurrent.status==='尚未上架';
+ if(!deferProgress)launchMoveProgress(progressId,submitted.name,'讀取中','','商品資料');
  const result=Promise.resolve(pending).then(data=>({data}),error=>({error}));
  const dismiss=()=>{
   launchMoveProgressJobs.delete(progressId);
@@ -8593,8 +8602,11 @@ async function launchCompleteProductInfo(groupId,submitted,pending,fillImage=fal
   let group=await savedGroup(),item=findItem(group);
   // A later URL/variant edit or deletion makes this result obsolete.
   if(!matchesItem(item)){dismiss();return;}
+  const readFailure=error||((data?.ok===false||!data?.item)?data:null);
+  if(launchDraftSource403(group,readFailure)){dismiss();return;}
   if(error)throw error;
   if(data?.ok===false||!data?.item)throw Error(data?.error||'未取得商品資料');
+  if(deferProgress)launchMoveProgress(progressId,submitted.name,'讀取中','','商品資料');
   const generic=data.item.sourceKind==='public-product';
   if(data.item.needsFormat&&!productInfoIsTmallURL(item.url))throw Error(data.item.detail||(generic?'請選定商品規格，或貼上該規格的商品網址':data.item.formatChoices?.length?'請補填格式：'+data.item.formatChoices.join('、'):'請補填單抽或抱盒'));
   const canFillImage=()=>{
@@ -10415,6 +10427,7 @@ async function launchCheckProductAvailability(index,button){
  const ok=await launchFetchProductAvailability(group,item);
  if(!ok){
   const failure=launchAvailabilityState(group,item),detail=failure.detail||'';
+  if(launchDraftSource403(group,failure))return;
   const delay=launchAvailabilityRetryDelay(failure);
   if(delay)launchRecordAvailabilityCooldown([item],delay);
   const message=launchAvailabilityRetryDelay(failure)?'官網暫時限制查詢，請稍後重試':detail.includes('請開啟 Chrome')?'請開啟 Chrome「更新」設定檔與貨況外掛':'本次貨況待確認，可點商品卡或使用「重試待確認」';
