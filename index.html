@@ -9617,6 +9617,80 @@ function launchOpenWebsite(){
  window.open(url,'_blank','noopener,noreferrer');
 }
 
+// 新團的 IP 標籤；保留每組原始字形與排列，只在比對時做正規化。
+const launchIpTagRows=["#吉伊卡哇 #ちいかわ #chiikawa", "#自嘲熊 #ナガノ #nagano", "#三麗鷗 #サンリオ #sanrio", "#布丁狗 #ポムポムプリン #Pompompurin", "#西村裕二 #スタジオUG", "#寶可夢 #pokemon #ポケモン", "#蠟筆小新 #クレヨンしんちゃん", "#麵包超人 #アンパンマン", "#海綿寶寶 #SpongeBob", "#卡娜赫拉 #カナヘイの小動物", "#塔麻可吉 #たまごっち #Tamagotchi", "#Lilalamode #mikko", "#kakaofriends #韓國", "#皮克敏 #pikmin #ピクミン", "#哥吉拉 #Godzilla", "#海豹小白 #Sirotan", "#mindwave #喵之助 #微笑柴犬 #豆豆小雞", "#勇者鬥惡龍 #DQ #ドラゴンクエスト", "#玩具總動員 #TOYSTORY", "#迪士尼 #DISNEY", "#皮克斯 #PIXAR", "#湯姆貓與傑利鼠 #TOMANDJERRY", "#膽大黨 #DANDADAN #ダンダダン #高速婆婆 #ターボババア", "#鬼滅之刃 #鬼滅の刃", "#薰香花朵凜然綻放 #薫る花は凛と咲く", "#光逝去的夏天 #光が死んだ夏", "#鏈鋸人 #チェンソーマン #波奇塔 #ポチタ", "#怪獸8號 #怪獣８号 #kaijuno8", "#戀上換裝娃娃 #その着せ替え人形は恋をする", "#藥師少女的獨語 #薬屋のひとりごと", "#我的英雄學院 #僕のヒーローアカデミア", "#排球少年 #ハイキュー #Haikyu", "#葬送的芙莉蓮 #葬送のフリーレン", "#咒術迴戰 #呪術廻戦", "#間諜家家酒 #SPYXFAMILY", "#坂本日常 #SAKAMOTODAYS", "#防風少年 #WINDBREAKER", "#進擊的巨人 #進撃の巨人", "#GACHIAKUTA #ガチアクタ", "#銀魂 #ぎんたま", "#庫洛魔法使 #カードキャプターさくら", "#冰之城牆 #氷の城壁", "#相反的你和我 #正反対な君と僕", "#加油中村同學 #ガンバレ！中村くん!!"];
+const launchIpTagKey=value=>String(value??'').trim().replace(/^[#＃]/,'').normalize('NFKC').toLowerCase().replace(/[\s\u200B-\u200D]+/g,'');
+const launchIpTagAliases=(()=>{
+ const aliases=new Map(),notIp=new Set(['韓國','高速婆婆','ターボババア','波奇塔','ポチタ']);
+ for(const row of launchIpTagRows)for(const tag of row.split(' '))if(!notIp.has(tag.slice(1)))aliases.set(launchIpTagKey(tag),row);
+ for(const [alias,primary] of Object.entries({'吉伊':'吉伊卡哇','吉伊卡娃':'吉伊卡哇','ナガノのくま':'自嘲熊','三麗鷗家族':'三麗鷗','氷之城牆':'冰之城牆','冰之城墙':'冰之城牆','加油中村同学':'加油中村同學'}))aliases.set(launchIpTagKey(alias),aliases.get(launchIpTagKey(primary)));
+ return aliases;
+})();
+function launchIpTagTitleRows(title){
+ const name=String(title??'').normalize('NFKC').toLowerCase().trim().replace(/^(?:[\p{P}\p{S}\s]*)(?:20\d{2}[-/.]\d{1,2}(?:[-/.]\d{1,2})?|\d{1,2}[-/.月]\d{1,2}日?|\d{4}[\p{P}\p{S}\s]*)?[\p{P}\p{S}\s]*(?:代購[\p{P}\p{S}\s]*)?/u,'');
+ const keys=new Set(),spans=[];
+ for(const [alias,row] of launchIpTagAliases){
+  if(alias==='吉伊'||alias==='dq')continue;
+  const latin=/^[a-z\d]/.test(alias),pattern=alias.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  for(const m of name.matchAll(new RegExp(pattern,'gu'))){
+   const start=m.index,end=start+m[0].length,prev=name[start-1]||'',next=name[end]||'';
+   if(latin&&(/[a-z\d]/.test(prev)||/[a-z\d]/.test(next)))continue;
+   spans.push({start,end,row,anchored:latin||!/[\p{L}\p{N}]/u.test(prev)});
+  }
+ }
+ const outer=spans.filter(hit=>!spans.some(other=>other!==hit&&other.start<=hit.start&&other.end>=hit.end&&(other.start<hit.start||other.end>hit.end)));
+ const ends=new Set();
+ for(const hit of outer.sort((a,b)=>a.start-b.start))if(hit.anchored||ends.has(hit.start)){keys.add(hit.row);ends.add(hit.end);}
+ if(/(?:^|[\s#【「『/／&+×・、])吉伊(?=$|[\s#】」』/&+×・、]|天[貓猫]|官網|官方|郵局|郵便局|樂園|手遊|本舖)/u.test(name))keys.add(launchIpTagAliases.get('吉伊'));
+ if(/(?:^|[\s#【「『/／&+×・、])dq(?=$|[\s#】」』/&+×・、])/u.test(name))keys.add(launchIpTagAliases.get('dq'));
+ return keys;
+}
+function launchIpTagRow({name='',ip='',sources=[],items=[]}={}){
+ const values=[ip,...sources.flatMap(x=>[x?.group?.ip,x?.group?.ipName]),...items.flatMap(x=>[x?.ip,x?.ipName,x?.franchiseName,x?.workName])];
+ const byIp=new Set(values.map(x=>launchIpTagAliases.get(launchIpTagKey(x))).filter(Boolean));
+ const byName=launchIpTagTitleRows(name);
+ // Do not pick a franchise arbitrarily on a mixed or contradictory group.
+ if(byIp.size>1||byName.size>1)return '';
+ const exact=[...byIp][0],title=[...byName][0];
+ return exact&&title&&exact!==title?'':exact||title||'';
+}
+function launchIpTagParts(value){
+ return new Set(String(value??'').split(/[\s,，]+/u).map(launchIpTagKey).filter(Boolean));
+}
+function launchMergeIpTagRow(value,row,suppressed=new Set()){
+ const manual=String(value??'').trim(),keep=launchIpTagParts(manual);
+ const added=row?row.split(' ').filter(tag=>!keep.has(launchIpTagKey(tag))&&!suppressed.has(launchIpTagKey(tag))):[];
+ return {value:[manual,...added].filter(Boolean).join(' '),added};
+}
+function launchPreviewIpTags(form,session=launchURLImportSession){
+ if(!session?.newGroup||!form)return;
+ const tags=form.elements.namedItem('tags'),name=form.elements.namedItem('name');
+ if(!tags||!name)return;
+ const items=(session.items||[]).filter((_,i)=>session.selected?.has(i));
+ const row=launchIpTagRow({name:name.value,ip:session.group?.ip,sources:session.sources||[],items});
+ if(row===session.ipTagRow)return;
+ // Remove only the untouched suffix inserted by this form, never an edited tag field.
+ let value=tags.value.trim();
+ if(session.ipTagAutoSuffix&&value.endsWith(session.ipTagAutoSuffix)){
+  const start=value.length-session.ipTagAutoSuffix.length;
+  if(start===0||/\s/u.test(value[start-1]))value=value.slice(0,start).trimEnd();
+ }
+ const next=launchMergeIpTagRow(value,row,session.ipTagSuppressed?.get(row));
+ tags.value=next.value;session.ipTagRow=row;session.ipTagAutoSuffix=next.added.join(' ');
+}
+function launchEditIpTags(input,session=launchURLImportSession){
+ if(!session?.newGroup)return;
+ const present=launchIpTagParts(input.value),row=session.ipTagRow;
+ if(row){
+  const suppressed=(session.ipTagSuppressed??=new Map()).get(row)||new Set();
+  for(const tag of row.split(' '))if(present.has(launchIpTagKey(tag)))suppressed.delete(launchIpTagKey(tag));else suppressed.add(launchIpTagKey(tag));
+  session.ipTagSuppressed.set(row,suppressed);
+ }
+ // Before a rename, only a still-identical appended suffix counts as automatic.
+ const suffix=session.ipTagAutoSuffix||'',value=input.value.trim();
+ if(suffix&&!(value===suffix||value.endsWith(' '+suffix)))session.ipTagAutoSuffix='';
+}
+
 let launchURLImportSession=null;
 function launchOpenNewAnnouncement(){
  const session={newGroup:true,publishToPrize:false,seed:{},originGroup:launchCurrent,destination:null,items:[],selected:new Set(),sources:[],warnings:[],failures:[],group:{},urls:'',hasRead:false};
@@ -10052,7 +10126,7 @@ function launchToggleURLImportShipping(button,name){
 }
 function launchURLImportGroupFields(session){
  const group=session.group;
- const field=(name,label,placeholder='')=>`<label><span>${label}</span><input name="${name}" aria-label="匯入${label}" value="${esc(group[name])}" placeholder="${esc(placeholder)}" ${name==='name'?(session.newGroup?'required oninput="launchOdmUpdateToggle(this)"':'required'):''}></label>`;
+ const field=(name,label,placeholder='')=>`<label><span>${label}</span><input name="${name}" aria-label="匯入${label}" value="${esc(group[name])}" placeholder="${esc(placeholder)}" ${name==='name'?(session.newGroup?'required oninput="launchOdmUpdateToggle(this);launchPreviewIpTags(this.form)"':'required'):name==='tags'&&session.newGroup?'oninput="launchEditIpTags(this)"':''}></label>`;
  const shipping=(name,label,flag,symbol,aria,title)=>`<label><span>${label}</span><div style="display:flex;align-items:center;gap:6px"><input name="${name}" aria-label="匯入${label}" value="${esc(group[name])}" placeholder="選填" style="min-width:0;flex:1"><input name="${flag}" type="checkbox" ${group[flag]?'checked':''} hidden style="display:none"><button type="button" class="launchURLShippingToggle" aria-label="${aria}" title="${title}" aria-pressed="${!!group[flag]}" style="border:0;background:transparent;padding:6px;font-size:20px;cursor:pointer;color:${group[flag]?'#d9544d':'#777'}" onclick="launchToggleURLImportShipping(this,'${flag}')">${symbol}</button></div></label>`;
  const openDate=field('openDate','開團日期','例如 1105 或 2026-11-05');
  const closeDate=field('closeDate','收單日期','選填');
@@ -10087,6 +10161,7 @@ function launchRenderNewAnnouncementForm(session){
  const reference=source?`<div class="launchURLSource"><strong>${esc(source.title||'')}</strong><small>${esc([source.onlineDate?'線上開賣 '+source.onlineDate+' '+(source.onlineTime||''):'',source.closeDate?'收單 '+source.closeDate+(source.closeTime?' '+source.closeTime:''):'',source.releaseDate?'門市發售 '+source.releaseDate:''].filter(Boolean).join('｜'))}</small></div>`:'';
  const products=session.items.map((item,index)=>`<label class="launchAllItem launchURLProduct"><input type="checkbox" data-url-import-item="${index}" ${session.selected.has(index)?'checked':''} onchange="launchToggleURLImport(${index},this.checked)">${launchRenderURLImportThumbnail(item,index,session)}<span class="launchURLProductText">${item.nameBlank?`<input data-url-import-name="${index}" class="launchURLImportName" type="text" autocomplete="off" aria-label="商品名稱" placeholder="請輸入商品名稱" value="${esc(item.name||'')}" onclick="event.stopPropagation()" oninput="launchSetURLImportName(${index},this.value)">`:`<strong>${esc(item.name)}</strong>`}<small>${esc(item.role||'角色待確認')}${item.imageIsShared?' · 系列合照':''}</small><small>${esc(item.japaneseName||'')}</small><small>${esc(launchURLImportOriginal(item))}${launchUsdReferenceMarkup(item.original)} · 售價${item.price?' $'+esc(item.price):'待填'}</small>${launchURLImportMetadataText(item)?`<small>${esc(launchURLImportMetadataText(item))}</small>`:''}</span></label>`).join('');
  session.dialog.innerHTML=`<form class="launchURLImportForm launchNewAnnouncementForm" data-explicit-confirm onsubmit="launchConfirmURLImport(event)"><div class="launchNewGroupHeading"><h2>建立新團</h2><button class="btn light launchPrizeToggle" type="button" data-launch-prize aria-pressed="${session.publishToPrize===true}" title="上架後顯示在景品開團" onclick="launchTogglePrizeGroup(this)">景品</button><button class="btn light launchOdmToggle" type="button" data-launch-new-odm aria-pressed="${launchIsOdmGroup({name:session.group.name,odmMadeToOrder:session.odmMadeToOrder})}" title="ODM 客製團：隱藏現貨與預購數量" onclick="launchToggleNewOdm(this)">ODM</button></div><div class="launchNewGroupURLHeading"><label for="launchNewGroupProductURL">商品網站</label><button class="btn light" type="button" data-url-read onclick="launchReadImportURLs({preventDefault(){},currentTarget:this.form})">讀取網址商品</button></div><textarea id="launchNewGroupProductURL" name="urls" rows="2" placeholder="貼上任一公開商品或公告網址，自動帶入商品與圖片">${esc(session.urls||'')}</textarea><p data-url-import-message role="status"></p>${reference}${launchURLImportGroupFields(session)}${session.items.length?`<h3>辨識到的商品</h3><label class="launchSelectAll"><input type="checkbox" data-url-import-all aria-label="全選網址商品" onchange="launchSelectURLImports(this.checked)">全選／取消全選</label><p data-url-import-count role="status"></p><div class="launchAllGrid launchURLProducts">${products}</div>`:''}${session.warnings.length?`<p class="launchHelp">${esc(session.warnings.join('；'))}</p>`:''}${session.failures.length?`<p role="alert" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(session.failures.join('\n'))}</p>`:''}<p data-url-import-validation role="alert"></p><div class="launchTools" style="margin-top:16px"><button class="btn light" type="button" onclick="launchCancelURLImport()">取消</button><button class="btn" type="submit" data-url-import-confirm>建立開團頁</button></div></form>`;
+ launchPreviewIpTags(session.dialog.querySelector('form'),session);
  if(session.items.length)launchUpdateURLImportSelection();else void launchAutoImportShipping(session);
 }
 function launchToggleURLImport(index,checked){const session=launchURLImportSession;if(!session)return;if(checked)session.selected.add(index);else session.selected.delete(index);launchUpdateURLImportSelection();}
@@ -10099,7 +10174,9 @@ function launchSelectURLImports(checked){const session=launchURLImportSession;if
 function launchUpdateURLImportSelection(){
  const session=launchURLImportSession;if(!session)return;const count=session.selected.size,all=session.dialog.querySelector('[data-url-import-all]');all.checked=!!session.items.length&&count===session.items.length;all.indeterminate=count>0&&count<session.items.length;all.disabled=!session.items.length;
  session.dialog.querySelector('[data-url-import-count]').textContent=`已選 ${count} / ${session.items.length} 項`;
- session.dialog.querySelector('[data-url-import-confirm]').disabled=count===0;if(!session.canvasProduct)void launchAutoImportShipping(session);
+ session.dialog.querySelector('[data-url-import-confirm]').disabled=count===0;
+ if(session.newGroup)launchPreviewIpTags(session.dialog.querySelector('form'),session);
+ if(!session.canvasProduct)void launchAutoImportShipping(session);
 }
 function launchURLImportSelectedProducts(session,error){
  const missingIndex=session.items.findIndex((item,index)=>session.selected.has(index)&&!String(item.name||'').trim());if(missingIndex>=0){error.textContent='請在預覽中填寫已選商品的名稱';session.dialog.querySelector(`[data-url-import-name="${missingIndex}"]`)?.focus();return null;}
@@ -10132,6 +10209,7 @@ async function launchConfirmURLImport(event){
  event.preventDefault();const session=launchURLImportSession,form=event.currentTarget;if(session?.detailValidation||session?.imageValidation)await Promise.all([session?.detailValidation,session?.imageValidation].filter(Boolean));if(!session||!launchURLImportActive(session)||session.loading||session.autoCreating||(!session.newGroup&&!session.selected.size)||!form?.isConnected||session.dialog.querySelector('form')!==form)return;
  if(session.canvasProduct)return launchConfirmCanvasMunyuImport(event,session,form);
  await launchAutoImportShipping(session);if(!launchURLImportActive(session)||!form.isConnected||session.dialog.querySelector('form')!==form)return;
+ if(session.newGroup)launchPreviewIpTags(form,session);
  const values=new FormData(form),groupInfo={},error=form.querySelector('[data-url-import-validation]');
  if(session.newGroup){const urls=String(values.get('urls')||'').trim();if(urls&&(!session.hasRead||urls!==String(session.urls||'').trim()||session.failures?.length)){
   session.autoCreating=true;
