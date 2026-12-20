@@ -16796,7 +16796,7 @@ ${customerIdentity(order.customer,order.items)}
 <div class="orderSwipeBody"><div class="groupCardItems">
 ${order.items.map(row=>`
 <div class="groupCardItem ${isOpenedRow(row)?'opened':''}">
-<input class="check shipCheck" type="checkbox" value="${esc(row.row)}" ${isOpenedRow(row)?'disabled':''}>
+<input class="check shipCheck" type="checkbox" value="${esc(row.row)}" data-payment-item-id="${esc(row.itemId??'')}" ${isOpenedRow(row)?'disabled':''}>
 ${onlineCargoBadgeMarkup(row,!!row.itemId&&activeCargoPickerItemId===String(row.itemId))}
 <span class="groupCardItemName">${showItemDates&&formatOnlineTime(getOnlineData(row,['時間','購買時間']))?`<span class="orderItemDate">${esc(formatOnlineTime(getOnlineData(row,['時間','購買時間'])))}｜</span>`:''}${String(getGroupName(row)||'').trim()?`<button class="groupLink" onclick='openGroup(${JSON.stringify(String(getGroupName(row)))})'>${esc(getGroupName(row))}</button>｜`:''}${esc(getOnlineData(row,['名稱','商品名稱']))}</span>
 <span class="groupCardItemPrice">$${money(getOnlineData(row,['售價','價格'])||0)}${itemDeposits&&numberValue(getOnlineData(row,['訂金']))!==0?` <span class="groupCardItemDeposit">(${money(numberValue(getOnlineData(row,['訂金'])))})</span>`:''}</span>
@@ -20023,7 +20023,7 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
  const api=(action,params={})=>apiRequest(action,{requestId:nonce(),...params});
  const sentOrders=new Set();let sentAuth=null;
  let swipeOpenId=null,accountActionPending=false;
- let trigger,selection='',presentationVersion='',itemIds=[],accountList=[],editing=null,busy=false,requestId=null,uncertain=false,reportCache=new Map(),observeTimer,pending=false,initialized=false;
+ let trigger,selection='',presentationVersion='',itemIds=[],selectedItemIds=[],accountList=[],editing=null,busy=false,requestId=null,uncertain=false,reportCache=new Map(),observeTimer,pending=false,initialized=false;
  const newReq=()=>{requestId=nonce();uncertain=false;if(initialized)$('paymentCardSend').disabled=false;};
  let qrSource=null,qrCrop=null,qrUrl='',cropSeq=0,cropRect=null,cropDrag=null;
  function init(){
@@ -20359,7 +20359,7 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
  }
  const imageData=f=>new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(Error('讀取 QR 圖片失敗'));r.readAsDataURL(f);});
  async function sendCard(event){
-  event.preventDefault();if(busy||uncertain)return;
+  event.preventDefault();if(busy||uncertain||(selectedItemIds.length&&!presentationVersion))return;
   const a=accountList.find(x=>x.id===selection),amount=Number($('paymentCardAmount').value);
   if(!a||!Number.isSafeInteger(amount)||amount<1)return;
   busy=true;$('paymentCardSend').disabled=true;const err=$('paymentCardError');err.textContent='發送中…';
@@ -20367,7 +20367,7 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
   try{
    let image;
    if(a.kind==='ipass'){const file=qrCrop?.blob||qrSource;if(!file||file.size>4000000)throw Error('請選 4 MB 以內的 QR 圖片');image=await imageData(file);}
-   await api('paymentCardSend',{requestId,itemIds,amount,amountKind,accountId:a.id,image,...(presentationVersion?{presentationVersion}:{})});
+   await api('paymentCardSend',{requestId,itemIds,...(selectedItemIds.length?{selectedItemIds}:{}),amount,amountKind,accountId:a.id,image,...(presentationVersion?{presentationVersion}:{})});
    sentOrders.add(keyOf(itemIds));paintSentOrders();err.textContent='已發送';uncertain=true;void readReports();
   }catch(e){err.textContent=e.message;if(/不確定|不要重複|未確認|連線暫時失敗/.test(e.message))uncertain=true;else requestId=nonce();}
   finally{busy=false;$('paymentCardSend').disabled=uncertain;}
@@ -20376,13 +20376,18 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
   init();
   if($('paymentCardDialog').open)return;
   trigger=button;itemIds=refs(button.dataset.paymentItems);if(!itemIds.length)return;
+  const checks=[...(button.closest('.groupCard')?.querySelectorAll('.shipCheck:checked:not(:disabled)')||[])];
+  selectedItemIds=checks.map(input=>Number(input.dataset.paymentItemId));
+  if(selectedItemIds.some(id=>!itemIds.includes(id))){alert('勾選商品資料已變更，請重新整理訂單。');return;}
+  selectedItemIds=[...new Set(selectedItemIds)].sort((a,b)=>a-b);
   presentationVersion='';$('paymentCardPreview').hidden=true;$('paymentPreviewItems').replaceChildren();
   $('paymentCardAmountKind').value='訂金';$('paymentCardAmount').value='';resetQr();$('paymentCardError').textContent='';$('paymentRecipient').textContent='確認收件人…';newReq();$('paymentCardSend').disabled=true;
   $('paymentCardDialog').showModal();
   const stamp=requestId;
-  const recipient=api('paymentCardRecipient',{itemIds}).then(value=>{
+  const recipient=api('paymentCardRecipient',{itemIds,...(selectedItemIds.length?{selectedItemIds}:{})}).then(value=>{
    if(stamp!==requestId)return;
    $('paymentRecipient').textContent='LINE 收件人：'+value.name;
+   if(selectedItemIds.length&&(!value.selectionApplied||!value.version))throw Error('勾選明細未能確認，請重新開啟匯款卡。');
    presentationVersion=value.version||'';
    const amount=n=>Number(n).toLocaleString('zh-TW');
    const list=$('paymentPreviewItems');list.replaceChildren();
