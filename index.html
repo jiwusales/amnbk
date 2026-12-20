@@ -16765,6 +16765,9 @@ const acceptsLast5=['寶中信','中信','LB','花LB','國泰'].includes(payment
 const orderRows=order.items.map(row=>row.row).join(',');
 const paymentItemIds=order.items.map(row=>Number(row.itemId)).filter(id=>Number.isSafeInteger(id)&&id>0).sort((a,b)=>a-b);
 const paymentItemsKey=paymentItemIds.length===order.items.length?paymentItemIds.join(','):'';
+const regularPaymentItems=order.items.filter(row=>!isRestockRow(row));
+const regularPaymentKey=paymentItemsKey&&regularPaymentItems.length&&regularPaymentItems.length<order.items.length
+ ?regularPaymentItems.map(row=>Number(row.itemId)).sort((a,b)=>a-b).join(','):'';
 const paymentCommitted=last5!=='';
 const openedWithoutPayment=order.items.every(row=>isOpenedRow(row))&&!paymentCommitted&&deposit==='';
 const faceToFace=order.items.some(isFaceToFace);
@@ -16809,7 +16812,7 @@ ${openedWithoutPayment?'':`
 ${orderCardPaymentText(last5,payment)?`<span class="orderLast5">${esc(orderCardPaymentText(last5,payment))}</span>`:''}
 ${numberValue(deposit)!==0?`<span class="orderDeposit"><span class="orderDepositLabel">訂金</span>${depositMarkup}</span>`:''}
 `}
-${paymentItemsKey?`<span class="paymentCardReport" hidden data-payment-report="${esc(paymentItemsKey)}"></span>`:''}
+${paymentItemsKey?`<span class="paymentCardReport" hidden data-payment-report="${esc(paymentItemsKey)}" data-payment-regular="${esc(regularPaymentKey)}"></span>`:''}
 <button type="button" class="btn light reconcileButton ${reconciled?'isDone':''}" onclick="toggleOnlineReconciled(this)">${reconciled?'完成':'對帳'}</button>
 ${paymentItemsKey?`<button type="button" class="btn light reconcileButton paymentCardOpen" data-payment-items="${esc(paymentItemsKey)}" data-payment-amount="${Number(orderTotal)||0}">匯款卡</button>`:''}
 </div>
@@ -20400,7 +20403,12 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
  function paintSentOrders(){for(const el of document.querySelectorAll('[data-payment-items]'))el.classList.toggle('isSent',sentOrders.has(el.dataset.paymentItems));}
  function paintReports(){
   for(const el of document.querySelectorAll('[data-payment-report]')){
-   const c=reportCache.get(el.dataset.paymentReport),stamp=c?.id||'';
+   const c=reportCache.get(el.dataset.paymentReport);
+   // A restock-only row can be on the sales card but was not sent for payment.
+   // Never match a partially overlapping set of regular order items.
+   const transfer=c||reportCache.get(el.dataset.paymentRegular);
+   const lbTransfer=transfer?.kind==='transfer'&&transfer.bank_code==='824'?transfer:null;
+   const stamp=(c?.id||'')+'|'+(lbTransfer?.id||'');
    if(el.dataset.painted===stamp)continue;
    el.dataset.painted=stamp;el.replaceChildren();el.hidden=!c;
    const nativeDeposit=el.parentElement?.querySelector(':scope > .orderDeposit');
@@ -20420,6 +20428,12 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
     }
     if(nativeCode.textContent!==display)nativeCode.textContent=display;
     nativeCode.hidden=!display;
+   }
+   if(lbTransfer){
+    const alreadyShowsLB=!nativeCode?.hidden&&nativeCode?.textContent.split(/\r?\n/).some(text=>/^LB(?=\s|[0-9]|🐈|$)/i.test(text.trim()));
+    el.hidden=!!alreadyShowsLB;
+    if(!alreadyShowsLB)el.append(tag('span','LB'));
+    continue;
    }
    if(!c||c.kind==='transfer'){el.hidden=true;continue;}
    const label=short[c.bank_code]||'',date=new Date(c.reported_at).toLocaleDateString('en-US',{timeZone:'Asia/Taipei',month:'numeric',day:'numeric'});
