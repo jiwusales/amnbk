@@ -3403,16 +3403,17 @@ async function chooseOnlineSummaryBuyerTag(button,choice){
  if(panel.open)renderOnlineSummaryBuyers(panel,panel.dataset.itemKey===item.buyerKey&&!panel.dataset.activeItemId?id:'');
 }
 
-async function onlineShowGroupSummary(name){
+async function onlineShowGroupSummary(name,id=''){
  if(!String(name||'').trim())return;
- return launchShowOrderSummary({name:String(name).trim()},{fromOnline:true});
+ const group=onlineOfficialGroup(name,id)||{name:String(name).trim(),id};
+ return launchShowOrderSummary(group,{fromOnline:true});
 }
 async function launchSummaryCatalogGroup(group,fromOnline=false){
- if(fromOnline){
+ if(fromOnline&&!group.status){
   const statuses=['最新開團','已收單','尚未上架'];
   const lists=await Promise.all(statuses.map(async status=>({status,...await api('launchList',{status})})));
   const matches=lists.flatMap(list=>(list.groups||[]).filter(item=>launchOrderSummaryGroupKey(item.name)===launchOrderSummaryGroupKey(group.name)).map(item=>({...item,status:list.status})));
-  group=matches.find(item=>item.name===group.name)||matches[0]||group;
+  group=(group.id?matches.find(item=>item.id===group.id):matches.find(item=>item.name===group.name)||matches[0])||group;
  }
  if(group.id){
   const result=await api('launchGet',{id:group.id,status:group.status||launchStatus});
@@ -3428,7 +3429,8 @@ async function launchShowOrderSummary(group,{fromOnline=false}={}){
  try{
   const [data,catalog]=await Promise.all([api('online',{compact:'0',fresh:'1'}),launchSummaryCatalogGroup(group,fromOnline)]);if(!dialog.isConnected)return;
   const headers=data.headers||[],rows=data.format==='online-matrix-v1'?(data.rows||[]).map((r,index)=>({row:r[0],itemId:data.rowIds?.[index],orderTime:data.orderTimes?.[index],data:Object.fromEntries(headers.map((h,i)=>[h,r[i+1]]))})):(data.rows||[]);
-  const state={group,rows,headers,summary:launchBuildOrderSummary(group,rows,headers,true)};
+  const summaryRows=fromOnline?onlineGroupRows(rows,headers,group.name,group.id):rows;
+  const state={group,rows:summaryRows,headers,summary:launchBuildOrderSummary(group,summaryRows,headers,true)};
   const content=dialog.querySelector('.groupCardItems');
   state.paintPurchased=()=>void launchLoadPurchaseReconciliation(dialog,catalog,state);
   state.paint=()=>{
@@ -15474,7 +15476,89 @@ console.error('結帳尚未確認，商品已保留：'+e.message);
 ========================================================= */
 function restoreOnlineSessionCache(){if(onlineLoadedAt)return;try{const cached=JSON.parse(sessionStorage.getItem(ONLINE_SESSION_CACHE_KEY)||localStorage.getItem(ONLINE_SESSION_CACHE_KEY)||'null');if(!cached||!Array.isArray(cached.rows)||!Array.isArray(cached.headers))return;onlineRows=cached.rows;onlineHeaders=cached.headers;onlineLoadedAt=Number(cached.savedAt)||0;}catch(_){}}
 function saveOnlineSessionCache(savedAt=Date.now(),rows=onlineRows){try{const payload=JSON.stringify({savedAt,headers:onlineHeaders,rows});sessionStorage.setItem(ONLINE_SESSION_CACHE_KEY,payload);localStorage.setItem(ONLINE_SESSION_CACHE_KEY,payload);}catch(_){}}
+// Resolve whitespace-only order headings against the official catalogue without
+// modifying customer order fields, write keys, or deliberately spaced titles.
+let onlineOfficialLaunchGroups=null,onlineOfficialLaunchPromise=null,onlineOfficialLaunchAt=0,onlineSelectedGroupId='';
+const onlineGroupWhitespaceKey=value=>String(value??'').replace(/\s+/gu,'');
+function makeOnlineOfficialLaunchIndex(groups){
+ const byId=new Map(),byWhitespace=new Map();
+ for(const group of groups){
+  const name=String(group?.name||'').trim(),id=String(group?.id||'').trim();
+  if(!name||!id||byId.has(id))continue;
+  const entry={name,id,status:group.status||'最新開團'},key=onlineGroupWhitespaceKey(name);
+  byId.set(id,entry);
+  const alternatives=byWhitespace.get(key)||[];alternatives.push(entry);byWhitespace.set(key,alternatives);
+ }
+ return {byId,byWhitespace};
+}
+function onlineReadOfficialLaunchCache(){
+ if(!onlineOfficialLaunchGroups)onlineOfficialLaunchGroups=makeOnlineOfficialLaunchIndex([
+  ...(launchListCache('最新開團')||[]),...(launchListCache('已收單')||[])
+ ]);
+ return onlineOfficialLaunchGroups;
+}
+function onlineRefreshOfficialLaunchGroups(){
+ onlineReadOfficialLaunchCache();
+ if(onlineOfficialLaunchPromise||Date.now()-onlineOfficialLaunchAt<60000)return;
+ onlineOfficialLaunchAt=Date.now();
+ const token=authToken;
+ onlineOfficialLaunchPromise=api('launchList',{status:'最新開團',summary:true}).then(data=>{
+  if(authToken!==token||!Array.isArray(data.groups))return;
+  onlineOfficialLaunchGroups=makeOnlineOfficialLaunchIndex([...data.groups,...(launchListCache('已收單')||[])]);
+  if(document.body.dataset.page==='online'&&document.getElementById('onlineResult')&&onlineLoadedAt){
+   if(backendInputFocused()||document.getElementById('appDialog'))backendDeferPaint('online');
+   else refreshCargoViewKeepingScroll();
+  }
+ }).catch(()=>{}).finally(()=>{onlineOfficialLaunchPromise=null;});
+}
+function onlineOfficialGroup(name,id=''){
+ const title=String(name??'').trim(),key=onlineGroupWhitespaceKey(title),index=onlineReadOfficialLaunchCache();
+ const linked=id?index.byId.get(id):null;
+ if(linked)return onlineGroupWhitespaceKey(linked.name)===key?linked:null;
+ const choices=index.byWhitespace.get(key)||[];
+ return !id&&choices.length===1?choices[0]:null;
+}
+function onlineGroupPresentation(row,headers=onlineHeaders){
+ const raw=String(getOnlineData(row,['團名','團組','團','開團名稱'],headers)||'').trim();
+ const rawId=String(getOnlineData(row,['開團ID','launchGroupId'],headers)||'').trim();
+ const official=onlineOfficialGroup(raw,rawId);
+ return {name:official?.name||raw,id:rawId||official?.id||''};
+}
+function onlineGroupRows(rows,headers,name,id=''){
+ const official=onlineOfficialGroup(name,id);
+ const nameKey=onlineGroupWhitespaceKey(official?.name||name);
+ const groupId=id||official?.id||'';
+ return rows.filter(row=>{
+  const group=onlineGroupPresentation(row,headers);
+  if(groupId)return group.id===groupId&&onlineGroupWhitespaceKey(group.name)===nameKey;
+  return group.name===name&&!group.id;
+ });
+}
+function onlineOrderGroupLink(row){
+ const {name,id}=onlineGroupPresentation(row);
+ return name?'<button type="button" class="groupLink" data-group-name="'+esc(name)+'" data-group-id="'+esc(id)+'" onclick="openGroup(this.dataset.groupName,this.dataset.groupId)">'+esc(name)+'</button>｜':'';
+}
+function onlineGroupSearchMatches(row,query){
+ const group=onlineGroupPresentation(row),normalized=onlineGroupWhitespaceKey(String(query).toLowerCase());
+ return !!normalized&&onlineGroupWhitespaceKey(group.name.toLowerCase()).includes(normalized);
+}
+function onlineGroupRestockHeading(summary,rows){
+ const rawTitles=[...new Set(rows.map(row=>String(getGroupName(row)||'').trim()).filter(Boolean))];
+ const buttons=[];
+ // The existing bulk-write endpoint takes one exact stored title. Leave it
+ // intact and provide each unambiguous original scope as a separate action.
+ for(const raw of rawTitles){
+  if(onlineRows.some(row=>String(getGroupName(row)||'').trim()===raw&&onlineGroupPresentation(row).id!==onlineSelectedGroupId))continue;
+  const label=rawTitles.length===1?summary:raw;
+  buttons.push('<button type="button" class="orderSummaryLabel onlineGroupRestockButton" data-online-restock-group="'+esc(raw)+'" onclick="onlineRestockPendingGroup(this.dataset.onlineRestockGroup)" title="只切換原始團名「'+esc(raw)+'」的貨況" '+(pendingGroupRestocks.has(raw)?'disabled':'')+'>'+esc(label)+'</button>');
+ }
+ if(rawTitles.length===1&&buttons.length===1)return buttons[0];
+ const heading='<span class="orderSummaryLabel">'+esc(summary)+'</span>';
+ return heading+(buttons.length?'<details class="onlineGroupRestockScopes"><summary>批次貨況</summary><div title="依原始團名分開操作">'+buttons.join('')+'</div></details>':'');
+}
+
 function renderOnline(){
+onlineRefreshOfficialLaunchGroups();
 resetOnlineCardLayout();
 warmCustomerLineChats();
 restoreOnlineSessionCache();
@@ -16223,7 +16307,14 @@ launchCompletionToast('此筆訂單已改名為「'+newName+'」');
 }
 function showOnlineCurrentView(){
  if(isCustomerView)showOrderCards(onlineRows.filter(row=>String(getCustomerName(row)||'').trim()===onlineSearchText),onlineSearchText);
- else if(isGroupView)showOrderCards(onlineRows.filter(row=>String(getGroupName(row)||'').trim()===onlineSearchText),onlineSearchText);
+ else if(isGroupView){
+  const official=onlineOfficialGroup(onlineSearchText,onlineSelectedGroupId);
+  if(official){
+   onlineSearchText=official.name;onlineSelectedGroupId=official.id;
+   const input=document.getElementById('customerSearch');if(input&&document.activeElement!==input)input.value=official.name;
+  }
+  showOrderCards(onlineGroupRows(onlineRows,onlineHeaders,onlineSearchText,onlineSelectedGroupId),onlineSearchText);
+ }
  else applyOnlineFilter();
 }
 function onlineOrderPaymentRow(items){
@@ -16324,17 +16415,6 @@ x,
 ]
 )||''
 ).toLowerCase();
-const group=
-String(
-getOnlineData(
-x,
-[
-'團名',
-'團組',
-'團'
-]
-)||''
-).toLowerCase();
 const productName=String(getOnlineData(x,['名稱','商品名稱','品名','商品'])||'').toLowerCase();
 const time=String(
 getOnlineData(x,['時間','購買時間'])||''
@@ -16348,7 +16428,7 @@ const last5=toHalfWidthDigits(last5Source).replace(/\D/g,'');
 return(
 customer.includes(key)||
 productName.includes(key)||
-group.includes(key)||
+onlineGroupSearchMatches(x,key)||
 onlineSourceMatches(x,key)||
 (searchDate.length>=3&&dateKey.includes(searchDate))||
 (searchDigits.length>0&&last5.includes(searchDigits))
@@ -16663,7 +16743,7 @@ function isRestockRow(row){
 return cargoCategory(getOnlineData(row,['貨況','狀態']))==='補貨登記';
 }
 function renderRestockSection(rows){
-return `<section class="restockSection"><div class="cardHead"><strong>補貨登記</strong><span>${rows.length} 件</span></div><div class="restockItems">${rows.map(row=>`<div class="restockSwipeRow" data-restock-item-id="${esc(String(row.itemId??''))}" ontouchstart="startRestockSwipe(event,this)" ontouchend="endRestockSwipe(event,this)" ontouchcancel="this._restockSwipe=null"><div class="groupCardItem"><input class="check restockPurchaseCheck" type="checkbox" aria-label="已買到 ${esc(getOnlineData(row,['名稱','商品名稱']))}" onchange="purchaseRestockItem(this,${Number(row.row)})" ${pendingRestockRows.has(Number(row.row))?'checked disabled':''}><span class="groupCardItemName"><span class="restockOriginalDate">${esc(formatOnlineTime(getOnlineData(row,['購買時間','時間'])))}</span>${String(getGroupName(row)||'').trim()?`<button class="groupLink" onclick='openGroup(${JSON.stringify(String(getGroupName(row)))})'>${esc(getGroupName(row))}</button>｜`:''}${esc(getOnlineData(row,['名稱','商品名稱']))}</span><span class="groupCardItemPrice">$${money(getOnlineData(row,['售價','價格'])||0)}</span></div><button type="button" class="restockSwipeDelete orderDelete" onclick="deleteRestockItem(this)" ${restockSwipeBusy()?'disabled':''}>刪除</button></div>`).join('')}</div></section>`;
+return `<section class="restockSection"><div class="cardHead"><strong>補貨登記</strong><span>${rows.length} 件</span></div><div class="restockItems">${rows.map(row=>`<div class="restockSwipeRow" data-restock-item-id="${esc(String(row.itemId??''))}" ontouchstart="startRestockSwipe(event,this)" ontouchend="endRestockSwipe(event,this)" ontouchcancel="this._restockSwipe=null"><div class="groupCardItem"><input class="check restockPurchaseCheck" type="checkbox" aria-label="已買到 ${esc(getOnlineData(row,['名稱','商品名稱']))}" onchange="purchaseRestockItem(this,${Number(row.row)})" ${pendingRestockRows.has(Number(row.row))?'checked disabled':''}><span class="groupCardItemName"><span class="restockOriginalDate">${esc(formatOnlineTime(getOnlineData(row,['購買時間','時間'])))}</span>${onlineOrderGroupLink(row)}${esc(getOnlineData(row,['名稱','商品名稱']))}</span><span class="groupCardItemPrice">$${money(getOnlineData(row,['售價','價格'])||0)}</span></div><button type="button" class="restockSwipeDelete orderDelete" onclick="deleteRestockItem(this)" ${restockSwipeBusy()?'disabled':''}>刪除</button></div>`).join('')}</div></section>`;
 }
 function restockSwipeBusy(){return pendingRestockRows.size>0||onlineEditQueue.some(job=>job.restockOnly);}
 function startRestockSwipe(event,row){
@@ -16806,7 +16886,7 @@ observer.observe(root);
 function onlineSearchCounts(rows,orders){
 const key=String(onlineSearchText||'').normalize('NFKC').trim().toLowerCase();
 const productRows=key&&!isCustomerView&&!isGroupView&&!isFaceToFaceView&&!isStarredView
-?rows.filter(row=>[['名稱','商品名稱','品名','商品'],['團名','團組','團']].some(names=>String(getOnlineData(row,names)||'').normalize('NFKC').toLowerCase().includes(key))):[];
+?rows.filter(row=>String(getOnlineData(row,['名稱','商品名稱','品名','商品'])||'').normalize('NFKC').toLowerCase().includes(key)||onlineGroupSearchMatches(row,key)):[];
 return {orderCount:orders.size,itemCount:productRows.length||rows.length};
 }
 function showOrderCards(rows,summary,pageNumber){
@@ -16838,12 +16918,12 @@ rows.forEach(row=>{if(isRestockRow(row))return;totalAmount+=numberValue(getOnlin
 const searchCounts=onlineSearchCounts(rows,orders);
 const groupItemStats=isGroupView?launchBuildOrderSummary({name:summary},rows,onlineHeaders):null;
 const summaryStats=isGroupView
-?`${groupItemStats.people}人｜<button type="button" class="onlineGroupItemCount" data-group="${esc(summary)}" aria-label="查看 ${esc(summary)} 各品項購買統計" title="各品項購買統計" onclick="onlineShowGroupSummary(this.dataset.group)">${groupItemStats.total}件</button>｜共計 $${money(totalAmount)}`
+?`${groupItemStats.people}人｜<button type="button" class="onlineGroupItemCount" data-group="${esc(summary)}" aria-label="查看 ${esc(summary)} 各品項購買統計" title="各品項購買統計" data-group-id="${esc(onlineSelectedGroupId)}" onclick="onlineShowGroupSummary(this.dataset.group,this.dataset.groupId)">${groupItemStats.total}件</button>｜共計 $${money(totalAmount)}`
 :`${searchCounts.orderCount} 筆訂單(${searchCounts.itemCount})｜總金額 $${money(totalAmount)}`;
 let html=isFaceToFaceView?'':`
 <div class="card">
 <div class="cardHead groupSummary ${singleCustomerView?'customerSummary':''}">
-${singleCustomerView?`${customerMessageButton(summary,false,rows)}<span class="orderSummaryLabel">${customerIdentity(summary||'未填姓名',rows)}</span>`:`${isGroupView?`<button type="button" class="orderSummaryLabel onlineGroupRestockButton" data-online-restock-group="${esc(summary)}" onclick="onlineRestockPendingGroup(this.dataset.onlineRestockGroup)" title="點擊切換此團的未訂購與補貨登記" ${pendingGroupRestocks.has(String(summary).trim())?'disabled':''}>${esc(summary)}</button>`:`<span class="orderSummaryLabel">${esc(summary||'待出貨')}</span>`}`}<span class="orderSummaryStats">${summaryStats}</span>
+${singleCustomerView?`${customerMessageButton(summary,false,rows)}<span class="orderSummaryLabel">${customerIdentity(summary||'未填姓名',rows)}</span>`:`${isGroupView?onlineGroupRestockHeading(summary,rows):`<span class="orderSummaryLabel">${esc(summary||'待出貨')}</span>`}`}<span class="orderSummaryStats">${summaryStats}</span>
 </div>
 <div class="groupCards orderCards">
 `;
@@ -16912,7 +16992,7 @@ ${order.items.map(row=>`
 <div class="groupCardItem ${isOpenedRow(row)?'opened':''}">
 <input class="check shipCheck" type="checkbox" value="${esc(row.row)}" data-payment-item-id="${esc(row.itemId??'')}" ${isOpenedRow(row)?'disabled':''}>
 ${onlineCargoBadgeMarkup(row,!!row.itemId&&activeCargoPickerItemId===String(row.itemId))}
-<span class="groupCardItemName">${showItemDates&&formatOnlineTime(getOnlineData(row,['時間','購買時間']))?`<span class="orderItemDate">${esc(formatOnlineTime(getOnlineData(row,['時間','購買時間'])))}｜</span>`:''}${String(getGroupName(row)||'').trim()?`<button class="groupLink" onclick='openGroup(${JSON.stringify(String(getGroupName(row)))})'>${esc(getGroupName(row))}</button>｜`:''}${esc(getOnlineData(row,['名稱','商品名稱']))}</span>
+<span class="groupCardItemName">${showItemDates&&formatOnlineTime(getOnlineData(row,['時間','購買時間']))?`<span class="orderItemDate">${esc(formatOnlineTime(getOnlineData(row,['時間','購買時間'])))}｜</span>`:''}${onlineOrderGroupLink(row)}${esc(getOnlineData(row,['名稱','商品名稱']))}</span>
 <span class="groupCardItemPrice">$${money(getOnlineData(row,['售價','價格'])||0)}${itemDeposits&&numberValue(getOnlineData(row,['訂金']))!==0?` <span class="groupCardItemDeposit">(${money(numberValue(getOnlineData(row,['訂金'])))})</span>`:''}</span>
 </div>
 ${!!row.itemId&&activeCargoPickerItemId===String(row.itemId)?`<div class="cargoChoiceRow">${cargoChoiceMarkup(row)}</div>`:''}
@@ -16964,16 +17044,16 @@ function rememberOnlineCustomerOrigin(){
 const root=document.getElementById('onlineResult');
 const scroll=[];for(let el=root;el;el=el.parentElement)scroll.push({el,top:el.scrollTop,left:el.scrollLeft});
 const cards=new Map();(root?onlineQueryAll('.groupCard',root):[]).forEach(card=>{const key=card.querySelector('.groupCardMeta')?.dataset.rows;const items=card.querySelector('.groupCardItems');if(key&&items)cards.set(key,onlineScrollPosition(items).top);});
-onlineCustomerHistory.push({search:onlineSearchText,cargo:onlineCargo,customer:isCustomerView,group:isGroupView,face:isFaceToFaceView,star:isStarredView,orderPage:root?.onlineOrderPage?.currentPage||1,scroll,cards,pageTop:document.scrollingElement?.scrollTop||0,checked:[...onlineQueryAll('.shipCheck:checked')].map(el=>el.value)});
+onlineCustomerHistory.push({search:onlineSearchText,cargo:onlineCargo,customer:isCustomerView,group:isGroupView,groupId:onlineSelectedGroupId,face:isFaceToFaceView,star:isStarredView,orderPage:root?.onlineOrderPage?.currentPage||1,scroll,cards,pageTop:document.scrollingElement?.scrollTop||0,checked:[...onlineQueryAll('.shipCheck:checked')].map(el=>el.value)});
 }
 function syncOnlineBackButton(){const button=document.getElementById('onlineBackButton');if(button)button.hidden=!isCustomerView||!onlineCustomerHistory.length;}
 function backOnlineCustomer(){
 const saved=onlineCustomerHistory.pop();if(!saved)return;
-onlineSearchText=saved.search;onlineCargo=saved.cargo;isCustomerView=saved.customer;isGroupView=saved.group;isFaceToFaceView=saved.face;isStarredView=!!saved.star;
+onlineSearchText=saved.search;onlineCargo=saved.cargo;isCustomerView=saved.customer;isGroupView=saved.group;onlineSelectedGroupId=saved.groupId||'';isFaceToFaceView=saved.face;isStarredView=!!saved.star;
 const input=document.getElementById('customerSearch');if(input)input.value=saved.search;
 const filter=document.getElementById('cargoFilter');if(filter)filter.value=saved.cargo;
 if(saved.customer)showOrderCards(onlineRows.filter(row=>String(getCustomerName(row)||'').trim()===saved.search),saved.search);
-else if(saved.group)showOrderCards(onlineRows.filter(row=>String(getGroupName(row)||'').trim()===saved.search),saved.search);
+else if(saved.group)showOnlineCurrentView();
 else applyOnlineFilter();
 const restoredPage=document.getElementById('onlineResult')?.onlineOrderPage;if(restoredPage&&saved.orderPage)showOrderCards(restoredPage.rows,restoredPage.summary,saved.orderPage);
 syncOnlineBackButton();
@@ -16998,10 +17078,11 @@ if(input)input.value=target;
 showOrderCards(rows,target);syncOnlineBackButton();
 }
 /* 點擊團名後，同一團內依顧客與下單日期成卡。 */
-function openGroup(group){
+function openGroup(group,id=''){
 isFaceToFaceView=false;isStarredView=false;
-const target=String(group).trim();
-const rows=onlineRows.filter(row=>String(getGroupName(row)||'').trim()===target);
+const official=onlineOfficialGroup(group,id),target=official?.name||String(group).trim();
+onlineSelectedGroupId=id||official?.id||'';
+const rows=onlineGroupRows(onlineRows,onlineHeaders,target,onlineSelectedGroupId);
 onlineSearchText=target;
 onlineCargo='';
 isGroupView=true;
@@ -19966,7 +20047,7 @@ body:has(.launchCatalogCard :is([data-launch-clothing-size],[data-odm-color]):ac
  #launchDialog:has(.launchCatalogGrid){padding-inline:8px}
 }
 </style>
-<style>.onlineGroupRestockButton{appearance:none;border:0;background:transparent;padding:0;color:inherit;font:inherit;font-weight:inherit;text-align:left;cursor:pointer}.onlineGroupRestockButton:disabled{opacity:.6;cursor:wait}</style><style id="launch-draw-variant-editor">
+<style>.onlineGroupRestockScopes{position:relative;font-size:12px;font-weight:500}.onlineGroupRestockScopes summary{cursor:pointer;color:#62564b}.onlineGroupRestockScopes div{position:absolute;left:0;top:100%;z-index:2;background:#fff;padding:5px 8px;border-radius:7px;box-shadow:0 2px 10px #0002;min-width:max-content}.onlineGroupRestockScopes button{display:block;white-space:pre;padding:6px 2px}.onlineGroupRestockButton{appearance:none;border:0;background:transparent;padding:0;color:inherit;font:inherit;font-weight:inherit;text-align:left;cursor:pointer}.onlineGroupRestockButton:disabled{opacity:.6;cursor:wait}</style><style id="launch-draw-variant-editor">
 .launchDialog .launchProductFields>.launchDrawEditFields{grid-column:1/-1;display:grid;gap:12px;min-width:0}
 .launchDialog .launchDrawAssignment select{width:auto;min-width:96px}
 .launchDialog .launchDrawEditVariant{display:grid;grid-template-columns:minmax(0,2fr) repeat(2,minmax(0,1fr));gap:8px 12px;min-width:0;margin:0;padding:9px 12px 12px;border:1px solid var(--border);border-radius:10px}
