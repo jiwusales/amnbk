@@ -13956,8 +13956,18 @@ function inventoryApplyOfficialShortage(item,result){
 }
 function inventoryHasZeroOrX(item,names){const value=inventoryCellState(item,names);return value==='x'||value===0;}
 function inventoryNoteHasUrl(item){return /(?:https?:\/\/|www\.)\S+/i.test(String(inventoryValue(item,['備註','備註欄','說明'])||'').trim());}
+function inventoryStockCheckHasUrl(item,note=inventoryValue(item,['備註','備註欄','說明'])){
+ const checkable=value=>{
+  if(!/^https?:\/\/[^/\s]/i.test(String(value||'')))return false;
+  try{
+   const url=new URL(value),host=url.hostname.toLowerCase();
+   return !!host&&!url.username&&!url.password&&host!=='tmall.com'&&!host.endsWith('.tmall.com');
+  }catch{return false;}
+ };
+ return checkable(inventoryProductUrl(item))||launchOtherChannelURLs(note).some(checkable);
+}
 async function checkInventoryUrl(row){
- const item=inventoryRows.find(item=>Number(item.row)===Number(row));if(!item||inventoryPhysicalCount(item)>1||inventoryStatusCheckingRows.has(Number(row)))return;
+ const item=inventoryRows.find(item=>Number(item.row)===Number(row));if(!item||inventoryPhysicalCount(item)>1||!inventoryStockCheckHasUrl(item)||inventoryStatusCheckingRows.has(Number(row)))return;
  inventoryStatusCheckingRows.add(Number(row));renderInventoryContent();
  try{const result=await api('checkInventoryAvailability',{row});{const updatedItem=inventoryRows.find(entry=>Number(entry.row)===Number(row));if(updatedItem)updatedItem.inventoryAvailabilityDetail=result.detail||'';}inventoryApplyAvailabilityResult(item,result);inventoryLoadedAt=Date.now();saveInventorySessionCache();/* Availability details are shown on the card. */}
  catch(error){alert(jiwuErrorText(error,'system'));}
@@ -14756,7 +14766,7 @@ const legacyUnavailable=legacyEmpty&&(listing==='下架'||inventoryOfficialShort
 const unavailable=!inventoryHasPhysicalStock(item)&&(stockIsZero&&shortage||legacyUnavailable);
 const needsOtherChannel=inventoryNeedsOtherChannelCheck(item);
 const borderClass=needsOtherChannel?'needsOtherChannel':relisted?'relisted':(stockState===1?'stockOne':(typeof stockState==='number'&&stockState>1?'stockAvailable':(nonstock>0?'nonstockAvailable':'stockZero')));
-const canCheck=inventoryPhysicalCount(item)<=1&&!tmallStockBadgeHidden(inventoryProductUrl(item),note);
+const canCheck=inventoryPhysicalCount(item)<=1&&inventoryStockCheckHasUrl(item,note);
 const availabilityMark=!canCheck?'':availability==='yes'?'⭕️':availability==='no'?'❌':availability==='unknown'?'⚠️':inventoryPhysicalCount(item)===1?'⚠️':'';
 const originalText=inventoryOriginalDisplay(item,original);
 const pricesMarkup=originalText?`<span class="inventoryOriginal">${originalText}</span><span class="inventoryPriceDivider">｜</span><button class="inventorySaleButton" onclick="beginInventoryPriceEdit(${Number(item.row)},this)" title="點擊修改售價">${sale!==''?'$'+money(sale):'—'}</button>`:`<button class="inventorySaleButton" onclick="beginInventoryPriceEdit(${Number(item.row)},this)" title="點擊修改售價">${sale!==''?'$'+money(sale):'—'}</button>`;
