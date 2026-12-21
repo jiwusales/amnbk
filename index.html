@@ -16980,6 +16980,8 @@ const pageCount=Math.max(1,Math.ceil(ordersToRender.length/pageSize));
 const currentPage=Math.max(1,Math.min(pageCount,Math.floor(Number(pageNumber??(previousPage?.viewKey===viewKey?previousPage.currentPage:1)))||1));
 const visibleOrders=ordersToRender.slice((currentPage-1)*pageSize,currentPage*pageSize);
 res.onlineOrderPage={rows,summary,viewKey,currentPage,pageCount,pageSize};
+// Optimistic edits repaint onlineRows while the server save is still pending.
+const paymentBase=onlineEditBase?new Map(onlineEditBase.map(row=>[String(row.itemId??''),row])):null;
 visibleOrders.forEach(order=>{
 let orderTotal=0;
 let orderShipping=0;
@@ -16992,6 +16994,10 @@ orderTotal+=numberValue(getOnlineData(row,['售價','價格']))+rowShipping;
 const itemDeposits=order.items.length>1&&order.items.slice(1).some(row=>{const value=getOnlineData(row,['訂金']);return value!==''&&value!=null;});
 const deposit=itemDeposits?order.items.reduce((sum,row)=>sum+numberValue(getOnlineData(row,['訂金'])),0):(order.items.map(row=>getOnlineData(row,['訂金'])).find(v=>v!==''&&v!=null)??'');
 const reportedPaymentRow=onlineOrderPaymentRow(order.items);
+const savedPaymentItems=paymentBase?order.items.map(row=>row.itemId?paymentBase.get(String(row.itemId)):null).filter(Boolean):order.items;
+const savedPaymentRow=savedPaymentItems.length?onlineOrderPaymentRow(savedPaymentItems):null;
+const savedPaymentMethod=savedPaymentRow?getOnlineData(savedPaymentRow,['付款方式','支付方式','付款','收款方式']):'';
+const savedPaymentCode=savedPaymentRow?getLast5(savedPaymentRow):'';
 const last5=getLast5(reportedPaymentRow)||'';
 const last5Display=String(last5).trim()==='現金'?'💰':last5;
 const orderDates=new Set(order.items.map(row=>formatOnlineTime(getOnlineData(row,['時間','購買時間']))).filter(Boolean));
@@ -17050,7 +17056,7 @@ ${openedWithoutPayment?'':`
 ${orderCardPaymentText(last5,payment)?`<span class="orderLast5">${esc(orderCardPaymentText(last5,payment))}</span>`:''}
 ${numberValue(deposit)!==0?`<span class="orderDeposit"><span class="orderDepositLabel">訂金</span>${depositMarkup}</span>`:''}
 `}
-${paymentItemsKey?`<span class="paymentCardReport" hidden data-payment-report="${esc(paymentItemsKey)}" data-payment-regular="${esc(regularPaymentKey)}"></span>`:''}
+${paymentItemsKey?`<span class="paymentCardReport" hidden data-payment-report="${esc(paymentItemsKey)}" data-payment-regular="${esc(regularPaymentKey)}" data-saved-payment-method="${esc(savedPaymentMethod||'')}" data-saved-payment-code="${esc(savedPaymentCode||'')}"></span>`:''}
 <button type="button" class="btn light reconcileButton ${reconciled?'isDone':''}" onclick="toggleOnlineReconciled(this)">${reconciled?'完成':'對帳'}</button>
 ${paymentItemsKey?`<button type="button" class="btn light reconcileButton paymentCardOpen" data-payment-items="${esc(paymentItemsKey)}" data-payment-amount="${Number(orderTotal)||0}">匯款卡</button>`:''}
 </div>
@@ -20713,14 +20719,31 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
   catch(e){$('paymentReceiptAmount').textContent=e.message;}
  }
  function paintSentOrders(){for(const el of document.querySelectorAll('[data-payment-items]'))el.classList.toggle('isSent',sentOrders.has(el.dataset.paymentItems));}
+ function paymentReportContext(method,code){
+  const clean=value=>String(value??'').normalize('NFKC').trim().toUpperCase();
+  const stored=clean(method),value=clean(code);
+  const bankOf=v=>/^(?:寶中信|中信|中國信託)/.test(v)?'822':/^(?:花LB|LB|連線銀行)/.test(v)?'824':/^(?:國泰|國泰世華)/.test(v)?'013':'';
+  if(/^(?:現金|💰|面交)$/.test(stored)||/^(?:現金|💰)$/.test(value))return {kind:'offline',bank:''};
+  if(stored==='LP'||value==='LP')return {kind:'friend',bank:''};
+  if(stored==='IPASS'||value==='IPASS')return {kind:'ipass',bank:''};
+  const bank=bankOf(stored)||bankOf(value),numeric=/(?:^|[^0-9])[0-9]{5}(?![0-9])/.test(value);
+  if(stored.includes('無卡')||(!numeric&&value.includes('無卡')))return {kind:'cardless',bank};
+  if(numeric||bank||/^(?:匯款|轉帳|銀行轉帳)$/.test(stored))return {kind:'transfer',bank};
+  return {kind:'',bank:''};
+ }
+ function paymentReportMatches(c,current){
+  return (!current.kind||c.kind===current.kind)&&(!current.bank||String(c.bank_code||'')===current.bank);
+ }
  function paintReports(){
   for(const el of document.querySelectorAll('[data-payment-report]')){
-   const c=reportCache.get(el.dataset.paymentReport);
+   const current=paymentReportContext(el.dataset.savedPaymentMethod,el.dataset.savedPaymentCode);
+   const findReport=key=>(reportCache.get(key)||[]).find(report=>paymentReportMatches(report,current));
+   const c=findReport(el.dataset.paymentReport);
    // A restock-only row can be on the sales card but was not sent for payment.
    // Never match a partially overlapping set of regular order items.
-   const transfer=c||reportCache.get(el.dataset.paymentRegular);
+   const transfer=c||findReport(el.dataset.paymentRegular);
    const lbTransfer=transfer?.kind==='transfer'&&transfer.bank_code==='824'?transfer:null;
-   const stamp=(c?.id||'')+'|'+(lbTransfer?.id||'');
+   const stamp=[c?.id,lbTransfer?.id,current.kind,current.bank,el.dataset.savedPaymentCode].join('|');
    if(el.dataset.painted===stamp)continue;
    el.dataset.painted=stamp;el.replaceChildren();el.hidden=!c;
    const nativeDeposit=el.parentElement?.querySelector(':scope > .orderDeposit');
@@ -20734,11 +20757,15 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
    if(nativeCode){
     if(!Object.hasOwn(nativeCode.dataset,'originalPaymentCode'))nativeCode.dataset.originalPaymentCode=nativeCode.textContent;
     let display=nativeCode.dataset.originalPaymentCode;
+    if(current.kind&&current.kind!=='cardless')display=display.split(/\r?\n/).filter(line=>!line.includes('無卡')||/(?:^|[^0-9])[0-9]{5}(?![0-9])/.test(line)).join('\n');
     if(c?.kind==='cardless'){
      const nativeBank=c.bank_code==='824'?'LB':short[c.bank_code];
      const parts=new Intl.DateTimeFormat('en-US',{timeZone:'Asia/Taipei',month:'2-digit',day:'2-digit'}).formatToParts(new Date(c.reported_at));
      const mm=parts.find(p=>p.type==='month')?.value,dd=parts.find(p=>p.type==='day')?.value;
-     if(nativeBank&&mm&&dd){const expected=nativeBank+mm+dd+'無卡';display=display.split(/\r?\n/).filter(x=>x.replace(/\s+/g,'')!==expected).join('\n');}
+     if(nativeBank&&mm&&dd){
+      const marker=new RegExp('^(?:寶)?'+nativeBank+'(?:無卡)?0?'+Number(mm)+'(?:/|\\.)?0?'+Number(dd)+'(?:無卡)?$');
+      display=display.split(/\r?\n/).filter(x=>!x.includes('無卡')||!marker.test(x.normalize('NFKC').replace(/\s+/g,''))).join('\n');
+     }
     }
     if(validLBLast5)display=display.split(/\r?\n/).filter(line=>line.trim()!==lbLast5).join('\n');
     if(nativeCode.textContent!==display)nativeCode.textContent=display;
@@ -20759,7 +20786,7 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
   }
  }
  async function readReports(){
-  if(sentAuth!==authToken){sentAuth=authToken;sentOrders.clear();paintSentOrders();}
+  if(sentAuth!==authToken){sentAuth=authToken;sentOrders.clear();reportCache.clear();paintReports();paintSentOrders();}
   if(pending||document.body.dataset.page!=='online'||!authToken)return;
   const visibles=[...document.querySelectorAll('[data-payment-report]')].filter(e=>e.getClientRects().length||e.closest('.groupCard')?.getClientRects().length);
   const itemIds=[...new Set(visibles.flatMap(e=>refs(e.dataset.paymentReport)))].slice(0,600);
@@ -20767,7 +20794,7 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
   pending=true;
   try{
    const data=await api('paymentCardStatus',{itemIds}),next=new Map();
-   for(const c of data.cards){const k=keyOf(c.order_item_ids||[]);if(c.send_state==='sent')sentOrders.add(k);if(c.reported_at&&!next.has(k))next.set(k,c);}
+   for(const c of data.cards){const k=keyOf(c.order_item_ids||[]);if(c.send_state==='sent')sentOrders.add(k);if(c.reported_at){if(!next.has(k))next.set(k,[]);next.get(k).push(c);}}
    reportCache=next;paintReports();paintSentOrders();
   }catch{ /* Existing online workflow can operate if the payment service is unavailable. */ }
   finally{pending=false;}
