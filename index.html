@@ -2189,6 +2189,7 @@ function launchNormalizeGroupURLs(group){
 function launchSafeURL(v){try{const u=new URL(launchNormalizeURL(v));return ['http:','https:'].includes(u.protocol)?u.href:'';}catch(_){return '';}}
 function launchProductImageURL(item){
  const primary=launchSafeURL(item?.url),monitor=item?.availabilityMonitor;
+ if(launchDrawType(item)&&launchMoguDrawURLs(launchCurrent,item))return primary;
  if(!monitor||monitor.failed||launchSafeURL(monitor.url)!==primary||!Array.isArray(monitor.channels))return primary;
  const notes=String(item?.note||'').match(/(?:https?:\/\/|www\.)[^\s<>"'，。；、（）【】]+/gi)||[];
  const urls=[...new Set([primary,...notes.map(link=>launchSafeURL(link.replace(/[.,;!?，。；！？」』）)\]]+$/g,'')))].filter(Boolean))];
@@ -10436,12 +10437,15 @@ function launchCopyClosedProducts(event){
 
 const launchAvailabilityChecks=new Map();
 function launchAvailabilitySourceURLs(item){
- const urls=[launchSafeURL(item.url),...launchOtherChannelURLs(item.note)];
+ const primary=launchSafeURL(item.url);
+ if(launchDrawType(item)&&launchMoguDrawURLs(launchCurrent,item))return primary&&!tmallStockBadgeHidden(primary)?[primary]:[];
+ const urls=[primary,...launchOtherChannelURLs(item.note)];
  return [...new Set(urls.filter(url=>url&&!tmallStockBadgeHidden(url)))];
 }
-function launchAvailabilityKey(group,item){return JSON.stringify([group.id,item.id,String(item.url||'').trim(),launchAvailabilitySourceURLs(item)]);}
+function launchAvailabilityKey(group,item){return JSON.stringify([group.id,item.id,String(item.url||'').trim(),launchDrawType(item),launchAvailabilitySourceURLs(item)]);}
 function launchAvailabilityMonitorMatches(item,monitor){
  if(!monitor||monitor.url!==String(item.url||'').trim())return false;
+ if(launchDrawType(item)&&launchMoguDrawURLs(launchCurrent,item)&&monitor.moguDraw!==launchDrawType(item))return false;
  if(!monitor.channelURLs)return true;
  try{
   const urls=[...new Set(JSON.parse(monitor.channelURLs).map(launchSafeURL))];
@@ -10467,7 +10471,8 @@ function launchAvailabilityButton(item,index){
  const hasStock=Number(item.stockQuantity)>0;
  const stockLabel=state.available===true?'官網有貨':state.available===false?'官網缺貨':'貨況待確認';
  const statusLabel=state.failed&&state.available!==null?'本次待確認（上次確認：'+stockLabel+'）':stockLabel;
- const title=hasStock?'已有現貨，不需檢查':state.busy?'正在偵測官網貨況（保留上次結果）':statusLabel+(state.detail?'：'+state.detail:'')+'；點擊重新偵測';
+ const draw=launchDrawType(item);
+ const title=(draw?(draw==='box'?'抱盒：':'單抽：'):'')+(hasStock?'已有現貨，不需檢查':state.busy?'正在偵測官網貨況（保留上次結果）':statusLabel+(state.detail?'：'+state.detail:'')+'；點擊重新偵測');
  return `<button class="launchAvailability${state.failed&&state.available!==null?' isPending':''}" data-launch-availability="${index}" type="button" title="${esc(title)}" aria-label="${esc(title)}" ${state?.busy||hasStock?'disabled':''} onclick="launchCheckProductAvailability(${index},this)">${mark}</button>`;
 }
 const launchAvailabilityPending=new Map(),launchAvailabilityBatches=new Map();
@@ -10486,8 +10491,10 @@ function launchRefreshAvailabilityControls(key){
  const index=group?.items.findIndex(item=>launchAvailabilityKey(group,item)===key)??-1;
  if(index<0)return;
  const item=group.items[index];
- document.querySelectorAll(`.launchAllItem[data-launch-sort-index="${index}"]`).forEach(row=>{
+ document.querySelectorAll(`.launchAllItem[data-launch-stock-index="${index}"],.launchAllItem:not([data-launch-stock-index])[data-launch-sort-index="${index}"]`).forEach(row=>{
   launchPaintAvailabilityBorder(row,item);
+  const slot=row.querySelector('[data-launch-variant-stock]');
+  if(slot){slot.innerHTML=launchAvailabilityButton(item,index);return;}
   const control=row.querySelector(`[data-launch-availability="${index}"]`);
   if(control)control.outerHTML=launchAvailabilityButton(item,index);
  });
@@ -19190,7 +19197,7 @@ function launchCatalogAddImage(event,index){
 function launchCatalogProductImage(item,index,single=null,singleIndex=-1,imageIndex=0,odmVariant=false){
  const name=esc(launchDisplayName(item));
  const image=launchSafeURL(item.images?.[imageIndex]||single?.images?.[0]);
- const ownURL=launchProductImageURL(item),url=ownURL||(single?launchProductImageURL(single):'');
+ const ownURL=launchProductImageURL(item),url=ownURL||(single&&!(launchDrawType(item)&&launchMoguDrawURLs(launchCurrent,item,single))?launchProductImageURL(single):'');
  const linkIndex=ownURL?index:singleIndex;
  const link=url?`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" class="launchCatalogImage" ${odmVariant?'data-odm-variant ':''}data-launch-product-link="${linkIndex}" aria-label="開啟 ${name} 商品頁面">`:'<span class="launchCatalogImage">';
  const picture=image?`<img class="inventoryProductImage" src="${launchImage(image)}" alt="${name}" draggable="false" decoding="async" onerror="this.hidden=true">`:`<span class="inventoryNoImage" oncontextmenu="launchCatalogAddImage(event,${index})">無圖片</span>`;
@@ -19201,6 +19208,12 @@ function launchCatalogSwitchVariant(button,index){
  card.querySelectorAll('.launchCatalogVariant').forEach(control=>control.setAttribute('aria-pressed',control===button));
  card.querySelectorAll('[data-launch-catalog-variant]').forEach(controls=>{controls.hidden=Number(controls.dataset.launchCatalogVariant)!==index;});
  launchCatalogPaintVariantImage(card,index);
+ const item=launchCurrent?.items[index],slot=card.querySelector('[data-launch-variant-stock]');
+ if(item&&slot){
+  card.dataset.launchStockIndex=String(index);
+  slot.innerHTML=launchAvailabilityButton(item,index);
+  launchPaintAvailabilityBorder(card,item);
+ }
 }
 function launchCatalogPaintVariantImage(card,index,imageIndex=0){
  const singleIndex=Number(card.dataset.launchSortIndex),item=launchCurrent?.items[index];
@@ -19678,11 +19691,11 @@ function launchCatalogCardHTML(group,entry,position,index=launchLegacyCoverIndex
   const selected=entry.odm&&launchCanvasSelectionApplies(p)?entry.indices.some(i=>launchIsProductSelected(group.items[i])):launchIsProductSelected(p)||!!partner&&launchIsProductSelected(partner);
   const name=esc(launchDisplayName(display));
   const availabilityClass=launchAvailabilityChangeClass(p)+(entry.odm?' launchLegacyOdm':'');
-  return `<article class="launchAllItem inventoryCard launchCatalogCard${print?' launchCatalogPrintCard':''}${peer?' launchCatalogDrawCard':hasSizes?' launchCatalogSizeCard':formats.length?' launchCatalogFormatCard':''}${availabilityClass}" data-launch-sort-index="${index}" data-launch-product-id="${esc(p.id)}" data-launch-catalog-position="${position}" data-launch-card-span="${span}" ondragstart="return false" onpointerdown="launchCatalogPointer(event,${position})" ontouchstart="launchCatalogTouch(event,${position})">
+  return `<article class="launchAllItem inventoryCard launchCatalogCard${print?' launchCatalogPrintCard':''}${peer?' launchCatalogDrawCard':hasSizes?' launchCatalogSizeCard':formats.length?' launchCatalogFormatCard':''}${availabilityClass}" data-launch-sort-index="${index}" data-launch-product-id="${esc(p.id)}"${peer?' data-launch-stock-index="'+index+'"':''} data-launch-catalog-position="${position}" data-launch-card-span="${span}" ondragstart="return false" onpointerdown="launchCatalogPointer(event,${position})" ontouchstart="launchCatalogTouch(event,${position})">
    ${p.isDraft&&launchCanvasSelectionApplies(p)?`<input class="launchDraftCanvasToggle" type="checkbox" data-launch-product-select="${index}" aria-label="顯示於畫布 ${name}" title="顯示於目前畫布" ${selected?'checked':''} onchange="launchSetProductVisible(${index},this.checked,${peerIndex})">`:`<input hidden data-launch-product-select="${index}" type="checkbox" ${selected?'checked':''}>
    <button class="launchCatalogSelect" type="button" aria-label="選取 ${name}" aria-pressed="${selected}" onclick="launchCatalogSelect(${index},${peerIndex})" onkeydown="launchCatalogSortKey(event,${position})"></button>`}
    ${p.isDraft?'<span class="launchProductDraftBadge">草稿</span>':''}
-   ${launchAvailabilityButton(p,index)}${launchProductOrderInput(p,index,position)}
+   ${peer?`<span data-launch-variant-stock style="display:contents">${launchAvailabilityButton(p,index)}</span>`:launchAvailabilityButton(p,index)}${launchProductOrderInput(p,index,position)}
    <div class="inventoryImageWrap">${launchCatalogProductImage(view,index,null,-1,0,!!choice&&!entry.odm)}</div>
    <div class="inventoryInfo"><button type="button" class="inventoryName launchCatalogName" onclick="launchProductDialog(${index})">${launchCardNameHtml(launchDisplayName({...display,name:printTitle||display.name}))}</button>
     ${launchCatalogPriceRow(view,index,peer?'單抽':'',true,peer?'單抽':'',!entry.odm&&jiwuSeparatePrices(p)&&choice?.variantId?choice:null)}${peer?launchCatalogPriceRow(peer,peerIndex,'抱盒',false,launchCatalogBoxLabel(p,peer)):''}
