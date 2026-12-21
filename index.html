@@ -4632,6 +4632,19 @@ async function launchSaveClick(options={}){
  // Repeated SAVE clicks while this exact canvas is queued share one write.
  const ordinary=!options.previousStatus&&!options.publishItemIds?.length;
  const pending=launchQueuedSaveContexts.get(id);
+ if(ordinary&&source===launchCurrent&&!options.progressId&&!options.airTwokyoItemId&&!options.onStart&&!options.onSuccess&&!options.onFailure&&
+    !launchSavePendingByGroup.has(id)&&!launchFailedSaves.has(id)&&!stagedPresentation&&!submittedRepairs?.size&&
+    submittedBase?.id===id&&submittedBase.revision===snapshot.revision){
+  const baseline=launchNormalizeGroupURLs(structuredClone(submittedBase));
+  launchPreserveEmptyPanels(baseline);
+  if(baseline.items?.some(p=>p.catalogCover?.family||(!p.apparelOptions&&p.japaneseName&&p.url?.includes("odm-shop.talking.design"))))launchPrepareCatalogCovers(baseline);
+  if(signature(baseline)===savedSignature){
+   launchDirty=false;
+   const button=document.getElementById('launchSave');if(button)button.textContent='SAVE';
+   document.querySelectorAll('[data-launch-save]').forEach(button=>button.textContent='SAVE');
+   return true;
+  }
+ }
  if(ordinary&&!Object.keys(options).length&&pending?.ordinary&&pending.auth===authToken&&
     launchSubmittedSignatures.get(id)===savedSignature&&JSON.stringify(pending.snapshot)===JSON.stringify(snapshot))return launchSaveTail;
  let submittedRequest;
@@ -8452,7 +8465,7 @@ function launchCloseUnchangedProduct(){
 function launchSingleFormState(form){
  const fields=form.elements;
  return JSON.stringify([launchPrintFields(form),fields.namedItem('name')?.value,fields.namedItem('role')?.value,
-  form.jiwuApparelOptions,form.jiwuManualColors?.enabled]);
+  form.jiwuApparelOptions,form.jiwuManualColors?.enabled,form.jiwuDrawEdit?.type,form.jiwuDrawEdit?.peerId,form.jiwuDrawEdit?.converted]);
 }
 async function launchSaveProductPrints(editor){
  if(editor.saving||!launchPrintEditorCurrent(editor))return;
@@ -8572,7 +8585,7 @@ function launchRenderProductForm(index,mode,editor){
   launchAutoProductInfo(form,{expandMunyu:index<0});launchSuggestFormKind(form);void launchLoadProductKinds(root);launchLoadPriceHistory();
   form.jiwuCutoutInitialForm=launchCutoutFormSignature(form);
   if(editor)editor.active.initial=launchPrintFields(form);
-  else if(index>=0&&!p.isDraft&&!draw&&!odm)form.jiwuInitialProductState=launchSingleFormState(form);
+  else if(index>=0&&!p.isDraft&&!odm)form.jiwuInitialProductState=launchSingleFormState(form);
   form.addEventListener('input',event=>{if(event.target.name==='price')launchPaintPriceHistory();else if(['kind','original'].includes(event.target.name))launchLoadPriceHistory();});
  }
 }
@@ -8726,7 +8739,7 @@ async function launchProductSubmit(e,index,mode,preparedItems=null){
  if(e.target.jiwuPrintEditor)return launchSaveProductPrints(e.target.jiwuPrintEditor);
  const form=e.target;
  if(mode==='single'&&index>=0&&!preparedItems&&form.jiwuInitialProductState&&
-    !form.jiwuImageCutouts?.size&&!form.jiwuCutoutUploads?.size&&!form.jiwuTalkingSubmit&&!form.jiwuDrawEdit&&
+    !form.jiwuImageCutouts?.size&&!form.jiwuCutoutUploads?.size&&!form.jiwuTalkingSubmit&&
     form.jiwuInitialProductState===launchSingleFormState(form))return launchCloseUnchangedProduct();
  return launchProcessProductForm(form,index,mode,preparedItems);
 }
@@ -15764,7 +15777,7 @@ const storedMethod=normalizePayment(getPaymentMethod(reportedPaymentRow)||getPay
 const payment=storedMethod==='面交'?'LB':storedMethod||'LB';
 const last5=getLast5(reportedPaymentRow)||'';
 document.body.insertAdjacentHTML('beforeend',`<div id="appDialog" class="dialogOverlay"><div class="dialogCard manualOnlineDialog"><form onsubmit="submitOrderEdit(event)"><div class="orderEditHeader" style="margin-bottom:12px"><select id="orderEditSource" aria-label="訂單來源" title="訂單來源">${[...new Set([String(getOnlineData(items[0],['來源','通路','平台'])||'LINE'),'LINE','IG','官網','本帳','熊帳','@'])].map(value=>`<option value="${esc(value)}">${esc(value)}</option>`).join('')}</select><input id="orderEditTime" type="text" inputmode="numeric" maxlength="5" aria-label="日期" title="月/日" placeholder="月/日" value="${esc(orderEditTimeValue(items).slice(5,10).replace('-','/'))}"><input id="orderEditClock" type="text" inputmode="numeric" maxlength="4" aria-label="時間（四位數字，24小時制）" title="時間（四位數字，例如 2036）" placeholder="例如 2036" value="${esc(orderEditTimeValue(items).slice(11,16).replace(':','')||'0000')}"><select id="orderEditPayment" aria-label="付款方式" onchange="syncOrderEditPayment()">${['LB','中信','LP','ipass','寶中信','花LB','國泰','現金'].map(value=>`<option value="${value}" ${payment===value?'selected':''}>${value}</option>`).join('')}</select><input id="orderEditLast5" aria-label="匯款後五碼" placeholder="後五碼（選填）" type="text" value="${esc(['寶中信','中信','LB','花LB','國泰'].includes(payment)?paymentLast5Value(last5):'')}" ${['寶中信','中信','LB','花LB','國泰'].includes(payment)?'':'disabled'}></div><div id="orderEditItems">${items.map(orderEditItemMarkup).join('')}</div><button type="button" class="btn light" onclick="addOrderEditItem()">＋ 新增商品</button><p class="salesHint" style="margin:10px 0 0">只新增備註時，不需要修改上方商品。</p><textarea id="orderEditNote" class="full" rows="3" placeholder="備註（會顯示在商品清單尾端）" style="width:100%;margin-top:6px;resize:vertical">${esc(orderEditableNote(items))}</textarea><input id="orderEditRows" type="hidden" data-edit-keys="${esc(JSON.stringify(items.map(row=>row.editKey)))}" value="${esc(orderRows.join(','))}"><p id="orderRemovalHint" class="salesHint" role="status" hidden>儲存後會一併刪除對應的出貨商品（含已包貨），庫存依原扣除紀錄回補。</p><div class="dialogActions"><button type="button" class="btn orderDelete" onclick="deleteWholeOnlineOrder(document.getElementById('orderEditRows').value.split(',').map(Number),this)">整筆刪除</button><button type="button" class="btn light orderMergeButton" style="margin-right:auto" onclick="openOnlineOrderMergePicker()">合併</button><button type="button" class="btn light" onclick="closeDialog()">取消</button><button class="btn" type="submit">SAVE</button></div></form></div></div>`);
-const form=document.querySelector('#appDialog form');form.dataset.originalTimestamp=orderEditTimeValue(items);form.dataset.originalTime=document.getElementById('orderEditTime').value;form.dataset.originalClock=document.getElementById('orderEditClock').value;form.dataset.originalPayment=payment;form.dataset.originalLast5=document.getElementById('orderEditLast5').value;
+const form=document.querySelector('#appDialog form');form.dataset.originalTimestamp=orderEditTimeValue(items);form.dataset.originalTime=document.getElementById('orderEditTime').value;form.dataset.originalClock=document.getElementById('orderEditClock').value;form.dataset.originalPayment=payment;form.dataset.originalLast5=document.getElementById('orderEditLast5').value;form.dataset.originalInput=orderEditInputSignature(form);
 document.querySelector('.orderEditName')?.focus();
 }
 function onlineOrderMergeSnapshot(items){
@@ -15816,8 +15829,19 @@ const empty=items.find(item=>item!==first&&item.deposit!=null&&String(item.depos
 if(!empty)throw new Error('剩餘訂金 $'+remaining+' 需要一個訂金空白的商品列');
 empty.deposit=String(remaining);
 }
+function orderEditInputSignature(form){
+ const get=id=>form.querySelector('#'+id)?.value.trim()||'';
+ const lines=[...form.querySelectorAll('.orderEditItem')].map(line=>{
+  const text=selector=>line.querySelector(selector)?.value.trim()||'';
+  const number=selector=>{const value=text(selector).normalize('NFKC').replace(/,/g,'');return /^-?\d+(?:\.\d+)?$/.test(value)?String(Number(value)):value;};
+  return [line.dataset.editKey||'',line.dataset.row||'',text('.orderEditGroup'),text('.orderEditName'),number('.orderEditPrice'),number('.orderEditShipping'),number('.orderEditDeposit')];
+ });
+ return JSON.stringify([get('orderEditSource'),get('orderEditTime'),get('orderEditClock'),get('orderEditPayment'),get('orderEditLast5'),get('orderEditNote'),form.dataset.mergeOrders||'',lines]);
+}
 async function submitOrderEdit(event){
 event.preventDefault();
+const form=event.target;
+if(form.dataset.originalInput&&form.dataset.originalInput===orderEditInputSignature(form)){closeDialog();return;}
 const timeInput=document.getElementById('orderEditTime'),clockInput=document.getElementById('orderEditClock');let orderTime,timeChanged=false;
 if(timeInput.value.trim()!==event.target.dataset.originalTime||clockInput?.value.trim()!==event.target.dataset.originalClock){
  try{orderTime=orderEditDateTime(timeInput.value,event.target.dataset.originalTimestamp,clockInput?.value);timeChanged=orderTime!==event.target.dataset.originalTimestamp;}catch(error){return alert(error.message);}
@@ -15837,7 +15861,7 @@ if(!onlineOrderEditPending)onlineEditBase=structuredClone(onlineRows);
 const payment=document.getElementById('orderEditPayment').value,last5=['寶中信','中信','LB','花LB','國泰'].includes(payment)?document.getElementById('orderEditLast5').value.trim():'';
 const paymentChanged=payment!==event.target.dataset.originalPayment||last5!==event.target.dataset.originalLast5;
 const mergeOrders=event.target.dataset.mergeOrders?JSON.parse(event.target.dataset.mergeOrders):undefined;
-const source=document.getElementById('orderEditSource').value;const sourceChanged=originalItems.some(row=>String(getOnlineData(row,['來源','通路','平台'])||'')!==source);
+const source=document.getElementById('orderEditSource').value;const sourceChanged=form.dataset.originalInput?JSON.parse(form.dataset.originalInput)[0]!==source:originalItems.some(row=>String(getOnlineData(row,['來源','通路','平台'])||'')!==source);
 const job={keys,items,note,...(sourceChanged?{source}:{}),...(mergeOrders?{mergeOrders}:{}),...(timeChanged?{orderTime}:{}),noteChanged:note!==orderEditableNote(originalItems),...(paymentChanged?{payment,last5}:{})};onlineEditQueue.push(job);onlineOrderEditPending=true;onlineMutationRevision++;
 job.progressId='online-edit-'+launchId();job.progressName=String(getOnlineData(originalItems[0],['顧客名稱','客戶名稱','客人名稱','姓名'])||items[0].name);launchMoveProgress(job.progressId,job.progressName,'排隊中','','儲存訂單');
 closeDialog();renderPendingOnlineEdits();void processOnlineEditQueue();
