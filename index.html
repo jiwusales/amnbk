@@ -1968,7 +1968,7 @@ function jiwuFillCatalogRows(grid,cardSelector,minTrack,fixedCount,watch=false){
 <button id="btn-purchase" onclick="tab('purchase',this)">訂購</button>
 <button id="btn-launch" onclick="tab('launch',this)">開團</button>
 <button id="btn-inventory" onclick="tab('inventory',this)">庫存</button>
-<button id="btn-store" class="active" onclick="tab('store',this)">店面</button>
+<button id="btn-store" onclick="tab('store',this)">店面</button>
 <button id="btn-online" onclick="tab('online',this)">線上</button>
 <button id="btn-ship" onclick="tab('ship',this)">出貨</button>
 </div>
@@ -13567,16 +13567,17 @@ function storeSalesSearchKeydown(event,input){
  event.preventDefault();storeSalesSearchComposing=false;scheduleStoreSalesSearch(input);
 }
 
+let backendTabNavigation=0,backendLaunchNavigation=null;
+const backendManualTabRefresh=new Map();
 function tab(name,el){
 if(!appStarted){if(authToken)initialTabRequest=name;return;}
 if(name==='profit'&&!profitToken){openProfitPage();return;}
+if(document.body.dataset.page===name){
+void refreshCurrentMobileTab(name,el);return;
+}
 if(document.body.dataset.page==='launch'&&(launchBusy||(launchHasUnsentChanges()&&!confirm('尚未儲存，要放棄變更並離開嗎？'))))return;
 if(document.body.dataset.page==='launch'){launchDirty=false;launchLoad++;}
-
-const repeated=document.body.dataset.page===name;
-if(repeated){
-refreshCurrentMobileTab(name,el);return;
-}
+backendTabNavigation++;
 if(document.body.dataset.page==='profit'&&name!=='profit')profitLock(false);
 resetOnlineCardLayout();
 document.body.dataset.page=name;
@@ -13594,7 +13595,11 @@ if(!isDesktopStore()&&storeView==='sales')renderStoreSales();else renderStore();
 }
 if(name==='profit')void profitLoad();
 if(name==='purchase')renderPurchase();
-if(name==='launch')renderLaunch();
+if(name==='launch'){
+ const pending=Promise.resolve(renderLaunch());backendLaunchNavigation=pending;
+ const finish=()=>{if(backendLaunchNavigation===pending)backendLaunchNavigation=null;};
+ void pending.then(finish,finish);
+}
 if(name==='inventory')renderInventory();
 if(name==='online'){
 isFaceToFaceView=false;isStarredView=false;
@@ -13612,16 +13617,41 @@ if(name==='ship'){
 renderShip();
 }
 }
-function refreshCurrentMobileTab(name,el){
-if(name==='profit'){openProfitPage();return;}
+async function refreshCurrentMobileTab(name,el){
+if(document.body.dataset.page!==name)return;
+if(name==='profit'){if(profitToken)await profitLoad();else openProfitPage();return;}
 if(backendSyncWrites>0||backendWriteQueue.length||onlineOrderEditPending||onlineEditWorkerRunning||cartPendingWrites||cartOperationBusy||inventoryOrderSaving||inventoryProductSaves.size||launchBusy||launchPendingSaves){alert('資料正在儲存，完成後請再點一次選單重新載入');return;}
-const hasDraft=cartUnsaved||launchWorkDirty||document.querySelector('#appDialog form,#launchDialog[open] form');
+const navigation=backendTabNavigation,token=authToken;
+if(backendManualTabRefresh.get(name)?.navigation===navigation)return;
+const hasDraft=cartUnsaved||launchWorkDirty||(name==='launch'&&launchHasUnsentChanges())||document.querySelector('#appDialog form,#launchDialog[open] form');
 if(hasDraft&&!confirm('尚有未儲存的內容，要放棄並重新載入嗎？'))return;
 if(inventoryOrderDirty)saveInventorySessionCache();
 sessionStorage.setItem('jiwu_supabase_test_current_tab',name);
 const button=el||document.getElementById('btn-'+name);
 if(button){button.classList.add('isRefreshing');button.setAttribute('aria-busy','true');}
-const url=new URL(location.href);url.searchParams.set('v',String(Date.now()));location.replace(url.href);
+// Only an explicitly confirmed discard still needs a clean document. The
+// restore route names the intended tab and never starts with 店面 selected.
+if(hasDraft){
+ const url=new URL(location.href);url.searchParams.set('jiwuTab',name);url.searchParams.set('jiwuRefreshTab',name);url.searchParams.set('v',String(Date.now()));location.replace(url.href);return;
+}
+const request={navigation};backendManualTabRefresh.set(name,request);
+const current=()=>backendManualTabRefresh.get(name)===request&&backendTabNavigation===navigation&&authToken===token&&document.body.dataset.page===name;
+try{
+ const pending={online:onlineLoadPromise,inventory:inventoryLoadPromise,purchase:purchaseLoadPromise,ship:shipLoadPromise,store:storeSalesPromise,launch:backendLaunchNavigation}[name];
+ if(pending)await Promise.allSettled([pending]);
+ if(!current())return;
+ if(document.activeElement?.closest('#app'))document.activeElement.blur();
+ const cart=name==='store'&&document.getElementById('storeCart')?loadStoreCart(true):null;
+ const refreshed=await backendSyncRefreshCurrent(name,true);
+ if(cart)await cart;
+ if(!refreshed&&current())launchCompletionToast('暫時無法重新整理，已保留目前頁面',true);
+}catch(error){if(current())launchCompletionToast(jiwuErrorText(error,'system'),true);}
+finally{
+ if(backendManualTabRefresh.get(name)===request){
+  backendManualTabRefresh.delete(name);
+  button?.classList.remove('isRefreshing');button?.removeAttribute('aria-busy');
+ }
+}
 }
 let storeCartLoading=false;
 let cartRevision=0;
@@ -17913,12 +17943,13 @@ function backendSyncScrollSnapshot(){
  return [...new Set(nodes)].filter(Boolean).map((node,index)=>({node,id:node.id,...onlineScrollPosition(node),index,order:node.closest('.groupCard')?.querySelector('.groupCardMeta')?.dataset.rows||'',purchase:node.closest('.purchaseOrderCard')?.dataset.purchaseNumber||'',className:node.className})).filter(x=>x.top||x.left||x.node.id==='app');
 }
 function backendSyncRestoreScroll(saved){saved.forEach(x=>{let node=x.node.isConnected?x.node:x.id?document.getElementById(x.id):null;if(!node&&x.order)node=[...onlineQueryAll('.groupCard')].find(card=>card.querySelector('.groupCardMeta')?.dataset.rows===x.order)?.querySelector('.groupCardItems');if(!node&&x.purchase)node=[...document.querySelectorAll('.purchaseOrderCard')].find(card=>card.dataset.purchaseNumber===x.purchase)?.querySelector('.purchaseOrderContents');if(node)onlineRestoreScroll(node,x.top,x.left);});}
-const backendSyncReadVersions=new Map();
-async function backendSyncRefreshCurrent(page){
- if(!backendSyncCanApply(page))return false;
- const epoch=backendSyncPageEpochs.get(page)||0,key=backendSyncViewKey();
- const readKey=JSON.stringify([authToken,key,epoch]),ifRevision=backendSyncPendingPaint.has(page)?'':backendSyncReadVersions.get(readKey)||'';
- const valid=()=>(backendSyncPageEpochs.get(page)||0)===epoch&&backendSyncViewKey()===key&&backendSyncCanApply(page);
+const backendSyncReadVersions=new Map(),backendPageReadOrder=new Map();
+async function backendSyncRefreshCurrent(page,manual=false){
+ if(document.body.dataset.page!==page||(!manual&&backendManualTabRefresh.get(page)?.navigation===backendTabNavigation)||!backendSyncCanApply(page))return false;
+ const epoch=backendSyncPageEpochs.get(page)||0,key=backendSyncViewKey(),navigation=backendTabNavigation,auth=authToken;
+ const serial=(backendPageReadOrder.get(page)||0)+1;backendPageReadOrder.set(page,serial);
+ const readKey=JSON.stringify([auth,key,epoch]),ifRevision=manual||backendSyncPendingPaint.has(page)?'':backendSyncReadVersions.get(readKey)||'';
+ const valid=()=>authToken===auth&&document.body.dataset.page===page&&backendTabNavigation===navigation&&backendPageReadOrder.get(page)===serial&&(backendSyncPageEpochs.get(page)||0)===epoch&&backendSyncViewKey()===key&&backendSyncCanApply(page);
  let data;
  if(page==='purchase')data=await api('purchaseOrders',{ifRevision});
  else if(page==='online')data=await api('online',{compact:'1',fresh:'1',ifRevision});
@@ -18215,7 +18246,7 @@ function consumeBackendSwitch(){
  if(page===null)return null;
  const category=(searchParams.get('jiwuInventoryCategory')||'').trim();
  const status=searchParams.get('jiwuInventoryStatus');
- for(const key of ['jiwuTab','jiwuInventoryCategory','jiwuInventoryStatus'])searchParams.delete(key);
+ for(const key of ['jiwuTab','jiwuRefreshTab','jiwuInventoryCategory','jiwuInventoryStatus'])searchParams.delete(key);
  history.replaceState(history.state,'',url);
  if(!backendSwitchPages.includes(page))return null;
  return {page,category:category.length<=80?category:'',status:backendSwitchInventoryStatuses.includes(status)?status:''};
@@ -18225,6 +18256,8 @@ if(appStarted)return;
 appStarted=true;
 document.body.classList.add('isAuthenticated');
 detectSalesperson();
+const explicitRefresh=new URL(location.href).searchParams.get('jiwuRefreshTab');
+if(initialTab==='store'&&backendSwitchPages.includes(explicitRefresh)&&explicitRefresh!=='store')initialTab='';
 const route=initialTab?null:consumeBackendSwitch();
 const importing=!!sessionStorage.getItem(PURCHASE_SAFARI_KEY);
 const savedTab=sessionStorage.getItem('jiwu_supabase_test_current_tab');
