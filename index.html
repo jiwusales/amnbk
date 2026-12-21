@@ -13919,7 +13919,16 @@ function inventoryIsRelisted(item){return inventoryRestockHint(item)&&!inventory
 function inventoryNeedsOtherChannelCheck(item){if(tmallStockBadgeHidden(inventoryProductUrl(item),inventoryValue(item,['備註','備註欄','說明'])))return false;const stock=inventoryCellState(item,['庫存','總庫存','數量']);return stock===0&&!inventoryHasPhysicalStock(item)&&inventoryQty(item,['非現','非現貨','非現庫存'])<=0&&(inventoryAvailabilityState(item)==='unknown'||inventoryAvailabilityState(item)==='no'&&inventoryNoteHasUrl(item));}
 function inventoryIsPinned(item){return !inventoryIsPendingPublish(item)&&(inventoryIsRelisted(item)||inventoryNeedsOtherChannelCheck(item));}
 function inventoryIsShortage(item){const manual=String(inventoryValue(item,['目錄狀態'])||'');if(inventoryOfficialShortage(item)||manual==='下架')return true;if(manual==='上架')return false;return inventoryCellState(item,['庫存','總庫存','數量'])==='x'||/缺貨/.test(String(inventoryValue(item,['庫存狀態','商品狀態','狀態','貨況'])||''));}
+function inventoryCatalogCardHidden(item,mermaid=false){
+ if(inventoryIsPendingPublish(item)||inventoryHasPhysicalStock(item))return false;
+ const listing=String(inventoryValue(item,['目錄狀態'],false)??'').trim();
+ if(listing==='下架'||inventoryOfficialShortage(item))return true;
+ if(inventoryIsRelisted(item)||mermaid&&inventoryMermaidNonstock(item).preorder>0)return false;
+ const stock=String(inventoryValue(item,['庫存','總庫存','數量'],false)??'').normalize('NFKC').trim();
+ return /^0+(?:[.]0+)?$/.test(stock)&&inventoryShortagePressed(item,mermaid);
+}
 function inventoryMatchesStatus(item,mermaid=false){
+if(inventoryStatus==='目錄'&&inventoryCatalogCardHidden(item,mermaid))return false;
 if(mermaid&&inventoryStatus==='目錄')return true;
 const manual=String(inventoryValue(item,['目錄狀態'])||'');if((manual==='下架'||inventoryOfficialShortage(item))&&inventoryStatus==='目錄')return true;if(manual==='上架'&&inventoryStatus==='目錄')return true;
 const marked=mermaid&&inventoryShortagePressed(item,true);
@@ -14694,7 +14703,7 @@ if(!name.trim()||(inventoryCategory!=='全部'&&cat!==inventoryCategory)||(inven
 const mermaid=cat==='人魚島';
 if(mermaid)mermaidRows.add(item);
 if(inventoryMatchesStatus(item,mermaid))return true;
-if(!inventoryShortageToggles.has(inventoryShortageKey(item)))return false;
+if(inventoryStatus==='目錄'&&inventoryCatalogCardHidden(item,mermaid)||!inventoryShortageToggles.has(inventoryShortageKey(item)))return false;
 temporarilyShown.add(item);
 return true;
 });
