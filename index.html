@@ -21916,55 +21916,90 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
 </style>
 <script>
 let selectionNameMode=null;
+const launchSelectionId=item=>String(item?.id??'');
+function launchSelectionSameGroup(session){
+ return !!launchCurrent&&session.groupId===launchSelectionId(launchCurrent)&&session.status===launchCurrent.status&&session.panel===launchPanelIndex&&document.getElementById('launchDialog')===session.dialog&&session.dialog.open;
+}
+function launchSelectionEntries(group){
+ const byId=new Map();
+ for(const entry of launchCatalogEntries(group)){
+  const ids=[...new Set([entry.index,entry.peerIndex,...(entry.indices||[])].map(i=>launchSelectionId(group.items[i])).filter(Boolean))].sort();
+  for(const id of ids)byId.set(id,ids);
+ }
+ return byId;
+}
+function launchSelectionUnbind(session){
+ session.grid.querySelectorAll('.launchSelectionEditCheck').forEach(x=>x.remove());
+ session.grid.querySelectorAll('.isNameEditSelected').forEach(x=>x.classList.remove('isNameEditSelected'));
+ session.grid.removeEventListener('click',session.guardedClick,true);
+ session.grid.removeEventListener('pointerdown',session.stopDrag,true);
+ session.grid.removeEventListener('touchstart',session.stopDrag,true);
+}
+function launchSelectionWire(session,grid){
+ launchSelectionUnbind(session);session.grid=grid;
+ const entries=launchSelectionEntries(launchCurrent),itemsById=new Map(launchCurrent.items.map(item=>[launchSelectionId(item),item]));
+ grid.querySelectorAll('.launchCatalogCard').forEach(card=>{
+  const index=Number(card.dataset.launchSortIndex),id=card.dataset.launchProductId,item=itemsById.get(id);
+  if(!id||!item)return;
+  const members=entries.get(id)||[id];
+  const remembered=[...session.selected.values()].find(row=>row.members.includes(id));
+  const box=document.createElement('input');box.type='checkbox';box.className='launchSelectionEditCheck';
+  box.title='選取要改名的商品';box.setAttribute('aria-label','勾選編輯 '+launchDisplayName(item));card.append(box);
+  box.checked=!!remembered;card.classList.toggle('isNameEditSelected',box.checked);
+  box.addEventListener('change',()=>{
+   for(const key of members)session.selected.delete(key);
+   if(remembered)session.selected.delete(remembered.id);
+   if(box.checked){
+    const current=launchSelectionSameGroup(session)&&(session.toggleAll?itemsById.get(id):launchCurrent.items.find(row=>launchSelectionId(row)===id));
+    if(current)session.selected.set(id,{id,card,index,item:current,members,role:String(current.role??''),format:String(current.format??'')});
+    else box.checked=false;
+   }
+   card.classList.toggle('isNameEditSelected',box.checked);if(!session.toggleAll)launchSelectionNamePaint();
+  });
+ });
+ grid.addEventListener('click',session.guardedClick,true);grid.addEventListener('pointerdown',session.stopDrag,true);grid.addEventListener('touchstart',session.stopDrag,true);
+}
 function launchSelectionNameToggle(){
  const dialog=document.getElementById('launchDialog');
  const grid=dialog?.querySelector('.launchCatalogGrid');
  if(!grid||!launchCurrent||launchBusy)return;
  const entryButton=dialog.querySelector('[data-launch-select-edit]');
- if(selectionNameMode?.grid===grid){
-  grid.querySelectorAll('.launchSelectionEditCheck').forEach(x=>x.remove());
-  grid.querySelectorAll('.isNameEditSelected').forEach(x=>x.classList.remove('isNameEditSelected'));
-  grid.removeEventListener('click',selectionNameMode.guardedClick,true);
-  grid.removeEventListener('pointerdown',selectionNameMode.stopDrag,true);
-  grid.removeEventListener('touchstart',selectionNameMode.stopDrag,true);
-  const {all,original}=selectionNameMode;
+ if(selectionNameMode?.dialog===dialog){
+  const session=selectionNameMode;
+  launchSelectionUnbind(session);
+  const {all,original}=session;
   if(all&&original){all.onchange=original.onchange;all.checked=original.checked;all.indeterminate=original.indeterminate;all.setAttribute('aria-label',original.label);all.parentElement.title=original.title;}
   entryButton?.setAttribute('aria-pressed','false');
-  selectionNameMode.bar.remove();selectionNameMode=null;dialog.classList.remove('isNameEditMode');
+  session.bar.remove();selectionNameMode=null;dialog.classList.remove('isNameEditMode');
   return;
  }
  const bar=document.createElement('div');bar.className='launchSelectionEditBar';bar.setAttribute('aria-label','選取編輯商品名稱');grid.before(bar);
  const all=dialog.querySelector('#launchSelectAll');
  const original=all?{onchange:all.onchange,checked:all.checked,indeterminate:all.indeterminate,label:all.getAttribute('aria-label'),title:all.parentElement.title}:null;
- const session={group:launchCurrent,grid,bar,selected:new Map(),all,original};
+ const session={dialog,groupId:launchSelectionId(launchCurrent),status:launchCurrent.status,panel:launchPanelIndex,grid,bar,selected:new Map(),all,original};
  if(all){all.setAttribute('aria-label','全選編輯／取消全選');all.parentElement.title='全選要改名的商品';all.checked=false;all.indeterminate=false;
-  all.onchange=()=>{session.toggleAll=true;
-   const checked=all.checked;for(const box of grid.querySelectorAll('.launchSelectionEditCheck')){box.checked=checked;box.dispatchEvent(new Event('change'));}
+  all.onchange=()=>{
+   if(!launchSelectionSameGroup(session))return;
+   const fresh=dialog.querySelector('.launchCatalogGrid');
+   if(fresh&&fresh!==session.grid)launchSelectionWire(session,fresh);
+   session.toggleAll=true;
+   const checked=all.checked;for(const box of session.grid.querySelectorAll('.launchSelectionEditCheck')){box.checked=checked;box.dispatchEvent(new Event('change'));}
    session.toggleAll=false;launchSelectionNamePaint();
   };
  }
  selectionNameMode=session;dialog.classList.add('isNameEditMode');entryButton?.setAttribute('aria-pressed','true');
- grid.querySelectorAll('.launchCatalogCard').forEach(card=>{
-  const index=Number(card.dataset.launchSortIndex),item=launchCurrent.items[index];
-  if(!item)return;
-  const box=document.createElement('input');box.type='checkbox';box.className='launchSelectionEditCheck';
-  box.title='選取要改名的商品';box.setAttribute('aria-label','勾選編輯 '+launchDisplayName(item));card.append(box);
-  box.addEventListener('change',()=>{
-   if(box.checked)session.selected.set(card,{card,index,item});else session.selected.delete(card);
-   card.classList.toggle('isNameEditSelected',box.checked);if(!session.toggleAll)launchSelectionNamePaint();
-  });
- });
  session.guardedClick=event=>{
   const button=event.target.closest('.launchCatalogName');
-  if(!button)return;
-  event.preventDefault();event.stopImmediatePropagation();button.closest('.launchCatalogCard').querySelector('.launchSelectionEditCheck')?.click();
+  const box=button?.closest('.launchCatalogCard').querySelector('.launchSelectionEditCheck');
+  if(!box)return;
+  event.preventDefault();event.stopImmediatePropagation();box.click();
  };
  session.stopDrag=event=>{if(!event.target.closest('button,a,select,input'))event.stopImmediatePropagation();};
- grid.addEventListener('click',session.guardedClick,true);grid.addEventListener('pointerdown',session.stopDrag,true);grid.addEventListener('touchstart',session.stopDrag,true);
+ launchSelectionWire(session,grid);
  launchSelectionNamePaint();
 }
 function launchSelectionNamePaint(){
- const m=selectionNameMode;if(!m||m.group!==launchCurrent)return;
+ const m=selectionNameMode;if(!m||!launchSelectionSameGroup(m))return;
  const picks=[...m.selected.values()].sort((a,b)=>a.index-b.index),single=picks.length===1;
  if(m.all){m.all.checked=picks.length===m.grid.querySelectorAll('.launchSelectionEditCheck').length;m.all.indeterminate=picks.length>0&&!m.all.checked;}
  m.bar.innerHTML='<div class="selRow"><strong>已選 '+picks.length+' 張</strong><small>'+(picks.length?'只會修改勾選的商品名稱。':'勾選要改名的商品。')+'</small></div>'+
@@ -21986,29 +22021,43 @@ function launchSelectionNamePaint(){
  m.bar.querySelectorAll('input').forEach(x=>x.oninput=update);
  apply.onclick=()=>{
   const changes=compare();
-  if(apply.disabled||m.group!==launchCurrent||launchBusy||!m.grid.isConnected||selectionNameMode!==m)return;
-  // Snapshot real rendered entries before any name change can alter pairing.
-  const entries=launchCatalogEntries(m.group),targets=new Map();
+  if(apply.disabled||selectionNameMode!==m)return;
+  const fail=message=>{edits.hidden=false;edits.textContent=message;};
+  if(!launchSelectionSameGroup(m))return fail('目前開團或畫布已切換，請重新選取。');
+  if(launchBusy)return fail('開團處理中，完成後可再按「套用」。');
+  const grid=m.dialog.querySelector('.launchCatalogGrid');
+  if(!grid)return fail('商品卡正在重新整理，請再按一次「套用」。');
+  const byId=new Map();
+  for(const item of launchCurrent.items){
+   const id=launchSelectionId(item);
+   if(id)byId.set(id,byId.has(id)?null:item);
+  }
+  const entries=launchSelectionEntries(launchCurrent),targets=new Map(),resolved=[];
   for(const [i,x] of picks.entries()){
-   if(x.item!==m.group.items[x.index]||!x.card.isConnected||x.card.dataset.launchProductId!==x.item.id||x.item.name!==names[i])return;
-   if(names[i]===changes[i])continue;
-   const entry=entries[Number(x.card.dataset.launchCatalogPosition)];
-   const indices=new Set([entry?.index,entry?.peerIndex,...(entry?.indices||[])]);
-   if(!indices.has(x.index))return;
-   for(const index of indices){
-    const variant=m.group.items[index];
+   const current=byId.get(x.id),members=entries.get(x.id);
+   if(!current||!members||members.join('\0')!==x.members.join('\0')||
+      String(current.name??'')!==names[i]||String(current.role??'')!==x.role||String(current.format??'')!==x.format)
+    return fail('已選商品的名稱或款式剛變更，請取消勾選後重新選取。');
+   if(names[i]!==changes[i])for(const id of members){
+    const variant=byId.get(id);
     if(variant?.name!==names[i])continue;
-    if(targets.has(variant)&&targets.get(variant)!==changes[i])return;
+    if(targets.has(variant)&&targets.get(variant)!==changes[i])return fail('選到同一張商品卡，請重新選取。');
     targets.set(variant,changes[i]);
    }
+   resolved.push([x,current,members]);
   }
   if(!targets.size)return;
   launchPushUndo();
   for(const [item,name] of targets)item.name=name;
-  for(const x of picks){
-   const label=x.card.querySelector('.launchCatalogName');
-   if(label&&targets.has(x.item))label.innerHTML=launchCardNameHtml(launchDisplayName(x.item));
+  const cards=new Map([...grid.querySelectorAll('.launchCatalogCard')].map(node=>[node.dataset.launchProductId,node]));
+  for(const [x,current,members] of resolved){
+   x.item=current;
+   const card=members.map(id=>cards.get(id)).find(Boolean);
+   const label=card?.querySelector('.launchCatalogName');
+   if(label&&targets.has(current))label.innerHTML=launchCardNameHtml(launchDisplayName(current));
   }
+  if(grid!==m.grid||grid.querySelectorAll('.launchSelectionEditCheck').length!==grid.querySelectorAll('.launchCatalogCard').length)
+   launchSelectionWire(m,grid);
   launchMark();
   launchRenderEditor();
   launchSelectionNamePaint();
