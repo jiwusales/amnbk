@@ -3539,16 +3539,16 @@ async function chooseOnlineSummaryBuyerTag(button,choice){
  if(!dialog.isConnected)return;
  if(saved){
   const previousTotal=state.summary.total;
-  state.summary=launchBuildOrderSummary(state.group,state.rows,state.headers,true);
+  state.summary=launchBuildOrderSummary(state.group,state.rows,state.headers,true,state.groupAlreadyMatched);
   if(previousTotal!==state.summary.total)state.paint();
   else state.paintPurchased();
  }
  if(panel.open)renderOnlineSummaryBuyers(panel,panel.dataset.itemKey===item.buyerKey&&!panel.dataset.activeItemId?id:'');
 }
 
-async function onlineShowGroupSummary(name,id=''){
+async function onlineShowGroupSummary(name){
  if(!String(name||'').trim())return;
- const resolved=onlineResolveGroup(name,id),group=(resolved.id?onlineOfficialGroup(resolved.name,resolved.id):null)||resolved;
+ const group=onlineResolveGroup(name);
  return launchShowOrderSummary(group,{fromOnline:true});
 }
 async function launchSummaryCatalogGroup(group,fromOnline=false){
@@ -3572,8 +3572,8 @@ async function launchShowOrderSummary(group,{fromOnline=false}={}){
  try{
   const [data,catalog]=await Promise.all([api('online',{compact:'0',fresh:'1'}),launchSummaryCatalogGroup(group,fromOnline)]);if(!dialog.isConnected)return;
   const headers=data.headers||[],rows=data.format==='online-matrix-v1'?(data.rows||[]).map((r,index)=>({row:r[0],itemId:data.rowIds?.[index],orderTime:data.orderTimes?.[index],data:Object.fromEntries(headers.map((h,i)=>[h,r[i+1]]))})):(data.rows||[]);
-  const summaryRows=fromOnline?onlineGroupRows(rows,headers,group.name,group.id):rows;
-  const state={group,rows:summaryRows,headers,summary:launchBuildOrderSummary(group,summaryRows,headers,true,fromOnline)};
+  const summaryRows=fromOnline?onlineGroupRows(rows,headers,group.name):rows;
+  const state={group,rows:summaryRows,headers,groupAlreadyMatched:fromOnline,summary:launchBuildOrderSummary(group,summaryRows,headers,true,fromOnline)};
   const content=dialog.querySelector('.groupCardItems');
   state.paintPurchased=()=>void launchLoadPurchaseReconciliation(dialog,catalog,state);
   state.paint=()=>{
@@ -16568,13 +16568,6 @@ function onlineRefreshOfficialLaunchGroups(){
   }
  }).catch(()=>{}).finally(()=>{onlineOfficialLaunchPromise=null;});
 }
-function onlineOfficialGroup(name,id=''){
- const key=onlineGroupWhitespaceKey(name),index=onlineReadOfficialLaunchCache();
- const linked=id?index.byId.get(id):null;
- if(linked)return onlineGroupWhitespaceKey(linked.name)===key?linked:null;
- const choices=index.byWhitespace.get(key)||[];
- return !id&&choices.length===1?choices[0]:null;
-}
 function onlineGroupRaw(row,headers){
  return {name:String(getOnlineData(row,['團名','團組','團','開團名稱'],headers)||'').trim(),id:String(getOnlineData(row,['開團ID','launchGroupId'],headers)||'').trim()};
 }
@@ -16593,27 +16586,19 @@ function onlineGroupEvidence(rows=onlineRows,headers=onlineHeaders){
  if(rows===onlineRows&&headers===onlineHeaders)onlineGroupEvidenceCache=evidence;
  return evidence;
 }
-function onlineResolveGroup(name,id='',evidence=onlineGroupEvidence()){
+// The visible title defines the online display, not the historical order's
+// source or ID. Only an unambiguous official title may lend catalog metadata.
+function onlineResolveGroup(name,evidence=onlineGroupEvidence()){
  const display=String(name??'').trim(),key=onlineGroupWhitespaceKey(display);
- const explicit=String(id??'').trim(),candidates=evidence.titles.get(key)?.ids||new Set((evidence.official.byWhitespace.get(key)||[]).map(group=>group.id));
- // A dated launch title is specific enough for its matching linked orders to
- // fill the cold-cache gap. Plain brand names without a catalog entry are not.
- const identifiable=Boolean(evidence.official.byWhitespace.get(key)?.length)||/^(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])/.test(key);
- const chosen=explicit||(identifiable&&candidates.size===1?[...candidates][0]:'');
- const official=chosen?evidence.official.byId.get(chosen):null;
- return {name:official&&onlineGroupWhitespaceKey(official.name)===key?official.name:display,id:chosen,key};
+ const official=evidence.official.byWhitespace.get(key)||[];
+ return official.length===1?{...official[0],key}:{name:evidence.titles.get(key)?.name||display,id:'',key};
 }
 function onlineGroupPresentation(row,headers=onlineHeaders,evidence=onlineGroupEvidence()){
- const raw=onlineGroupRaw(row,headers);
- return onlineResolveGroup(raw.name,raw.id,evidence);
+ return onlineResolveGroup(onlineGroupRaw(row,headers).name,evidence);
 }
-function onlineGroupRows(rows,headers,name,id=''){
- const evidence=onlineGroupEvidence(rows,headers),target=onlineResolveGroup(name,id,evidence);
- if(!target.key)return [];
- return rows.filter(row=>{
-  const group=onlineGroupPresentation(row,headers,evidence);
-  return group.key===target.key&&group.id===target.id;
- });
+function onlineGroupRows(rows,headers,name){
+ const key=onlineGroupWhitespaceKey(name);
+ return key?rows.filter(row=>onlineGroupWhitespaceKey(onlineGroupRaw(row,headers).name)===key):[];
 }
 function onlineResolveGroupSearch(value){
  const query=onlineGroupWhitespaceKey(value);
@@ -16622,25 +16607,27 @@ function onlineResolveGroupSearch(value){
  const evidence=onlineGroupEvidence();
  const exact=evidence.titles.has(query);
  const hits=[...evidence.titles.entries()].filter(([key])=>exact?key===query:key.includes(query));
- if(hits.length!==1||hits[0][1].ids.size>1)return null;
- const entry=hits[0][1],resolved=onlineResolveGroup(entry.name,'',evidence);
- return !resolved.id&&entry.ids.size>0&&entry.unlinked?null:resolved;
+ if(hits.length!==1)return null;
+ return onlineResolveGroup(hits[0][1].name,evidence);
 }
 function onlineOrderGroupLink(row){
- const {name,id}=onlineGroupPresentation(row);
- return name?'<button type="button" class="groupLink" data-group-name="'+esc(name)+'" data-group-id="'+esc(id)+'" onclick="openGroup(this.dataset.groupName,this.dataset.groupId)">'+esc(name)+'</button>｜':'';
+ const {name}=onlineGroupPresentation(row);
+ return name?'<button type="button" class="groupLink" data-group-name="'+esc(name)+'" onclick="openGroup(this.dataset.groupName)">'+esc(name)+'</button>｜':'';
 }
 function onlineGroupSearchMatches(row,query){
  const group=onlineGroupPresentation(row),normalized=onlineGroupWhitespaceKey(String(query).toLowerCase());
  return !!normalized&&onlineGroupWhitespaceKey(group.name.toLowerCase()).includes(normalized);
 }
 function onlineGroupRestockHeading(summary,rows){
+ // A title-based display may contain separate official launches or stale
+ // links. Never let that widened display implicitly broaden a bulk write.
+ if((onlineGroupEvidence().titles.get(onlineGroupWhitespaceKey(summary))?.ids.size||0)>1)
+  return '<span class="orderSummaryLabel">'+esc(summary)+'</span>';
  const rawTitles=[...new Set(rows.map(row=>String(getGroupName(row)||'').trim()).filter(Boolean))];
  const buttons=[];
  // The existing bulk-write endpoint takes one exact stored title. Leave it
  // intact and provide each unambiguous original scope as a separate action.
  for(const raw of rawTitles){
-  if(onlineRows.some(row=>String(getGroupName(row)||'').trim()===raw&&onlineGroupPresentation(row).id!==onlineSelectedGroupId))continue;
   const label=rawTitles.length===1?summary:raw;
   buttons.push('<button type="button" class="orderSummaryLabel onlineGroupRestockButton" data-online-restock-group="'+esc(raw)+'" onclick="onlineRestockPendingGroup(this.dataset.onlineRestockGroup)" title="只切換原始團名「'+esc(raw)+'」的貨況" '+(pendingGroupRestocks.has(raw)?'disabled':'')+'>'+esc(label)+'</button>');
  }
@@ -17086,13 +17073,13 @@ if(!onlineRows.length){
 await loadOnline();
 }
 const entered=onlineSearchText,matched=!isFaceToFaceView?onlineResolveGroupSearch(entered):null;
-if(matched){openGroup(matched.name,matched.id);if(refresh)await loadOnline(true);return;}
+if(matched){openGroup(matched.name);if(refresh)await loadOnline(true);return;}
 onlineSelectedGroupId='';
 applyOnlineFilter();
 if(refresh){
  await loadOnline(true);
  if(!isGroupView&&!isCustomerView&&!isStarredView&&!isFaceToFaceView&&onlineSearchText===entered){
-  const found=onlineResolveGroupSearch(entered);if(found)openGroup(found.name,found.id);
+  const found=onlineResolveGroupSearch(entered);if(found)openGroup(found.name);
  }
 }
 }
@@ -17420,10 +17407,10 @@ launchCompletionToast('此筆訂單已改名為「'+newName+'」');
 function showOnlineCurrentView(){
  if(isCustomerView)showOrderCards(onlineRows.filter(row=>String(getCustomerName(row)||'').trim()===onlineSearchText),onlineSearchText);
  else if(isGroupView){
-  const group=onlineResolveGroup(onlineSearchText,onlineSelectedGroupId);
+  const group=onlineResolveGroup(onlineSearchText);
   onlineSearchText=group.name;onlineSelectedGroupId=group.id;
   const input=document.getElementById('customerSearch');if(input&&document.activeElement!==input)input.value=group.name;
-  const rows=onlineGroupRows(onlineRows,onlineHeaders,group.name,group.id);
+  const rows=onlineGroupRows(onlineRows,onlineHeaders,group.name);
   showOrderCards(onlineCargo?rows.filter(onlineGroupCargoRowMatches):rows,group.name);
  }
  else applyOnlineFilter();
@@ -18029,7 +18016,7 @@ rows.forEach(row=>{if(isRestockRow(row))return;totalAmount+=numberValue(getOnlin
 const searchCounts=onlineSearchCounts(rows,orders);
 const groupItemStats=isGroupView?launchBuildOrderSummary({name:summary},rows,onlineHeaders,false,true):null;
 const summaryStats=isGroupView
-?`${groupItemStats.people}人｜<button type="button" class="onlineGroupItemCount" data-group="${esc(summary)}" aria-label="查看 ${esc(summary)} 各品項購買統計" title="各品項購買統計" data-group-id="${esc(onlineSelectedGroupId)}" onclick="onlineShowGroupSummary(this.dataset.group,this.dataset.groupId)">${groupItemStats.total}件</button>｜共計 $${money(totalAmount)}`
+?`${groupItemStats.people}人｜<button type="button" class="onlineGroupItemCount" data-group="${esc(summary)}" aria-label="查看 ${esc(summary)} 各品項購買統計" title="各品項購買統計" onclick="onlineShowGroupSummary(this.dataset.group)">${groupItemStats.total}件</button>｜共計 $${money(totalAmount)}`
 :`${searchCounts.orderCount} 筆訂單(${searchCounts.itemCount})｜總金額 $${money(totalAmount)}`;
 let html=isFaceToFaceView?'':`
 <div class="card">
@@ -18206,11 +18193,11 @@ function onlineGroupCargoRowMatches(row){
  if(onlineCargo==='未開單')return tag==='現'||tag==='訂';
  return tag===onlineCargo;
 }
-function openGroup(group,id=''){
+function openGroup(group){
 isFaceToFaceView=false;isStarredView=false;
-const resolved=onlineResolveGroup(group,id),target=resolved.name;
+const resolved=onlineResolveGroup(group),target=resolved.name;
 onlineSelectedGroupId=resolved.id;
-const rows=onlineGroupRows(onlineRows,onlineHeaders,target,onlineSelectedGroupId);
+const rows=onlineGroupRows(onlineRows,onlineHeaders,target);
 onlineSearchText=target;
 onlineCargo='';
 isGroupView=true;
