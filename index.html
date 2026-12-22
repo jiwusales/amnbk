@@ -7057,9 +7057,12 @@ function launchApplyBackgroundCutout(t,url){
  for(const input of mirrors)launchFillCutoutImage(input,url);
  if(formUnchanged)form.jiwuCutoutInitialForm=launchCutoutFormSignature(form);
  if(canRefreshJob)currentJob.refreshContext();
- if(t.slot===0)for(const image of document.querySelectorAll('img[data-launch-image-menu]')){
-  if(image.closest('[data-launch-product-id]')?.dataset.launchProductId===String(t.itemId)){
+ for(const image of document.querySelectorAll('img[data-launch-image-menu]')){
+  const id=image.dataset.launchImageItem||image.closest('[data-launch-product-id]')?.dataset.launchProductId;
+  const slot=Number(image.dataset.launchImageSlot??0);
+  if(id===String(t.itemId)&&slot===t.slot){
    image.src=window.jiwuImageURL?window.jiwuImageURL(url):url;image.hidden=false;
+   if(image.dataset.launchImageSource)image.dataset.launchImageSource=launchProductImageToolSource(url);
   }
  }
  return true;
@@ -8041,9 +8044,11 @@ document.addEventListener('contextmenu',event=>{
  const dialog=document.getElementById('launchDialog');
  if(dialog?.open&&!dialog.contains(image))return;
  const row=image.closest('.launchProductImageRow');
- const id=image.closest('[data-launch-product-id]')?.dataset.launchProductId;
+ const id=image.dataset.launchImageItem||image.closest('[data-launch-product-id]')?.dataset.launchProductId;
  const index=id?launchCurrent.items.findIndex(p=>String(p.id)===id):-1;
- const url=launchProductImageToolSource(row?row.querySelector('[data-product-image-url]')?.value:launchCurrent.items[index]?.images?.[0]);
+ const slot=image.hasAttribute('data-launch-image-slot')?Number(image.dataset.launchImageSlot):0;
+ const url=launchProductImageToolSource(row?row.querySelector('[data-product-image-url]')?.value:launchCurrent.items[index]?.images?.[slot]);
+ if(!row&&image.dataset.launchImageSource&&image.dataset.launchImageSource!==url)return;
  if(!url)return;
  event.preventDefault();
  const job=launchProductCutoutJob;
@@ -8058,8 +8063,13 @@ document.addEventListener('contextmenu',event=>{
  }
  launchProductDialog(index);
  const form=document.querySelector('#launchDialog[open] [data-launch-product-form]');
- const images=form?.querySelector('.launchProductImages input[name="images"]')?.closest('.launchProductImages');
- const match=[...(images?.querySelectorAll('.launchProductImageRow')||[])].find(el=>launchProductImageToolSource(el.querySelector('[data-product-image-url]')?.value)===url);
+ if(!form)return;
+ const match=[...form.querySelectorAll('.launchProductImageRow')].find(el=>{
+  const input=el.querySelector('[data-product-image-url]'),box=input?.closest('.launchProductImages');
+  if(!box||launchProductImageToolSource(input.value)!==url)return false;
+  const target=launchCutoutBackgroundTarget(input.closest('form')||form,box,input);
+  return String(target?.itemId)===id&&target.slot===slot;
+ });
  const button=match?.querySelector('[data-launch-image-cutout]');
  if(button)launchProductImageCutout(button);
 });
@@ -20474,11 +20484,18 @@ function launchCatalogAddImage(event,index){
 }
 function launchCatalogProductImage(item,index,single=null,singleIndex=-1,imageIndex=0,odmVariant=false){
  const name=esc(launchDisplayName(item));
- const image=launchSafeURL(item.images?.[imageIndex]||single?.images?.[0]);
+ const ownImage=item.images?.[imageIndex],image=launchSafeURL(ownImage||single?.images?.[0]);
+ const sourceItem=ownImage?launchCurrent?.items[index]:single;
+ const shownSource=launchProductImageToolSource(image),sourceImages=sourceItem?.images||[];
+ const expectedSlot=ownImage?imageIndex:0;
+ const matches=sourceImages.flatMap((value,slot)=>launchProductImageToolSource(value)===shownSource?[slot]:[]);
+ const slot=matches.includes(expectedSlot)?expectedSlot:matches.length===1?matches[0]:-1;
+ const menuAttrs=shownSource&&sourceItem?.id&&slot>=0?` data-launch-image-menu data-launch-image-item="${esc(sourceItem.id)}" data-launch-image-slot="${slot}" data-launch-image-source="${esc(shownSource)}"`:'';
+
  const ownURL=launchProductImageURL(item),url=ownURL||(single&&!(launchDrawType(item)&&launchMoguDrawURLs(launchCurrent,item,single))?launchProductImageURL(single):'');
  const linkIndex=ownURL?index:singleIndex;
  const link=url?`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" class="launchCatalogImage" ${odmVariant?'data-odm-variant ':''}data-launch-product-link="${linkIndex}" aria-label="開啟 ${name} 商品頁面">`:'<span class="launchCatalogImage">';
- const picture=image?`<img class="inventoryProductImage" src="${launchImage(image)}" alt="${name}" draggable="false" decoding="async" onerror="this.hidden=true">`:`<span class="inventoryNoImage" oncontextmenu="launchCatalogAddImage(event,${index})">無圖片</span>`;
+ const picture=image?`<img class="inventoryProductImage"${menuAttrs} src="${launchImage(image)}" alt="${name}" draggable="false" decoding="async" onerror="this.hidden=true">`:`<span class="inventoryNoImage" oncontextmenu="launchCatalogAddImage(event,${index})">無圖片</span>`;
  return link+picture+(url?'</a>':'</span>');
 }
 function launchCatalogSwitchVariant(button,index){
