@@ -2797,7 +2797,24 @@ function launchIsNativeNaganoCheck(action,params,group){
   return url.origin==='https://nagano-market.jp'&&!url.username&&!url.password&&/^\/(?:(?:ja|en|zh(?:-TW|-CN|-Hant|-Hans)?)\/)?(?:collections\/[^/]+\/)?products\/[a-z0-9_-]+\/?$/i.test(url.pathname);
  }catch{return false;}
 }
+// A lost response is not evidence that a move failed. Probe the database
+// once through the existing uncached read path; never re-send the write.
+async function launchMoveRequestWithReadback(params,write=apiRequest,read=apiRequest){
+ try{return await write('launchMove',params);}catch(error){
+  const uncertain=['AbortError','TimeoutError','NetworkError','TypeError'].includes(error?.name)||
+   [408,429,500,502,503,504].includes(error?.status)||
+   /statement timeout|逾時|failed to fetch|網路|連線|搬移已完成/.test(String(error?.message||''));
+  if(!uncertain)throw error;
+  const auth=authToken;
+  const confirmation=await read('launchGet',{id:params.id,status:params.status}).catch(()=>null);
+  if(auth===authToken&&confirmation?.group?.id===params.id&&confirmation.group.status===params.status&&confirmation.group.revision&&Array.isArray(confirmation.group.items)){
+   return {...confirmation,ok:true,verifiedAfterTimeout:true};
+  }
+  throw error;
+ }
+}
 async function launchPostRequest(action,params={}){
+ if(action==='launchMove')return launchMoveRequestWithReadback(params);
  return launchIsNativeNaganoCheck(action,params,launchCurrent)
   ?launchNativeAdminRequest(action,params):apiRequest(action,params);
 }
