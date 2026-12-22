@@ -4751,8 +4751,48 @@ function launchPrepareSaveRequest(id,payload,progressId){
 function launchClearFailedProgress(id){
  const failed=launchFailedSaves.get(id),request=failed&&launchFailedRequests.get(failed);
  if(request&&launchMoveProgressJobs.get(request.progressId)?.state==='失敗'){
-  launchMoveProgressJobs.delete(request.progressId);launchPaintMoveProgress();
+  launchNameSaveConflicts.delete(request.progressId);launchMoveProgressJobs.delete(request.progressId);launchPaintMoveProgress();
  }
+}
+// Offer an explicit name-only resolution; other save conflicts keep their existing guard.
+const launchNameSaveConflicts=new Map();
+function launchNameOnlyChanges(draft,base){
+ if(!draft||!base||draft.id!==base.id||draft.status!==base.status||draft.revision!==base.revision||!Array.isArray(draft.items)||!Array.isArray(base.items)||draft.items.length!==base.items.length)return null;
+ const comparable=value=>JSON.stringify(value,(_key,v)=>v&&!Array.isArray(v)&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
+ const names=new Map(),baseline=structuredClone(base),current=structuredClone(draft);
+ launchPreserveEmptyPanels(baseline);launchNormalizeGroupURLs(baseline);launchPreserveEmptyPanels(current);launchNormalizeGroupURLs(current);
+ for(let i=0;i<current.items.length;i++){
+  const item=current.items[i],before=baseline.items[i];
+  if(!item?.id||item.id!==before?.id)return null;
+  if(item.name!==before.name){if(typeof item.name!=='string'||!item.name.trim())return null;names.set(item.id,{before:before.name,name:item.name});item.name=before.name;}
+ }
+ return names.size&&comparable(JSON.parse(launchSaveSignature(current)))===comparable(JSON.parse(launchSaveSignature(baseline)))?names:null;
+}
+async function launchReviewNameSaveConflict(progressId){
+ const saved=launchNameSaveConflicts.get(progressId),source=launchCurrent;
+ if(!saved||source?.id!==saved.id||launchPendingSaves||saved.auth!==authToken)return;
+ const signature=launchSaveSignature(source),names=launchNameOnlyChanges(source,saved.base);
+ if(!names){launchCompletionToast('這次還有其他變更，無法只合併名稱。修改仍保留。',true);return;}
+ try{
+  const {group:latest}=await api('launchGet',{id:source.id,status:source.status});
+  if(launchCurrent!==source||launchSaveSignature(source)!==signature||saved.auth!==authToken)return;
+  if(!latest?.revision||latest.status!==source.status)throw Error('這團已變動，原分頁的修改仍保留。');
+  const dest=new Map(latest.items.map(item=>[item.id,item])),draftMap=new Map(source.items.map(item=>[item.id,item])),diff=[];
+  for(const [id,edit] of names){
+   const remote=dest.get(id),draft=draftMap.get(id);
+   if(!remote||!draft||remote.code!==draft.code||remote.role!==draft.role||remote.format!==draft.format)throw Error('有商品已被移除或換了款式，原分頁的修改仍保留。');
+   if(remote.name===edit.name)continue;
+   diff.push({id,old:remote.name,name:edit.name,role:remote.role,code:remote.code});
+  }
+  if(!diff.length){launchCompletionToast('這些名稱已經儲存。原分頁仍保留。');return;}
+  const list=diff.map(item=>(item.role||item.code?'['+(item.role||item.code)+'] ':'')+item.old+' → '+item.name).join('\n');
+  if(!window.confirm('目前名稱 → 這個分頁的名稱\n\n'+list+'\n\n只更新這 '+diff.length+' 個商品名稱，其他欄位維持目前版本。'))return;
+  if(launchCurrent!==source||launchSaveSignature(source)!==signature||saved.auth!==authToken)return;
+  const draft=structuredClone(latest),changes=new Map(diff.map(({id,name})=>[id,name]));
+  for(const item of draft.items)if(changes.has(item.id))item.name=changes.get(item.id);
+  saveBackendSnapshot('launchGroup_'+draft.id,latest);launchCurrent=draft;launchMark();
+  await launchSaveClick({userInitiated:true,skipAutoShipping:true,actionLabel:'儲存商品名稱',successMessage:'商品名稱已儲存'});
+ }catch(error){launchCompletionToast(String(error.message||error));}
 }
 async function launchSaveClick(options={}){
  const source=options.group||launchCurrent,explicitSave=arguments.length===0||options.userInitiated===true;
@@ -4858,7 +4898,11 @@ async function launchSaveClick(options={}){
    if(clean){launchDirty=false;const b=document.getElementById('launchSave');if(b)b.textContent='SAVE';document.querySelectorAll('[data-launch-save]').forEach(x=>x.textContent='SAVE');if(options.render!==false&&document.body.dataset.page==='launch'){const scroll=options.preserveScroll?launchOrderScrollState():null;launchRenderEditor();if(scroll)launchRestoreProductScroll(scroll);}}
   }
   saveProgress('完成');if(options.onSuccess)options.onSuccess(d.group);launchCompletionToast(editorMergeError?'已儲存；'+editorMergeError.message:options.successMessage||'已完成：'+completed,!!editorMergeError);
- }).catch(error=>{saveProgress('失敗',error);if(options.onFailure)options.onFailure(error);if(submittedRequest){
+ }).catch(error=>{
+  if(ordinary&&progressId&&launchCurrent?.id===id&&/的「名稱」已被其他作業修改/.test(String(error?.message||''))&&launchNameOnlyChanges(launchCurrent,submittedBase)){
+   launchNameSaveConflicts.set(progressId,{id,base:submittedBase,auth:authToken});
+  }
+  saveProgress('失敗',error);if(options.onFailure)options.onFailure(error);if(submittedRequest){
    launchClearFailedProgress(id);
    launchFailedRequests.set(snapshot,submittedRequest);
   }
@@ -4881,7 +4925,7 @@ function launchPaintMoveProgress(){
  if(!launchMoveProgressJobs.size){box?.remove();clearInterval(launchMoveProgressTimer);launchMoveProgressTimer=null;return;}
  if(!box){box=document.createElement('div');box.id='launchMoveProgress';box.setAttribute('role','status');box.style.cssText='position:fixed;left:16px;bottom:85px;z-index:10020;width:min(240px,85vw);max-height:50vh;overflow:auto';document.body.appendChild(box);}
  const host=document.querySelector('dialog[open]')||document.body;if(box.parentElement!==host)host.appendChild(box);
- box.innerHTML=[...launchMoveProgressJobs].map(([id,j])=>`<div class="saveProgressJob" data-progress-id="${esc(id)}"><button type="button" class="saveProgressStep" ${j.state==='失敗'?'onclick="backendRestoreFailedDialog(this.parentElement.dataset.progressId)"':''} title="${esc(j.error||'')}">${esc(j.action)}</button>${j.cutout?`<div class="cutoutBatchCount">已回填 ${j.cutout.done}/${j.cutout.total}</div>`:''}<progress class="saveProgressBar" aria-label="${esc(j.action)}${esc(j.state)}" ${j.cutout?`max="${j.cutout.total}" value="${j.cutout.done}"`:j.state==='完成'?'max="1" value="1"':j.state==='失敗'?'max="1" value="0"':''}></progress><div class="saveProgressTime ${j.state==='失敗'?'saveProgressFailed':''}">${esc(j.state)} · ${Math.floor(((j.end||Date.now())-j.start)/1000)}秒${j.state==='失敗'&&backendFailedRetries.has(id)?` <button type="button" class="saveProgressRetry" onclick="backendRetryFailedWrite(this.closest('.saveProgressJob').dataset.progressId)">重試</button>`:''}${typeof inventoryAvailabilityBatch!=='undefined'&&inventoryAvailabilityBatch?.id===id&&!['完成','失敗'].includes(j.state)?` <button type="button" class="saveProgressStop" onclick="stopInventoryAvailabilityBatch()" ${inventoryAvailabilityBatch.stop?'disabled':''}>${inventoryAvailabilityBatch.stop?'停止中':'停止檢查'}</button>`:''}${j.state==='失敗'?` <button type="button" class="saveProgressClose" aria-label="關閉失敗提示" data-id="${esc(id)}" onclick="launchMoveProgressJobs.delete(this.dataset.id);backendDiscardFailedDialog(this.dataset.id);launchPaintMoveProgress()">×</button>`:''}</div>${j.state==='失敗'&&j.error?`<div class="saveProgressError" style="font-size:10px;line-height:1.4;color:#b54b58;white-space:normal;overflow-wrap:anywhere;margin-top:4px">${esc(j.error)}</div>`:''}</div>`).join('');
+ box.innerHTML=[...launchMoveProgressJobs].map(([id,j])=>`<div class="saveProgressJob" data-progress-id="${esc(id)}"><button type="button" class="saveProgressStep" ${j.state==='失敗'?'onclick="backendRestoreFailedDialog(this.parentElement.dataset.progressId)"':''} title="${esc(j.error||'')}">${esc(j.action)}</button>${j.cutout?`<div class="cutoutBatchCount">已回填 ${j.cutout.done}/${j.cutout.total}</div>`:''}<progress class="saveProgressBar" aria-label="${esc(j.action)}${esc(j.state)}" ${j.cutout?`max="${j.cutout.total}" value="${j.cutout.done}"`:j.state==='完成'?'max="1" value="1"':j.state==='失敗'?'max="1" value="0"':''}></progress><div class="saveProgressTime ${j.state==='失敗'?'saveProgressFailed':''}">${esc(j.state)} · ${Math.floor(((j.end||Date.now())-j.start)/1000)}秒${j.state==='失敗'&&backendFailedRetries.has(id)?` <button type="button" class="saveProgressRetry" onclick="backendRetryFailedWrite(this.closest('.saveProgressJob').dataset.progressId)">重試</button>`:''}${typeof inventoryAvailabilityBatch!=='undefined'&&inventoryAvailabilityBatch?.id===id&&!['完成','失敗'].includes(j.state)?` <button type="button" class="saveProgressStop" onclick="stopInventoryAvailabilityBatch()" ${inventoryAvailabilityBatch.stop?'disabled':''}>${inventoryAvailabilityBatch.stop?'停止中':'停止檢查'}</button>`:''}${j.state==='失敗'?` <button type="button" class="saveProgressClose" aria-label="關閉失敗提示" data-id="${esc(id)}" onclick="launchNameSaveConflicts.delete(this.dataset.id);launchMoveProgressJobs.delete(this.dataset.id);backendDiscardFailedDialog(this.dataset.id);launchPaintMoveProgress()">×</button>`:''}</div>${j.state==='失敗'&&j.error?`<div class="saveProgressError" style="font-size:10px;line-height:1.4;color:#b54b58;white-space:normal;overflow-wrap:anywhere;margin-top:4px">${esc(j.error)}</div>${launchNameSaveConflicts.has(id)?'<button class="btn light" type="button" onclick="launchReviewNameSaveConflict(this.closest(&quot;.saveProgressJob&quot;).dataset.progressId)">核對名稱</button>':''}`:''}</div>`).join('');
 }
 function launchMove(status){
  if(launchPresentationNeedsSave())return;
