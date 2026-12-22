@@ -1,3 +1,65 @@
+/* Same-origin, top-level tab handoff. Cross-origin or unsupported browsers keep the opener bridge. */
+function jiwuCutoutTabBus(role){
+ if(window.top!==window||typeof BroadcastChannel!=='function')return null;
+ let bus;try{bus=new BroadcastChannel('jiwu-image-editor-tab-v1');}catch{return null;}
+ const makeId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
+ const valid=value=>typeof value==='string'&&/^[a-f0-9]{32}$/.test(value);
+ const inherited=role==='tool'?new URLSearchParams(location.search).get('tabPeer'):'';
+ const self=valid(inherited)?inherited:makeId();
+ const peers=new Map(), ports=new Map(),pending=new Map();
+ const send=(to,op,x)=>bus.postMessage({from:self,to,role,op,...x});
+ const listeners=new Set();let redirecting=false;
+ function proxy(id){
+  if(peers.has(id))return peers.get(id);
+  let checked=Date.now(),dead=false,probe=0;
+  const peer={
+   id,get closed(){const now=Date.now();if(!dead&&now-probe>2500){probe=now;send(id,'ping',{});}return dead||now-checked>180000;},
+   touch(){checked=Date.now();},bye(){dead=true;},
+   focus(){send(id,'focus',{});},
+   postMessage(data,origin,transfer=[]){
+    if(origin!==location.origin&&origin!=='*')return;
+    const port=transfer[0];
+    let key='';
+    if(port){key=makeId();const ttl=setTimeout(()=>{ports.delete(key);port.close();},22*60000);ports.set(key,{port,id,ttl});port.start();}
+    send(id,'message',{data,key});
+   }
+  };peers.set(id,peer);return peer;
+ }
+ bus.onmessage=({data:m})=>{
+  if(!m||!valid(m.from)||m.from===self||m.role===(role)||!['admin','tool'].includes(m.role)||(m.to!==self&&!(m.to==='*'&&m.op==='find')))return;
+  if(m.op==='find'&&role==='tool'){send(m.from,'offer',{probe:m.probe,at:document.hidden?0:Date.now()});return;}
+  if(m.op==='offer'&&role==='admin'){const task=pending.get(m.probe);if(task)task.offers.push(m);return;}
+  const existing=peers.get(m.from);
+  if(m.op==='ping'&&existing){send(m.from,'pong',{});return;}
+  if(m.op==='pong'&&existing){existing.touch();return;}
+  if(m.op==='bye'&&existing){existing.bye();return;}
+  if(m.op==='focus'&&role==='tool'&&existing){try{window.focus();}catch{};return;}
+  if(m.op==='claim'&&role==='tool'&&typeof m.request==='string'&&/^[A-Za-z0-9_-]{16,128}$/.test(m.request)){for(const fn of listeners)fn(proxy(m.from),m.request);return;}
+  if(m.op==='reply'){
+   const entry=ports.get(m.key);if(!entry||entry.id!==m.from)return;
+   entry.port.postMessage(m.data);
+   if(m.data?.started!==true&&m.data?.setup!==true){ports.delete(m.key);clearTimeout(entry.ttl);entry.port.close();}
+   return;
+  }
+  if(m.op!=='message'||!existing||existing.closed||!m.data||typeof m.data.type!=='string'||!m.data.type.startsWith('jiwu-'))return;
+  existing.touch();
+  const reply=valid(m.key)?{postMessage:d=>send(m.from,'reply',{key:m.key,data:d}),close(){}}:null;
+  const ev=new MessageEvent('message',{origin:location.origin,data:m.data});
+  Object.defineProperties(ev,{source:{value:existing},ports:{value:reply?[reply]:[]}});
+  window.dispatchEvent(ev);
+ };
+ window.addEventListener('pagehide',event=>{
+  if(event.persisted)return;
+  if(!redirecting)for(const id of peers.keys())send(id,'bye',{});
+  for(const entry of ports.values()){clearTimeout(entry.ttl);entry.port.close();}
+  bus.close();
+ });
+ return {id:self,restore:proxy, redirect(){redirecting=true;},onClaim:handler=>listeners.add(handler), find:()=>new Promise(resolve=>{
+  const probe=makeId(),offers=[];pending.set(probe,{offers});send('*','find',{probe});
+  setTimeout(()=>{pending.delete(probe);const m=offers.sort((a,b)=>Number(b.at)-Number(a.at))[0];resolve(m?proxy(m.from):null);},230);
+ }),claim:(editor,request)=>send(editor.id,'claim',{request})};
+}
+
 /* Return an explicitly uploaded image to the product editor that opened this page. */
 export function isProductEditorOrigin(value){
  try{
@@ -13,14 +75,36 @@ export function isProductEditorOrigin(value){
  }catch{return false;}
 }
 
-export function createImageEditBridge({onSource,onError,onApplied},root=window){
+export function createImageEditBridge({onSource,onError,onApplied,onBeforeClaim},root=window){
  const params=new URLSearchParams(root.location.search);
  let requestId=params.get('request')||'',parentOrigin=params.get('parentOrigin')||'';
- const opener=root.opener;
- const parentMode=params.get('auth')==='parent';
- const active=params.get('edit')==='launch'&&/^[A-Za-z0-9_-]{16,128}$/.test(requestId)&&isProductEditorOrigin(parentOrigin)&&!!opener;
+ let opener=root.opener;
+ let parentMode=params.get('auth')==='parent';
+ let active=params.get('edit')==='launch'&&/^[A-Za-z0-9_-]{16,128}$/.test(requestId)&&isProductEditorOrigin(parentOrigin)&&!!opener;
  let sourceLoading=false,sourceLoaded=false,resultUrl='',pendingUpload=null;
  const awaiting=new Map();
+ const bus=root===window?jiwuCutoutTabBus('tool'):null;
+ let claimedAt=0;
+ function claim(peer,id,boot=false){
+  let reason='';
+  if(!boot){
+   if(sourceLoading||pendingUpload||awaiting.size||(!sourceLoaded&&Date.now()-claimedAt<8000))reason='圖片還在處理，請完成後再切換。';
+   else try{reason=onBeforeClaim?.({sameParent:opener===peer})||'';}catch{reason='目前無法切換圖片，原圖已保留。';}
+  }
+  if(reason){
+   peer.postMessage({type:'jiwu-image-edit-error',requestId:id,message:reason},root.location.origin);
+   onError(reason);return;
+  }
+  claimedAt=Date.now();opener=peer;requestId=id;parentOrigin=root.location.origin;parentMode=true;active=true;sourceLoaded=false;resultUrl='';
+  ready();
+ }
+ bus?.onClaim(claim);
+ const from=params.get('tabFrom'),id=params.get('tabRequest');
+ if(bus&&/^[a-f0-9]{32}$/.test(from||'')&&/^[A-Za-z0-9_-]{16,128}$/.test(id||'')){
+  const clean=new URL(root.location.href);clean.searchParams.delete('tabFrom');clean.searchParams.delete('tabRequest');clean.searchParams.delete('tabPeer');
+  root.history.replaceState(root.history.state,'',clean);
+  claim(bus.restore(from),id,true);
+ }
  function post(type,extra={},id=requestId){
   if(!active)return false;
   try{if(opener.closed)return false;opener.postMessage({type,requestId:id,...extra},parentOrigin);return true;}catch{return false;}
@@ -31,6 +115,7 @@ export function createImageEditBridge({onSource,onError,onApplied},root=window){
   if(root.jiwuTools.parentEditor===opener)return true;
   let busy=false;
   const original=root.jiwuTools;
+  const owner=opener;
   async function upload(dataUrl){
    if(busy)throw Error('圖片正在上傳，請稍候。');
    if(typeof dataUrl!=='string'||!dataUrl.startsWith('data:image/png;base64,'))throw Error('請上傳去背成品。');
@@ -48,7 +133,7 @@ export function createImageEditBridge({onSource,onError,onApplied},root=window){
     catch{port2.close();done('原商品卡已關閉。');}
    });}finally{busy=false;}
   }
-  root.jiwuTools={parentEditor:opener,get authenticated(){return !opener.closed;},get busy(){return busy;},
+  root.jiwuTools={parentEditor:opener,get authenticated(){return !owner.closed;},get busy(){return busy;},
    request(path,body){if(path!=='/upload'||body?.path!==undefined||body?.sha!==undefined)throw Error('這個視窗只能上傳目前的去背成品。');return upload(body?.dataUrl);},
    saveProductImages(){throw Error('請從已登入的後台重新開啟修圖。');}
   };
@@ -75,6 +160,9 @@ export function createImageEditBridge({onSource,onError,onApplied},root=window){
   if(data.requestId!==requestId)return;
   if(data.type==='jiwu-image-edit-switch'){
    if(sourceLoading||pendingUpload||typeof data.nextRequestId!=='string'||!/^[A-Za-z0-9_-]{16,128}$/.test(data.nextRequestId))return;
+   let reason='';
+   try{reason=onBeforeClaim?.({sameParent:true})||'';}catch{reason='無法切換圖片。';}
+   if(reason){post('jiwu-image-edit-error',{message:reason},data.nextRequestId);onError(reason);return;}
    requestId=data.nextRequestId;sourceLoaded=false;resultUrl='';
    ready();return;
   }
@@ -114,7 +202,8 @@ export function createImageEditBridge({onSource,onError,onApplied},root=window){
  root.addEventListener('tools-initialized',ready);
  ready();
  return Object.freeze({
-  active,
+  get active(){return active;},
+  trusted(event){return active&&event.source===opener&&event.origin===parentOrigin;},
   async backgroundTicket({staged=false}={}){
    if(!active||!sourceLoaded||pendingUpload)return null;
    const id=requestId;
