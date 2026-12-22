@@ -2338,6 +2338,20 @@ function launchProductImageURL(item){
  const available=new Set(monitor.channels.filter(channel=>channel.available===true).map(channel=>launchSafeURL(channel.url)).filter(Boolean));
  return urls.find(url=>available.has(url))||primary;
 }
+// A mobile browser returning from a supplier tab must not replace the open
+// launch view during realtime catch-up. Keep the refresh pending until the
+// user changes views or explicitly refreshes; never intercept the link.
+let launchSupplierReturnView=null;
+function launchSupplierViewKey(){
+ if(document.body.dataset.page!=='launch'||!launchCurrent?.id||!['尚未上架','最新開團'].includes(launchCurrent.status))return '';
+ return JSON.stringify([backendTabNavigation,launchLoad,launchCurrent.id,launchCurrent.status,launchPanelIndex,launchCanvasEditing]);
+}
+document.addEventListener('click',event=>{
+ const link=event.target.closest?.('a[data-launch-product-link][href][target="_blank"]');
+ if(!link||event.defaultPrevented||event.button!==0||!matchMedia('(pointer: coarse)').matches)return;
+ const view=launchSupplierViewKey();
+ if(view)launchSupplierReturnView=view;
+},true);
 function launchRefreshProductImageLinks(){
  document.querySelectorAll('[data-launch-product-link]').forEach(link=>{
   const item=launchCurrent?.items[Number(link.dataset.launchProductLink)];
@@ -19097,7 +19111,12 @@ function backendInputFocused(){
 }
 function backendDeferRead(page,hasData){if(!backendInputFocused()||(!hasData&&!(document.body?.dataset.page==='online'&&page!=='online')))return false;backendSyncDirty.add(page);return true;}
 function backendDeferPaint(page){backendSyncDirty.add(page);backendSyncPendingPaint.add(page);}
-function backendSyncCanApply(page){
+function backendSyncCanApply(page,manual=false){
+ if(page==='launch'&&launchSupplierReturnView){
+  const view=launchSupplierViewKey();
+  if(view!==launchSupplierReturnView||manual)launchSupplierReturnView=null;
+  else return false;
+ }
  if(document.hidden||!navigator.onLine||!authToken||!appStarted||backendSyncPageBusy(page))return false;
  if(document.getElementById('appDialog')||document.getElementById('launchDialog')?.open)return false;
  // A settled list filter is not an edit: desktop selects keep focus after choosing.
@@ -19124,11 +19143,11 @@ function backendSyncScrollSnapshot(){
 function backendSyncRestoreScroll(saved){saved.forEach(x=>{let node=x.node.isConnected?x.node:x.id?document.getElementById(x.id):null;if(!node&&x.order)node=[...onlineQueryAll('.groupCard')].find(card=>card.querySelector('.groupCardMeta')?.dataset.rows===x.order)?.querySelector('.groupCardItems');if(!node&&x.purchase)node=[...document.querySelectorAll('.purchaseOrderCard')].find(card=>card.dataset.purchaseNumber===x.purchase)?.querySelector('.purchaseOrderContents');if(node)onlineRestoreScroll(node,x.top,x.left);});}
 const backendSyncReadVersions=new Map(),backendPageReadOrder=new Map();
 async function backendSyncRefreshCurrent(page,manual=false){
- if(document.body.dataset.page!==page||(!manual&&backendManualTabRefresh.get(page)?.navigation===backendTabNavigation)||!backendSyncCanApply(page))return false;
+ if(document.body.dataset.page!==page||(!manual&&backendManualTabRefresh.get(page)?.navigation===backendTabNavigation)||!backendSyncCanApply(page,manual))return false;
  const epoch=backendSyncPageEpochs.get(page)||0,key=backendSyncViewKey(),navigation=backendTabNavigation,auth=authToken;
  const serial=(backendPageReadOrder.get(page)||0)+1;backendPageReadOrder.set(page,serial);
  const readKey=JSON.stringify([auth,key,epoch]),ifRevision=manual||backendSyncPendingPaint.has(page)?'':backendSyncReadVersions.get(readKey)||'';
- const valid=()=>authToken===auth&&document.body.dataset.page===page&&backendTabNavigation===navigation&&backendPageReadOrder.get(page)===serial&&(backendSyncPageEpochs.get(page)||0)===epoch&&backendSyncViewKey()===key&&backendSyncCanApply(page);
+ const valid=()=>authToken===auth&&document.body.dataset.page===page&&backendTabNavigation===navigation&&backendPageReadOrder.get(page)===serial&&(backendSyncPageEpochs.get(page)||0)===epoch&&backendSyncViewKey()===key&&backendSyncCanApply(page,manual);
  let data;
  if(page==='purchase')data=await api('purchaseOrders',{ifRevision});
  else if(page==='online')data=await api('online',{compact:'1',fresh:'1',ifRevision});
