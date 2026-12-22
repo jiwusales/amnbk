@@ -27,14 +27,14 @@ function jiwuCutoutTabBus(role){
  }
  bus.onmessage=({data:m})=>{
   if(!m||!valid(m.from)||m.from===self||m.role===(role)||!['admin','tool'].includes(m.role)||(m.to!==self&&!(m.to==='*'&&m.op==='find')))return;
-  if(m.op==='find'&&role==='tool'){send(m.from,'offer',{probe:m.probe,at:document.hidden?0:Date.now()});return;}
-  if(m.op==='offer'&&role==='admin'){const task=pending.get(m.probe);if(task)task.offers.push(m);return;}
+  if(m.op==='find'&&role==='tool'){send(m.from,'offer',{probe:m.probe,kind:m.kind,at:document.hidden?0:Date.now()});return;}
+  if(m.op==='offer'&&role==='admin'){const task=pending.get(m.probe);if(task&&(task.kind!=='history'||m.kind==='history'))task.offers.push(m);return;}
   const existing=peers.get(m.from);
   if(m.op==='ping'&&existing){send(m.from,'pong',{});return;}
   if(m.op==='pong'&&existing){existing.touch();return;}
   if(m.op==='bye'&&existing){existing.bye();return;}
   if(m.op==='focus'&&role==='tool'&&existing){try{window.focus();}catch{};return;}
-  if(m.op==='claim'&&role==='tool'&&typeof m.request==='string'&&/^[A-Za-z0-9_-]{16,128}$/.test(m.request)){for(const fn of listeners)fn(proxy(m.from),m.request);return;}
+  if(m.op==='claim'&&role==='tool'&&typeof m.request==='string'&&/^[A-Za-z0-9_-]{16,128}$/.test(m.request)){for(const fn of listeners)fn(proxy(m.from),m.request,m.kind==='history'?'history':'product');return;}
   if(m.op==='reply'){
    const entry=ports.get(m.key);if(!entry||entry.id!==m.from)return;
    entry.port.postMessage(m.data);
@@ -54,10 +54,50 @@ function jiwuCutoutTabBus(role){
   for(const entry of ports.values()){clearTimeout(entry.ttl);entry.port.close();}
   bus.close();
  });
- return {id:self,restore:proxy, redirect(){redirecting=true;},onClaim:handler=>listeners.add(handler), find:()=>new Promise(resolve=>{
-  const probe=makeId(),offers=[];pending.set(probe,{offers});send('*','find',{probe});
+ return {id:self,restore:proxy, redirect(){redirecting=true;},onClaim:handler=>listeners.add(handler), find:(kind='product')=>new Promise(resolve=>{
+  const probe=makeId(),offers=[];pending.set(probe,{offers,kind});send('*','find',{probe,kind});
   setTimeout(()=>{pending.delete(probe);const m=offers.sort((a,b)=>Number(b.at)-Number(a.at))[0];resolve(m?proxy(m.from):null);},230);
- }),claim:(editor,request)=>send(editor.id,'claim',{request})};
+ }),claim:(editor,request,kind='product')=>send(editor.id,'claim',{request,kind})};
+}
+
+/* Existing history permissions and expected SHA checks still run in the destination. */
+let jiwuHistoryClaimPending=false;
+function jiwuAcceptHistoryClaim(bus,peer,requestId,guard,show){
+ const send=(type,extra={})=>peer.postMessage({type,requestId,...extra},location.origin);
+ const reject=message=>{send('jiwu-image-history-edit-rejected',{message});show(message);};
+ if(jiwuHistoryClaimPending)return reject('另一張圖正在載入，請稍候。');
+ const allowed=()=>{try{return guard()||'';}catch{return '目前無法切換圖片，原圖已保留。';}};
+ const initial=allowed();if(initial)return reject(initial);
+ jiwuHistoryClaimPending=true;
+ const controller=new AbortController();
+ function stop(){clearTimeout(timeout);controller.abort();jiwuHistoryClaimPending=false;}
+ const timeout=setTimeout(stop,6500);
+ window.addEventListener('message',event=>{
+  const {data}=event;
+  if(event.source!==peer||event.origin!==location.origin||data?.requestId!==requestId||data.type!=='jiwu-image-history-edit-source')return;
+  stop();
+  const changed=allowed();if(changed)return reject(changed);
+  const t=data.ticket,r=data.returnState;
+  const validSha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/i.test(x);
+  const path=t?.path;
+  if(typeof path!=='string'||path.length>1024||!/^(images|images_1350)\/.+\.(png|jpe?g|webp|gif)$/i.test(path)||
+    !path.split('/').every(part=>part&&part!=='.'&&part!=='..'&&!/[\\\x00-\x1f\x7f]/.test(part))||
+    !validSha(t.sha)||(t.revision&&!validSha(t.revision)))return reject('圖片路徑或版本無法確認，原圖已保留。');
+  try{
+   sessionStorage.setItem('jiwu_image_edit',JSON.stringify({path,sha:t.sha,revision:t.revision||'',overwrite:t.overwrite===true,name:String(t.name||'').slice(0,255)}));
+   sessionStorage.setItem('jiwu_image_history_return',JSON.stringify({
+    date:typeof r?.date==='string'&&/^20\d{2}-\d{2}-\d{2}$/.test(r.date)?r.date:'',
+    input:typeof r?.input==='string'&&/^(?:\d{4}|\d{6}|)$/.test(r.input)?r.input:undefined,
+    folder:['images','images_1350'].includes(r?.folder)?r.folder:'all',
+    page:Number.isSafeInteger(r?.page)&&r.page>0?r.page:1,
+    scrollY:Number.isFinite(r?.scrollY)&&r.scrollY>=0?r.scrollY:0
+   }));
+  }catch{return reject('無法暫存圖片資料，原圖已保留。');}
+  send('jiwu-image-history-edit-accepted');
+  bus.redirect();
+  location.replace('/image-tools/remove.html?edit=history&v=20261222-existing-tab-1');
+ },{signal:controller.signal});
+ send('jiwu-image-history-edit-ready');
 }
 
 /* Return an explicitly uploaded image to the product editor that opened this page. */
@@ -83,7 +123,7 @@ export function createImageEditBridge({onSource,onError,onApplied,onBeforeClaim}
  let active=params.get('edit')==='launch'&&/^[A-Za-z0-9_-]{16,128}$/.test(requestId)&&isProductEditorOrigin(parentOrigin)&&!!opener;
  let sourceLoading=false,sourceLoaded=false,resultUrl='',pendingUpload=null;
  const awaiting=new Map();
- const bus=root===window?jiwuCutoutTabBus('tool'):null;
+ const bus=typeof window!=='undefined'&&root===window?jiwuCutoutTabBus('tool'):null;
  let claimedAt=0;
  function claim(peer,id,boot=false){
   let reason='';
@@ -98,7 +138,13 @@ export function createImageEditBridge({onSource,onError,onApplied,onBeforeClaim}
   claimedAt=Date.now();opener=peer;requestId=id;parentOrigin=root.location.origin;parentMode=true;active=true;sourceLoaded=false;resultUrl='';
   ready();
  }
- bus?.onClaim(claim);
+ bus?.onClaim((peer,id,kind)=>{
+  if(kind==='product'){
+   if(jiwuHistoryClaimPending){peer.postMessage({type:'jiwu-image-edit-error',requestId:id,message:'記錄圖片正在切換，請稍候。'},root.location.origin);return;}
+   return claim(peer,id);
+  }
+  jiwuAcceptHistoryClaim(bus,peer,id,()=>sourceLoading||pendingUpload||awaiting.size||(!sourceLoaded&&Date.now()-claimedAt<8000)?'圖片還在處理，請完成後再切換。':onBeforeClaim?.({sameParent:false}),onError);
+ });
  const from=params.get('tabFrom'),id=params.get('tabRequest');
  if(bus&&/^[a-f0-9]{32}$/.test(from||'')&&/^[A-Za-z0-9_-]{16,128}$/.test(id||'')){
   const clean=new URL(root.location.href);clean.searchParams.delete('tabFrom');clean.searchParams.delete('tabRequest');clean.searchParams.delete('tabPeer');
