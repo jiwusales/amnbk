@@ -3067,11 +3067,11 @@ function launchSummaryPurchaseClothing(item,index){
  return {size,entries};
 }
 function launchSummaryCancelled(status){return /砍單|取消|退款|退貨|cancelled|canceled/i.test(String(status??''));}
-function launchBuildOrderSummary(group,rows,headers,includeBuyers=false){
+function launchBuildOrderSummary(group,rows,headers,includeBuyers=false,groupAlreadyMatched=false){
  const value=(row,names)=>getOnlineData(row,names,headers),customers=new Set(),items=new Map();
  const groupKey=launchOrderSummaryGroupKey(group.name);
  for(const row of rows){
-  if(!groupKey||launchOrderSummaryGroupKey(value(row,['團名','開團名稱','團組','團']))!==groupKey)continue;
+  if(!groupAlreadyMatched&&(!groupKey||launchOrderSummaryGroupKey(value(row,['團名','開團名稱','團組','團']))!==groupKey))continue;
   if(launchSummaryCancelled(value(row,['狀態','訂購狀態']))||cargoCategory(value(row,['貨況','狀態']))==='補貨登記')continue;
   const name=String(value(row,['名稱','商品名稱'])||'').trim();if(!name)continue;
   const customer=String(value(row,['顧客名稱','客戶名稱','客人名稱','姓名'])||'').trim();if(customer)customers.add(customer);
@@ -3542,7 +3542,7 @@ async function chooseOnlineSummaryBuyerTag(button,choice){
 
 async function onlineShowGroupSummary(name,id=''){
  if(!String(name||'').trim())return;
- const group=onlineOfficialGroup(name,id)||{name:String(name).trim(),id};
+ const resolved=onlineResolveGroup(name,id),group=(resolved.id?onlineOfficialGroup(resolved.name,resolved.id):null)||resolved;
  return launchShowOrderSummary(group,{fromOnline:true});
 }
 async function launchSummaryCatalogGroup(group,fromOnline=false){
@@ -3550,7 +3550,7 @@ async function launchSummaryCatalogGroup(group,fromOnline=false){
   const statuses=['最新開團','已收單','尚未上架'];
   const lists=await Promise.all(statuses.map(async status=>({status,...await api('launchList',{status})})));
   const matches=lists.flatMap(list=>(list.groups||[]).filter(item=>launchOrderSummaryGroupKey(item.name)===launchOrderSummaryGroupKey(group.name)).map(item=>({...item,status:list.status})));
-  group=(group.id?matches.find(item=>item.id===group.id):matches.find(item=>item.name===group.name)||matches[0])||group;
+  group=(group.id?matches.find(item=>item.id===group.id):matches.length===1?matches[0]:null)||group;
  }
  if(group.id){
   const result=await api('launchGet',{id:group.id,status:group.status||launchStatus});
@@ -3567,7 +3567,7 @@ async function launchShowOrderSummary(group,{fromOnline=false}={}){
   const [data,catalog]=await Promise.all([api('online',{compact:'0',fresh:'1'}),launchSummaryCatalogGroup(group,fromOnline)]);if(!dialog.isConnected)return;
   const headers=data.headers||[],rows=data.format==='online-matrix-v1'?(data.rows||[]).map((r,index)=>({row:r[0],itemId:data.rowIds?.[index],orderTime:data.orderTimes?.[index],data:Object.fromEntries(headers.map((h,i)=>[h,r[i+1]]))})):(data.rows||[]);
   const summaryRows=fromOnline?onlineGroupRows(rows,headers,group.name,group.id):rows;
-  const state={group,rows:summaryRows,headers,summary:launchBuildOrderSummary(group,summaryRows,headers,true)};
+  const state={group,rows:summaryRows,headers,summary:launchBuildOrderSummary(group,summaryRows,headers,true,fromOnline)};
   const content=dialog.querySelector('.groupCardItems');
   state.paintPurchased=()=>void launchLoadPurchaseReconciliation(dialog,catalog,state);
   state.paint=()=>{
@@ -16412,7 +16412,7 @@ function saveOnlineSessionCache(savedAt=Date.now(),rows=onlineRows){try{const pa
 // Resolve whitespace-only order headings against the official catalogue without
 // modifying customer order fields, write keys, or deliberately spaced titles.
 let onlineOfficialLaunchGroups=null,onlineOfficialLaunchPromise=null,onlineOfficialLaunchAt=0,onlineSelectedGroupId='';
-const onlineGroupWhitespaceKey=value=>String(value??'').replace(/\s+/gu,'');
+const onlineGroupWhitespaceKey=value=>String(value??'').normalize('NFKC').toLowerCase().replace(/\s+/gu,'');
 function makeOnlineOfficialLaunchIndex(groups){
  const byId=new Map(),byWhitespace=new Map();
  for(const group of groups){
@@ -16435,9 +16435,13 @@ function onlineRefreshOfficialLaunchGroups(){
  if(onlineOfficialLaunchPromise||Date.now()-onlineOfficialLaunchAt<60000)return;
  onlineOfficialLaunchAt=Date.now();
  const token=authToken;
- onlineOfficialLaunchPromise=api('launchList',{status:'最新開團',summary:true}).then(data=>{
-  if(authToken!==token||!Array.isArray(data.groups))return;
-  onlineOfficialLaunchGroups=makeOnlineOfficialLaunchIndex([...data.groups,...(launchListCache('已收單')||[])]);
+ const statuses=['最新開團','已收單','尚未上架'];
+ onlineOfficialLaunchPromise=Promise.allSettled(statuses.map(status=>api('launchList',{status,summary:true}))).then(results=>{
+  if(authToken!==token)return;
+  const previous=[...onlineReadOfficialLaunchCache().byId.values()];
+  const groups=results.flatMap((result,i)=>result.status==='fulfilled'&&Array.isArray(result.value.groups)?result.value.groups:(launchListCache(statuses[i])||previous.filter(entry=>entry.status===statuses[i])));
+  if(!groups.length)return;
+  onlineOfficialLaunchGroups=makeOnlineOfficialLaunchIndex(groups);
   if(document.body.dataset.page==='online'&&document.getElementById('onlineResult')&&onlineLoadedAt){
    if(backendInputFocused()||document.getElementById('appDialog'))backendDeferPaint('online');
    else refreshCargoViewKeepingScroll();
@@ -16445,27 +16449,62 @@ function onlineRefreshOfficialLaunchGroups(){
  }).catch(()=>{}).finally(()=>{onlineOfficialLaunchPromise=null;});
 }
 function onlineOfficialGroup(name,id=''){
- const title=String(name??'').trim(),key=onlineGroupWhitespaceKey(title),index=onlineReadOfficialLaunchCache();
+ const key=onlineGroupWhitespaceKey(name),index=onlineReadOfficialLaunchCache();
  const linked=id?index.byId.get(id):null;
  if(linked)return onlineGroupWhitespaceKey(linked.name)===key?linked:null;
  const choices=index.byWhitespace.get(key)||[];
  return !id&&choices.length===1?choices[0]:null;
 }
-function onlineGroupPresentation(row,headers=onlineHeaders){
- const raw=String(getOnlineData(row,['團名','團組','團','開團名稱'],headers)||'').trim();
- const rawId=String(getOnlineData(row,['開團ID','launchGroupId'],headers)||'').trim();
- const official=onlineOfficialGroup(raw,rawId);
- return {name:official?.name||raw,id:rawId||official?.id||''};
+function onlineGroupRaw(row,headers){
+ return {name:String(getOnlineData(row,['團名','團組','團','開團名稱'],headers)||'').trim(),id:String(getOnlineData(row,['開團ID','launchGroupId'],headers)||'').trim()};
+}
+let onlineGroupEvidenceCache=null;
+function onlineGroupEvidence(rows=onlineRows,headers=onlineHeaders){
+ const official=onlineReadOfficialLaunchCache();
+ if(onlineGroupEvidenceCache?.rows===rows&&onlineGroupEvidenceCache.headers===headers&&onlineGroupEvidenceCache.official===official&&onlineGroupEvidenceCache.length===rows.length)return onlineGroupEvidenceCache;
+ const titles=new Map();
+ for(const row of rows){
+  const raw=onlineGroupRaw(row,headers),key=onlineGroupWhitespaceKey(raw.name);if(!key)continue;
+  const entry=titles.get(key)||{name:raw.name,unlinked:false,ids:new Set((official.byWhitespace.get(key)||[]).map(group=>group.id))};
+  if(raw.id)entry.ids.add(raw.id);else entry.unlinked=true;
+  titles.set(key,entry);
+ }
+ const evidence={rows,headers,official,titles,length:rows.length};
+ if(rows===onlineRows&&headers===onlineHeaders)onlineGroupEvidenceCache=evidence;
+ return evidence;
+}
+function onlineResolveGroup(name,id='',evidence=onlineGroupEvidence()){
+ const display=String(name??'').trim(),key=onlineGroupWhitespaceKey(display);
+ const explicit=String(id??'').trim(),candidates=evidence.titles.get(key)?.ids||new Set((evidence.official.byWhitespace.get(key)||[]).map(group=>group.id));
+ // A dated launch title is specific enough for its matching linked orders to
+ // fill the cold-cache gap. Plain brand names without a catalog entry are not.
+ const identifiable=Boolean(evidence.official.byWhitespace.get(key)?.length)||/^(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])/.test(key);
+ const chosen=explicit||(identifiable&&candidates.size===1?[...candidates][0]:'');
+ const official=chosen?evidence.official.byId.get(chosen):null;
+ return {name:official&&onlineGroupWhitespaceKey(official.name)===key?official.name:display,id:chosen,key};
+}
+function onlineGroupPresentation(row,headers=onlineHeaders,evidence=onlineGroupEvidence()){
+ const raw=onlineGroupRaw(row,headers);
+ return onlineResolveGroup(raw.name,raw.id,evidence);
 }
 function onlineGroupRows(rows,headers,name,id=''){
- const official=onlineOfficialGroup(name,id);
- const nameKey=onlineGroupWhitespaceKey(official?.name||name);
- const groupId=id||official?.id||'';
+ const evidence=onlineGroupEvidence(rows,headers),target=onlineResolveGroup(name,id,evidence);
+ if(!target.key)return [];
  return rows.filter(row=>{
-  const group=onlineGroupPresentation(row,headers);
-  if(groupId)return group.id===groupId&&onlineGroupWhitespaceKey(group.name)===nameKey;
-  return group.name===name&&!group.id;
+  const group=onlineGroupPresentation(row,headers,evidence);
+  return group.key===target.key&&group.id===target.id;
  });
+}
+function onlineResolveGroupSearch(value){
+ const query=onlineGroupWhitespaceKey(value);
+ // A pure date or bank/account suffix keeps its existing order-search behavior.
+ if(!query||query.length<2||/^[\d/.-]+$/u.test(query)||/^(?:\d{1,2}|[一二三四五六七八九十]+)月$/u.test(query)||/^(?:寶中信|花lb|中信|lb|國泰)\d+$/u.test(query))return null;
+ const evidence=onlineGroupEvidence();
+ const exact=evidence.titles.has(query);
+ const hits=[...evidence.titles.entries()].filter(([key])=>exact?key===query:key.includes(query));
+ if(hits.length!==1||hits[0][1].ids.size>1)return null;
+ const entry=hits[0][1],resolved=onlineResolveGroup(entry.name,'',evidence);
+ return !resolved.id&&entry.ids.size>0&&entry.unlinked?null:resolved;
 }
 function onlineOrderGroupLink(row){
  const {name,id}=onlineGroupPresentation(row);
@@ -16926,10 +16965,19 @@ if(f)onlineCargo=f.value;
 if(!onlineRows.length){
 await loadOnline();
 }
+const entered=onlineSearchText,matched=!isFaceToFaceView?onlineResolveGroupSearch(entered):null;
+if(matched){openGroup(matched.name,matched.id);if(refresh)await loadOnline(true);return;}
+onlineSelectedGroupId='';
 applyOnlineFilter();
-if(refresh)await loadOnline(true);
+if(refresh){
+ await loadOnline(true);
+ if(!isGroupView&&!isCustomerView&&!isStarredView&&!isFaceToFaceView&&onlineSearchText===entered){
+  const found=onlineResolveGroupSearch(entered);if(found)openGroup(found.name,found.id);
+ }
+}
 }
 function filterCargo(){
+if(isGroupView){onlineCargo=document.getElementById('cargoFilter').value;showOnlineCurrentView();return;}
 isCustomerView=false;
 isGroupView=false;
 isStarredView=false;
@@ -17252,12 +17300,11 @@ launchCompletionToast('此筆訂單已改名為「'+newName+'」');
 function showOnlineCurrentView(){
  if(isCustomerView)showOrderCards(onlineRows.filter(row=>String(getCustomerName(row)||'').trim()===onlineSearchText),onlineSearchText);
  else if(isGroupView){
-  const official=onlineOfficialGroup(onlineSearchText,onlineSelectedGroupId);
-  if(official){
-   onlineSearchText=official.name;onlineSelectedGroupId=official.id;
-   const input=document.getElementById('customerSearch');if(input&&document.activeElement!==input)input.value=official.name;
-  }
-  showOrderCards(onlineGroupRows(onlineRows,onlineHeaders,onlineSearchText,onlineSelectedGroupId),onlineSearchText);
+  const group=onlineResolveGroup(onlineSearchText,onlineSelectedGroupId);
+  onlineSearchText=group.name;onlineSelectedGroupId=group.id;
+  const input=document.getElementById('customerSearch');if(input&&document.activeElement!==input)input.value=group.name;
+  const rows=onlineGroupRows(onlineRows,onlineHeaders,group.name,group.id);
+  showOrderCards(onlineCargo?rows.filter(onlineGroupCargoRowMatches):rows,group.name);
  }
  else applyOnlineFilter();
 }
@@ -17837,7 +17884,7 @@ function showOrderCards(rows,summary,pageNumber){
 const res=document.getElementById('onlineResult');
 if(!res)return;
 const previousPage=res.onlineOrderPage;
-const viewKey=JSON.stringify([summary,onlineSearchText,onlineCargo,isCustomerView,isGroupView,isFaceToFaceView,isStarredView]);
+const viewKey=JSON.stringify([summary,onlineSearchText,onlineCargo,isCustomerView,isGroupView,isGroupView?onlineSelectedGroupId:'',isFaceToFaceView,isStarredView]);
 res.onlineOrderPage=null;
 resetOnlineCardLayout();
 if(!rows.length){
@@ -17860,7 +17907,7 @@ if(singleCustomerView){
 let totalAmount=0;
 rows.forEach(row=>{if(isRestockRow(row))return;totalAmount+=numberValue(getOnlineData(row,['售價','價格']))+numberValue(getOnlineData(row,['運費']));});
 const searchCounts=onlineSearchCounts(rows,orders);
-const groupItemStats=isGroupView?launchBuildOrderSummary({name:summary},rows,onlineHeaders):null;
+const groupItemStats=isGroupView?launchBuildOrderSummary({name:summary},rows,onlineHeaders,false,true):null;
 const summaryStats=isGroupView
 ?`${groupItemStats.people}人｜<button type="button" class="onlineGroupItemCount" data-group="${esc(summary)}" aria-label="查看 ${esc(summary)} 各品項購買統計" title="各品項購買統計" data-group-id="${esc(onlineSelectedGroupId)}" onclick="onlineShowGroupSummary(this.dataset.group,this.dataset.groupId)">${groupItemStats.total}件</button>｜共計 $${money(totalAmount)}`
 :`${searchCounts.orderCount} 筆訂單(${searchCounts.itemCount})｜總金額 $${money(totalAmount)}`;
@@ -17902,7 +17949,7 @@ const last5=getLast5(reportedPaymentRow)||'';
 const last5Display=String(last5).trim()==='現金'?'💰':last5;
 const orderDates=new Set(order.items.map(row=>formatOnlineTime(getOnlineData(row,['時間','購買時間']))).filter(Boolean));
 const showItemDates=!!order.depositMergeKey&&orderDates.size>1;
-const latestOrderDate=order.items.map(onlineRowOrderTime).filter(value=>value!==undefined&&value!==null&&value!=='').reduce((latest,value)=>timeValue(value)>=timeValue(latest)?value:latest,order.time||'');
+const latestOrderDate=order.items.map(row=>onlineRowOrderTime(row)).filter(value=>value!==undefined&&value!==null&&value!=='').reduce((latest,value)=>timeValue(value)>=timeValue(latest)?value:latest,order.time||'');
 const storedPayment=normalizePayment(getPaymentMethod(reportedPaymentRow)||getPaymentMethod(order.items[0]));
 const payment=storedPayment==='面交'?'LB':(storedPayment||'LB');
 const acceptsLast5=['寶中信','中信','LB','花LB','國泰'].includes(payment);
@@ -18028,10 +18075,21 @@ if(input)input.value=target;
 showOrderCards(rows,target);syncOnlineBackButton();
 }
 /* 點擊團名後，同一團內依顧客與下單日期成卡。 */
+function onlineGroupCargoRowMatches(row){
+ const tag=cargoDisplay(row).text;
+ if(onlineCargo==='現貨')return tag==='現';
+ if(onlineCargo==='未訂購')return tag==='未';
+ if(onlineCargo==='已訂購')return tag==='訂';
+ if(onlineCargo==='受注')return /^(0[1-9]|1[0-2])$/.test(tag);
+ if(onlineCargo==='補貨登記')return /^補\d*$/.test(tag);
+ if(onlineCargo==='已開單')return tag==='完';
+ if(onlineCargo==='未開單')return tag==='現'||tag==='訂';
+ return tag===onlineCargo;
+}
 function openGroup(group,id=''){
 isFaceToFaceView=false;isStarredView=false;
-const official=onlineOfficialGroup(group,id),target=official?.name||String(group).trim();
-onlineSelectedGroupId=id||official?.id||'';
+const resolved=onlineResolveGroup(group,id),target=resolved.name;
+onlineSelectedGroupId=resolved.id;
 const rows=onlineGroupRows(onlineRows,onlineHeaders,target,onlineSelectedGroupId);
 onlineSearchText=target;
 onlineCargo='';
