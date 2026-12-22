@@ -2669,8 +2669,13 @@ function launchDisplayedCardSize(item){
  const compact=label.match(/^([HWDø]?\d+(?:\.\d+)?(?:x\d+(?:\.\d+)?){0,2})([內内]?)$/i);
  return compact?jiwuSizeToMillimeters(compact[1])+(compact[2]?'內':''):label;
 }
+// 商品備註供後台使用，匯出圖及公開商品不替換原尺寸。
+function launchCanvasProductNote(item){return !launchExportRendering&&String(item?.note??'').trim()||'';}
+function launchCanvasNoteAttrs(item){
+ const note=launchCanvasProductNote(item);return note?' data-launch-product-note title="'+esc(note)+'"':'';
+}
 function launchCanvasOdmSizeHtml(item){
- const colors=launchCanvasOdmSwatches(item),label=launchDisplayedCardSize(item);
+ const colors=launchCanvasOdmSwatches(item),label=launchCanvasProductNote(item)||launchDisplayedCardSize(item);
  return (colors?launchCanvasOdmSwatchHtml(colors):'')+(label?(colors?.length?' ':'')+esc(label):'');
 }
 // Label order only. Do not reorder image slots, SKU rows or the selected cover.
@@ -2743,7 +2748,7 @@ function launchCanvasOdmSwatchHtml(colors){
  }).join('')+'</span>':'';
 }
 function launchProductColors(item){const name=launchDisplayName(item);return [...new Set(launchCurrent.items.filter(x=>launchDisplayName(x)===name).flatMap(x=>launchHexColors(x.size)))];}
-function launchThumb(g){const banner=g.images?.[0],items=g.items||[],cards=launchOdmCanvasRows(items.map((p,i)=>({p,i}))),visible=cards.slice(0,28).map(row=>row.p),more=cards.length>visible.length||g.itemCount>items.length;return `<div class="launchThumb" aria-hidden="true"><div class="launchThumbPage" style="--launch-main:${launchColor(g.mainColor)}"><div class="launchThumbHead"><img src="${window.jiwuImageURL(launchIcon)}" alt="" loading="lazy" decoding="async">${esc(g.name)}</div>${banner?`<img class="launchThumbBanner" src="${launchImage(banner)}" alt="" loading="lazy" decoding="async" fetchpriority="low">`:'<div class="launchThumbBanner"></div>'}<div class="launchThumbItems">${visible.map(p=>`<div class="launchThumbCard">${p.images?.[0]?`<img src="${launchImage(p.images[0])}" alt="" loading="lazy" decoding="async" fetchpriority="low">`:'<span class="launchThumbBlank"></span>'}<b>${launchCanvasTitleHtml(p)}</b><strong>${esc(p.price)}</strong><small class="launchThumbFormat">${esc(launchDisplayedCardFormat(p))}</small><small>${launchCanvasOdmSizeHtml(p)}</small></div>`).join('')}${more?'<div class="launchThumbMore">更多商品</div>':''}</div><div class="launchThumbFooter">${esc(launchFooterText(g))}</div></div></div>`;}
+function launchThumb(g){const banner=g.images?.[0],items=g.items||[],cards=launchOdmCanvasRows(items.map((p,i)=>({p,i}))),visible=cards.slice(0,28).map(row=>row.p),more=cards.length>visible.length||g.itemCount>items.length;return `<div class="launchThumb" aria-hidden="true"><div class="launchThumbPage" style="--launch-main:${launchColor(g.mainColor)}"><div class="launchThumbHead"><img src="${window.jiwuImageURL(launchIcon)}" alt="" loading="lazy" decoding="async">${esc(g.name)}</div>${banner?`<img class="launchThumbBanner" src="${launchImage(banner)}" alt="" loading="lazy" decoding="async" fetchpriority="low">`:'<div class="launchThumbBanner"></div>'}<div class="launchThumbItems">${visible.map(p=>`<div class="launchThumbCard">${p.images?.[0]?`<img src="${launchImage(p.images[0])}" alt="" loading="lazy" decoding="async" fetchpriority="low">`:'<span class="launchThumbBlank"></span>'}<b>${launchCanvasTitleHtml(p)}</b><strong>${esc(p.price)}</strong><small class="launchThumbFormat">${esc(launchDisplayedCardFormat(p))}</small><small${launchCanvasNoteAttrs(p)}>${launchCanvasOdmSizeHtml(p)}</small></div>`).join('')}${more?'<div class="launchThumbMore">更多商品</div>':''}</div><div class="launchThumbFooter">${esc(launchFooterText(g))}</div></div></div>`;}
 const launchThumbObserver=new MutationObserver(records=>records.forEach(record=>record.addedNodes.forEach(node=>{if(!(node instanceof Element))return;const nested=node.querySelectorAll?[...node.querySelectorAll('img.launchThumbBanner')]:[],banners=[...(node.matches&&node.matches('img.launchThumbBanner')?[node]:[]),...nested];banners.forEach(img=>{img.loading='eager';img.fetchPriority='high';});})));launchThumbObserver.observe(document.getElementById('app'),{childList:true,subtree:true});
 function launchMark(){launchDirty=true;const b=document.getElementById('launchSave');if(b)b.textContent='SAVE *';document.querySelectorAll('[data-launch-save]').forEach(x=>x.textContent='SAVE *');}
 // Order and storefront cover changes stay in the editor until the user presses SAVE.
@@ -4050,7 +4055,7 @@ function launchRenderEditor(){
  const mobileTools=`<div class="launchMobileEditorTools">${mobileRows}${panelButtons?`<div class="launchPanelTabs">${panelButtons}</div>`:''}</div>`;
  const latestCanvasActions=`<button class="btn light" type="button" onclick="launchOpenProductList()">商品列表</button><button class="btn light" type="button" onclick="launchAllProducts()">商品資訊</button><button class="btn light" type="button" data-launch-card-columns onclick="launchCardColumns()">卡片</button><button class="btn light" type="button" onclick="launchAds()">廣告</button>${panelOrderButton}<button class="btn light" type="button" onclick="launchGrab()">抓抓</button>${launchWebsiteButton()}<button class="btn light launchMobileOnly" type="button" aria-label="復原上一步" onclick="launchUndo()">⬅︎</button><button class="btn light" type="button" aria-label="重新整理" onclick="launchRequestRefresh()">↻</button>${launchDraftBatchButton(g)||`<button class="btn" id="launchSave" type="button" onclick="launchSaveClick()">SAVE${launchDirty?' *':''}</button>`}`;
  const desktopControls=`<div class="launchZoomControls" aria-label="畫布工具">${isDraft?'<button type="button" aria-label="移除全部原價" onclick="launchHideAllCosts()">⛁</button>':''}<button type="button" aria-label="復原上一步" onclick="launchUndo()">⬅︎</button><button type="button" aria-label="放大畫布" onclick="launchAdjustZoom(.1)">＋</button><button type="button" aria-label="縮小畫布" onclick="launchAdjustZoom(-.1)">－</button></div>`;
- document.getElementById('app').innerHTML=`<section class="launchPage ${launchBusy?'launchBusy':''} ${g.status==='最新開團'?'launchLatestCanvas':''}">${isLatest?'':`<div class="launchTools launchPrimaryTools"><span class="launchRightTools">${desktopPrimary}</span></div>`}${isLatest?`<div class="launchTools launchLatestCanvasActions">${latestCanvasActions}</div>${panelTabs}`:`<div class="launchTools launchEditorTools launchDesktopEditorTools"><span class="launchEditorToolsLeft">${editActions}</span><span class="launchEditorToolsRight">${desktopSecondary}</span></div>${mobileTools}`}<div class="launchEditor"><div class="launchPaper" id="launchPaper" style="--launch-main:${launchColor(activePanel.mainColor||g.mainColor)}"><div class="launchHeading"><img src="${window.jiwuImageURL(launchIcon)}" alt="JIWU"><div id="launchTitleWrap" class="launchTitle"><button class="launchTitle" onclick="launchEditTitle()">${esc(launchCanvasDisplayTitle(g))}</button></div></div><div class="launchBanners">${banner?`<div class="launchBanner"><button class="launchBannerEdit" aria-label="修改首圖" onclick="launchBannerURLs()"><img src="${launchImage(banner)}" alt="開團 Banner" style="${launchBannerStyle(activePanel)}"></button><button class="launchBannerPosition" aria-label="調整首圖位置與大小" onclick="launchBannerPosition(event)">調整</button><button aria-label="移除 Banner" onclick="launchRemoveActiveBanner()">×</button></div>`:`<button class="launchBannerEmpty" onclick="launchBannerURLs()">貼上 Banner 網址</button>`}</div><div class="launchCards">${panelItems.map(({p,i})=>`<article class="launchProduct ${Number(p.scale||1)>=1.5?'launchResized':''}" data-launch-index="${i}" data-launch-product-id="${esc(p.id)}" tabindex="0" role="button" aria-label="編輯 ${esc(launchCanvasProductTitle(p))}" onclick="launchProductDialog(${i})" onkeydown="if(event.key==='Enter'&&event.target===this)launchProductDialog(${i})">${launchProductImageURL(p)?`<a class="launchProductPictures" data-launch-product-link="${i}" href="${esc(launchProductImageURL(p))}" target="_blank" rel="noopener noreferrer" aria-label="開啟 ${esc(launchCanvasProductTitle(p))} 商品網址" onclick="event.stopPropagation()">`:'<div class="launchProductPictures">'}${p.images.length?p.images.slice(0,1).map(u=>`<img data-launch-image-menu src="${launchImage(u)}" alt="${esc(launchCanvasProductTitle(p))}" decoding="async">`).join(''):'<span class="launchPlaceholder">商品圖片</span>'}${launchProductImageURL(p)?'</a>':'</div>'}<h3>${launchCanvasTitleHtml(p)}</h3><p class="launchCode">${esc(p.code)}</p><p><b>${esc(String(p.price||'').replace(/^\$/,''))}</b></p><p class="launchFormat">${esc(launchDisplayedCardFormat(p))}</p><p class="launchSize">${launchCanvasOdmSizeHtml(p)}</p></article>`).join('')}</div><button class="launchFooter" onclick="launchEditFooter()">官方LINE @jiwusales｜${esc(g.footer||'')}</button></div></div>${desktopControls}<p id="launchOverflowNote" class="launchHelp"></p><div id="launchNotice" class="launchNotice" role="status">${esc(launchMessage)}</div>${launchAvailabilityFooter()}</section>`;
+ document.getElementById('app').innerHTML=`<section class="launchPage ${launchBusy?'launchBusy':''} ${g.status==='最新開團'?'launchLatestCanvas':''}">${isLatest?'':`<div class="launchTools launchPrimaryTools"><span class="launchRightTools">${desktopPrimary}</span></div>`}${isLatest?`<div class="launchTools launchLatestCanvasActions">${latestCanvasActions}</div>${panelTabs}`:`<div class="launchTools launchEditorTools launchDesktopEditorTools"><span class="launchEditorToolsLeft">${editActions}</span><span class="launchEditorToolsRight">${desktopSecondary}</span></div>${mobileTools}`}<div class="launchEditor"><div class="launchPaper" id="launchPaper" style="--launch-main:${launchColor(activePanel.mainColor||g.mainColor)}"><div class="launchHeading"><img src="${window.jiwuImageURL(launchIcon)}" alt="JIWU"><div id="launchTitleWrap" class="launchTitle"><button class="launchTitle" onclick="launchEditTitle()">${esc(launchCanvasDisplayTitle(g))}</button></div></div><div class="launchBanners">${banner?`<div class="launchBanner"><button class="launchBannerEdit" aria-label="修改首圖" onclick="launchBannerURLs()"><img src="${launchImage(banner)}" alt="開團 Banner" style="${launchBannerStyle(activePanel)}"></button><button class="launchBannerPosition" aria-label="調整首圖位置與大小" onclick="launchBannerPosition(event)">調整</button><button aria-label="移除 Banner" onclick="launchRemoveActiveBanner()">×</button></div>`:`<button class="launchBannerEmpty" onclick="launchBannerURLs()">貼上 Banner 網址</button>`}</div><div class="launchCards">${panelItems.map(({p,i})=>`<article class="launchProduct ${Number(p.scale||1)>=1.5?'launchResized':''}" data-launch-index="${i}" data-launch-product-id="${esc(p.id)}" tabindex="0" role="button" aria-label="編輯 ${esc(launchCanvasProductTitle(p))}" onclick="launchProductDialog(${i})" onkeydown="if(event.key==='Enter'&&event.target===this)launchProductDialog(${i})">${launchProductImageURL(p)?`<a class="launchProductPictures" data-launch-product-link="${i}" href="${esc(launchProductImageURL(p))}" target="_blank" rel="noopener noreferrer" aria-label="開啟 ${esc(launchCanvasProductTitle(p))} 商品網址" onclick="event.stopPropagation()">`:'<div class="launchProductPictures">'}${p.images.length?p.images.slice(0,1).map(u=>`<img data-launch-image-menu src="${launchImage(u)}" alt="${esc(launchCanvasProductTitle(p))}" decoding="async">`).join(''):'<span class="launchPlaceholder">商品圖片</span>'}${launchProductImageURL(p)?'</a>':'</div>'}<h3>${launchCanvasTitleHtml(p)}</h3><p class="launchCode">${esc(p.code)}</p><p><b>${esc(String(p.price||'').replace(/^\$/,''))}</b></p><p class="launchFormat">${esc(launchDisplayedCardFormat(p))}</p><p class="launchSize"${launchCanvasNoteAttrs(p)}>${launchCanvasOdmSizeHtml(p)}</p></article>`).join('')}</div><button class="launchFooter" onclick="launchEditFooter()">官方LINE @jiwusales｜${esc(g.footer||'')}</button></div></div>${desktopControls}<p id="launchOverflowNote" class="launchHelp"></p><div id="launchNotice" class="launchNotice" role="status">${esc(launchMessage)}</div>${launchAvailabilityFooter()}</section>`;
  const paper=document.getElementById('launchPaper');
  // Retain the same display item across fitting, image loads, and PNG rendering.
  paper.querySelectorAll('.launchProduct').forEach((card,n)=>{
@@ -4595,7 +4600,9 @@ function launchApplyCardPresentation(){
  document.querySelectorAll('.launchProduct').forEach(card=>{const index=Number(card.dataset.launchIndex),item=card.jiwuOdmView||launchCurrent.items[index];card.style.display=launchCanvasShown(item,launchPanelIndex,hiddenPrints)?'':'none';const remove=card.querySelector('.launchDeleteProduct');if(remove)remove.textContent='✖';card.querySelector('.launchResize')?.remove();const price=card.querySelector('b');if(price){price.innerHTML=launchCanvasPriceHtml(item);const pair=launchDrawPair(item);price.classList.toggle('launchPriceEdit',!pair);price.classList.toggle('launchCanvasPendingPrice',!pair&&launchCanvasPricePending(item));}
   const size=card.querySelector('.launchSize'),odmColors=launchCanvasOdmSwatches(item),colors=odmColors??launchProductColors(item);
   if(size){
-   const sizeText=launchDisplayedCardSize(item);
+   const note=launchCanvasProductNote(item),sizeText=note||launchDisplayedCardSize(item);
+   size.toggleAttribute('data-launch-product-note',!!note);
+   if(note)size.title=note;else size.removeAttribute('title');
    const swatches=odmColors?launchCanvasOdmSwatchHtml(odmColors):colors.length?`<span class="launchColorSwatches" aria-label="${esc(colors.join('、'))}">${colors.map(color=>`<i class="launchColorSwatch" style="background-color:${color};border:${launchCanvasSwatchBorder([color])}"></i>`).join('')}</span>`:'';
    size.innerHTML=swatches+(sizeText?(swatches?' ':'')+esc(sizeText):'');
   }
@@ -11379,6 +11386,7 @@ function launchWrapCardName(card){
 function launchFitSingleLine(el){
  const isDimension=el?.classList.contains('launchSize');
  if(isDimension)el.removeAttribute('data-launch-size-unreadable');
+ if(el?.hasAttribute('data-launch-product-note'))return;
  if(!el||!el.textContent.trim()||el.querySelector('.launchColorSwatches'))return;
  el.style.fontSize='';
  const style=getComputedStyle(el),ctx=document.createElement('canvas').getContext('2d'),size=parseFloat(style.fontSize);
@@ -11512,6 +11520,20 @@ function launchGetPNG(){
  launchPNGPrepared=prepared;
  return prepared.promise;
 }
+function launchExportOriginalProductDimensions(paper,group){
+ const previous=[];
+ for(const el of paper.querySelectorAll('.launchSize[data-launch-product-note]')){
+  const card=el.closest('.launchProduct'),item=card?.jiwuOdmView||group.items[Number(card?.dataset.launchIndex)];
+  if(!item)continue;
+  const nodes=[...el.childNodes],title=el.getAttribute('title'),scroll=el.scrollTop,unreadable=el.hasAttribute('data-launch-size-unreadable');
+  previous.push(()=>{el.replaceChildren(...nodes);el.setAttribute('data-launch-product-note','');if(title!==null)el.title=title;el.scrollTop=scroll;el.toggleAttribute('data-launch-size-unreadable',unreadable);});
+  el.removeAttribute('data-launch-product-note');el.removeAttribute('title');
+  const label=launchDisplayedCardSize(item),colors=launchCanvasOdmSwatches(item);
+  const swatches=colors?launchCanvasOdmSwatchHtml(colors):el.querySelector('.launchColorSwatches')?.outerHTML||'';
+  el.innerHTML=swatches+(label?(swatches?' ':'')+esc(label):'');
+ }
+ return ()=>{if(previous.length){for(const restore of previous)restore();launchFitCards();}};
+}
 async function launchBuildPNG(){
  const paper=document.getElementById('launchPaper'),group=launchCurrent,panelIndex=launchPanelIndex;
  if(!paper||!group)throw new Error('找不到畫布');
@@ -11522,9 +11544,11 @@ async function launchBuildPNG(){
  const imageElements=Array.from(paper.querySelectorAll('img')).filter(el=>{const card=el.closest('.launchProduct');return !card||(card.style.display!=='none'&&card.style.visibility!=='hidden');});
  const images=await Promise.all(imageElements.map(el=>launchLoadImage(el.src)));
  if(document.getElementById('launchPaper')!==paper||launchPNGKey(paper)!==key){const error=new Error('畫布已更新');error.name='LaunchExportChanged';throw error;}
+ const restore=launchExportOriginalProductDimensions(paper,group);let canvas;
+ try{
  launchFitCards();
  const base=paper.getBoundingClientRect(),scale=1080/base.width;
- const canvas=document.createElement('canvas');canvas.width=1080;canvas.height=1350;const ctx=canvas.getContext('2d');ctx.fillStyle=getComputedStyle(paper).backgroundColor;ctx.fillRect(0,0,1080,1350);
+ canvas=document.createElement('canvas');canvas.width=1080;canvas.height=1350;const ctx=canvas.getContext('2d');ctx.fillStyle=getComputedStyle(paper).backgroundColor;ctx.fillRect(0,0,1080,1350);
  const rect=el=>{const r=el.getBoundingClientRect();return {x:(r.left-base.left)*scale,y:(r.top-base.top)*scale,w:r.width*scale,h:r.height*scale};};
  const cssNumber=(el,name)=>parseFloat(getComputedStyle(el)[name])||0;
  const roundedRect=(r,radius)=>{const limit=Math.min(r.w,r.h)/2,rad=Math.min(Math.max(0,radius),limit);ctx.beginPath();ctx.moveTo(r.x+rad,r.y);ctx.arcTo(r.x+r.w,r.y,r.x+r.w,r.y+r.h,rad);ctx.arcTo(r.x+r.w,r.y+r.h,r.x,r.y+r.h,rad);ctx.arcTo(r.x,r.y+r.h,r.x,r.y,rad);ctx.arcTo(r.x,r.y,r.x+r.w,r.y,rad);ctx.closePath();};
@@ -11572,6 +11596,7 @@ async function launchBuildPNG(){
  // 僅繪製畫布上的資料欄位。價格只畫 <b>，避免外層 <p> 再畫一次而出現黑色重影。
  paper.querySelectorAll('.launchProduct h3,.launchProduct b,.launchProduct .launchDraftPrice>span,.launchProduct .launchFormat,.launchProduct .launchSize:not([data-launch-size-unreadable]),.launchFooter').forEach(drawText);
  const more=paper.querySelector('.launchMore');if(more){const r=drawBox(more);ctx.fillStyle=getComputedStyle(more).color;ctx.textAlign='center';ctx.textBaseline='middle';let fontSize=parseFloat(getComputedStyle(more).fontSize)*scale;ctx.font=`700 ${fontSize}px sans-serif`;const lines=['到最新開團','看看更多','酷東西！'];const maxWidth=Math.max(...lines.map(t=>ctx.measureText(t).width));fontSize*=Math.min(1,(r.w*.85)/maxWidth);ctx.font=`700 ${fontSize}px sans-serif`;lines.forEach((text,i)=>ctx.fillText(text,r.x+r.w/2,r.y+r.h/2+(i-1)*fontSize*1.55));ctx.textAlign='left';} 
+ }finally{restore();}
  const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));if(!blob)throw new Error('輸出失敗');return launchPNGDpi(await blob.arrayBuffer());
 }
 // PNG pHYs 使用每公尺像素數：200 dpi / 0.0254 = 7874 pixels/m。
@@ -19748,6 +19773,10 @@ body[data-page="store"] #storeCloudStatus{right:10px;font-size:26px}
 .launchThumbCard small:last-child{white-space:pre}
 .launchProduct .launchSize,.launchProduct .launchFormat{white-space:nowrap;word-break:normal;overflow-wrap:normal;min-width:0;line-height:1.3}
 .launchProduct .launchSize{white-space:pre}
+.launchProduct .launchSize[data-launch-product-note],small[data-launch-product-note]{white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;overflow:auto;overscroll-behavior:contain;scrollbar-width:none;color:#8B8B8B}
+.launchProduct .launchSize[data-launch-product-note]{min-height:0;flex:0 1 auto}
+small[data-launch-product-note]{display:block;max-block-size:2.65em}
+
 .launchProduct .launchFormat:empty{display:none!important}
 .launchFooter{white-space:nowrap;word-break:normal;overflow-wrap:normal;line-height:1.3;overflow:hidden}
 </style>
