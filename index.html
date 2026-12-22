@@ -4766,8 +4766,7 @@ async function launchSaveClick(options={}){
  launchPreserveEmptyPanels(source);
  if(source.items?.some(p=>p.catalogCover?.family||(!p.apparelOptions&&p.japaneseName&&p.url?.includes("odm-shop.talking.design"))))launchPrepareCatalogCovers(source);
  let snapshot=structuredClone(source);const id=snapshot.id;
- const submittedBase=launchEditorBase&&launchEditorBase.id===id&&launchEditorBase.revision===snapshot.revision
-  ?JSON.parse(launchEditorBase.payload):readBackendSnapshot('launchGroup_'+id);
+ const submittedBase=launchExactEditorBase(id,snapshot.revision);
  const submittedRepairs=launchRepairPending.get(source);
  const editorSnapshot=structuredClone(snapshot),signature=launchSaveSignature;
  const savedSignature=signature(snapshot);
@@ -16069,10 +16068,20 @@ if(button)button.setAttribute('aria-pressed',String(rainy));
 }
 function readBackendSnapshot(key){try{return JSON.parse(sessionStorage.getItem('jiwu_supabase_test_snapshot_'+key)||localStorage.getItem('jiwu_supabase_test_snapshot_'+key)||'null');}catch(_){return null;}}
 // A large launch can exceed browser storage. Keep the exact editor baseline for guarded saves.
-let launchEditorBase=null;
+const launchEditorBases=new Map();
+function launchExactEditorBase(id,revision){
+ const raw=launchEditorBases.get(JSON.stringify([id,revision]));
+ if(raw)return JSON.parse(raw);
+ const stored=readBackendSnapshot('launchGroup_'+id);
+ return stored?.id===id&&stored.revision===revision?stored:null;
+}
 function saveBackendSnapshot(key,data){try{
  const payload=JSON.stringify(data);
- if(data?.id&&key==='launchGroup_'+data.id)launchEditorBase={id:data.id,revision:data.revision,payload};
+ if(data?.id&&data.revision&&key==='launchGroup_'+data.id){
+  const entry=JSON.stringify([data.id,data.revision]);
+  if(!launchEditorBases.has(entry))launchEditorBases.set(entry,payload);
+  while(launchEditorBases.size>8)launchEditorBases.delete(launchEditorBases.keys().next().value);
+ }
  sessionStorage.setItem('jiwu_supabase_test_snapshot_'+key,payload);localStorage.setItem('jiwu_supabase_test_snapshot_'+key,payload);}catch(_){}}
 async function renderStoreSales(force=false){
 if(!storeSalesData){const cached=readBackendSnapshot('storeSales');if(cached)storeSalesData=cached;}
