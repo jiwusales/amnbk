@@ -2243,7 +2243,7 @@ body[data-page="launch"] .launchAdd{display:none!important}.launchPreviewGrid{gr
 .launchAllGrid:has(.launchAllProductContent) .launchAllItem{align-items:center!important;gap:10px!important}
 .launchAllGrid:has(.launchAllProductContent) .launchAllItem input{flex:none;margin:0!important}
 .launchAllProductContent{display:flex;align-items:center;gap:8px}
-.launchAllItem .launchOrderInput{display:block;flex:none;width:3.4em!important;min-width:0;box-sizing:border-box;margin:0;padding:6px 4px;border:1px solid #d8dde6;border-radius:6px;background:#fff;color:inherit;font:inherit;text-align:center}.launchOrderInput:focus{outline:2px solid #A68C73;outline-offset:1px}
+.launchAllItem .launchOrderInput{display:block;flex:none;width:3.4em!important;min-width:0;box-sizing:border-box;margin:0;padding:6px 4px;border:1px solid #d8dde6;border-radius:6px;background:#fff;color:inherit;font:inherit;text-align:center}.launchOrderInput[data-launch-order-hold]{touch-action:none;-webkit-touch-callout:none;cursor:grab}.launchOrderInput[data-launch-order-hold]:focus{cursor:text}.launchOrderInput:focus{outline:2px solid #A68C73;outline-offset:1px}
 @media(max-width:600px){.launchDialog .launchAllGrid .launchAllProductContent{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px}.launchDialog .launchAllProductContent>.launchAllEdit{grid-column:1/-1;grid-row:2;min-width:0}.launchDialog .launchAllProductContent>.launchAvailability,.launchDialog .launchAllProductContent>.launchPauseToggle,.launchDialog .launchAllProductContent>.launchStockToggle{grid-row:3}.launchDialog .launchAllProductContent>.launchAllEdit .launchAllProductName{min-width:0}}
 .launchAllEdit{display:flex;align-items:center;gap:7px}.launchAllProductThumb{display:block;flex:none;width:36px;height:36px;object-fit:contain;background:#fff;border-radius:5px}.launchAllProductName{min-width:0;flex:1;line-height:1.4;word-break:normal;overflow-wrap:break-word}.launchAllProductThumbBlank{background:#f1f3f6}
 
@@ -9566,7 +9566,10 @@ function launchAllMove(from,to,keepControls=false,catalog=null){
 }
 function launchProductOrderInput(p,index,position=null){
  const order=(position??index)+1;
- return `<input class="launchOrderInput" type="text" inputmode="numeric" pattern="[0-9]*" aria-label="${esc(launchDisplayName(p))} 排序" title="點擊後直接輸入第幾位，按 Enter 或離開欄位套用，最後按 SAVE 一起儲存" value="${order}" onfocus="this.value=''" onblur="launchCommitProductOrder(${index},this,${position===null?'null':position})" onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}else if(event.key==='Escape'){event.preventDefault();this.value='';this.blur();}">`;
+ const hold=position!==null&&['尚未上架','最新開團'].includes(launchCurrent?.status);
+ const handle=hold?' data-launch-order-hold title="長按拖曳排序；點一下可輸入排序，最後按 SAVE 儲存"':' title="點擊後直接輸入第幾位，按 Enter 或離開欄位套用，最後按 SAVE 一起儲存"';
+
+ return `<input class="launchOrderInput" type="text" inputmode="numeric" pattern="[0-9]*" aria-label="${esc(launchDisplayName(p))} 排序" ${handle} value="${order}" onfocus="this.value=''" onblur="launchCommitProductOrder(${index},this,${position===null?'null':position})" onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}else if(event.key==='Escape'){event.preventDefault();this.value='';this.blur();}">`;
 }
 function launchCommitProductOrder(index,input,catalogPosition=null){
  const order=String((catalogPosition??index)+1);
@@ -20972,7 +20975,41 @@ function launchCatalogDragSession(card,index,x,y){
  card.classList.add('launchDragging');frame=requestAnimationFrame(tick);
  return {move(nx,ny){x=nx;y=ny;locate();},finish(cancel){if(done)return;done=true;cancelAnimationFrame(frame);card.classList.remove('launchDragging');host.querySelectorAll('.launchSortTarget').forEach(e=>e.classList.remove('launchSortTarget'));window.launchCatalogSuppressClick=performance.now()+400;if(!cancel&&target!==index)launchAllMove(index,target,false,launchCatalogEntries(launchCurrent));}};
 }
+function launchCatalogUsesHoldSort(){return ['尚未上架','最新開團'].includes(launchCurrent?.status);}
+let launchHoldSort=null;
+function launchCatalogHoldOrder(e,index){
+ const card=e.currentTarget,handle=e.target.closest('[data-launch-order-hold]'),source=launchCurrent;
+ if(!handle||e.button!==0||!e.isPrimary||launchBusy||launchHoldSort||card.closest('.isNameEditMode'))return;
+ e.preventDefault();
+ const id=e.pointerId,x=e.clientX,y=e.clientY;let drag=null,movedBefore=false,movedAfter=false,finished=false;
+ const stillHere=()=>launchCurrent===source&&card.isConnected&&handle.isConnected&&Number(card.dataset.launchCatalogPosition)===index;
+ const timer=setTimeout(()=>{
+  if(!stillHere()||launchBusy||card.closest('.isNameEditMode'))return finish(true);
+  if(document.activeElement!==handle)document.activeElement?.blur();
+  if(!stillHere())return finish(true);
+  drag=launchCatalogDragSession(card,index,x,y);
+ },280);
+ const context=ev=>{if(ev.target===handle)ev.preventDefault();};
+ const move=ev=>{
+  if(ev.pointerId!==id)return;
+  const delta=Math.hypot(ev.clientX-x,ev.clientY-y);
+  if(!drag&&delta>8){movedBefore=true;clearTimeout(timer);}
+  if(drag){movedAfter||=delta>8;ev.preventDefault();drag.move(ev.clientX,ev.clientY);}
+ };
+ const up=ev=>{if(ev.pointerId===id)finish(false);},abort=ev=>{if(ev.pointerId===id)finish(true);},windowBlur=()=>finish(true);
+ function finish(cancel){
+  if(finished)return;finished=true;clearTimeout(timer);launchHoldSort=null;
+  document.removeEventListener('pointermove',move,true);document.removeEventListener('pointerup',up,true);document.removeEventListener('pointercancel',abort,true);document.removeEventListener('contextmenu',context,true);window.removeEventListener('blur',windowBlur);
+  if(drag){if(document.activeElement===handle)handle.blur();drag.finish(cancel||!movedAfter||!stillHere());}
+  else if(!cancel&&!movedBefore&&stillHere())handle.focus({preventScroll:true});
+ }
+ launchHoldSort=finish;
+ document.addEventListener('pointermove',move,{capture:true,passive:false});
+ document.addEventListener('pointerup',up,true);document.addEventListener('pointercancel',abort,true);
+ document.addEventListener('contextmenu',context,true);window.addEventListener('blur',windowBlur);
+}
 function launchCatalogPointer(e,index){
+ if(launchCatalogUsesHoldSort())return launchCatalogHoldOrder(e,index);
  if(e.pointerType==='touch'||e.button!==0||launchBusy||e.target.closest('a,input,select,textarea,button:not(.launchCatalogSelect)'))return;
  const card=e.currentTarget,startX=e.clientX,startY=e.clientY;let drag=null;
  const move=ev=>{if(!drag&&Math.hypot(ev.clientX-startX,ev.clientY-startY)>8){document.activeElement?.blur();drag=launchCatalogDragSession(card,index,startX,startY);}if(drag){ev.preventDefault();drag.move(ev.clientX,ev.clientY);}};
@@ -20980,6 +21017,7 @@ function launchCatalogPointer(e,index){
  const up=()=>finish(false),abort=()=>finish(true);document.addEventListener('pointermove',move,{passive:false});document.addEventListener('pointerup',up,{once:true});document.addEventListener('pointercancel',abort,{once:true});
 }
 function launchCatalogTouch(e,index){
+ if(launchCatalogUsesHoldSort())return;
  if(launchBusy||e.touches.length!==1||e.target.closest('a,input,select,textarea,button:not(.launchCatalogSelect)'))return;
  const card=e.currentTarget,t=e.touches[0];let drag=null;let timer=setTimeout(()=>{drag=launchCatalogDragSession(card,index,t.clientX,t.clientY);},260);
  const move=ev=>{const p=ev.touches[0];if(!p)return;if(drag){ev.preventDefault();drag.move(p.clientX,p.clientY);}else if(Math.hypot(p.clientX-t.clientX,p.clientY-t.clientY)>8){clearTimeout(timer);timer=null;}};
