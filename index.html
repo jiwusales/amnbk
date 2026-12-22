@@ -3915,7 +3915,31 @@ function launchSyncOdmFormXXL(item,previous,form){
  const groups=new Map(options.variants.filter(launchTalkingIsXXL).map(row=>[launchOdmPriceTier(item,row),row]));
  if(groups.size===1)for(const row of groups.values())launchApplyOdmPrice(item,override.price,row);
 }
+const launchAutoSaleSources=new Set(['history','estimate']);
+function launchAutoSaleSource(item,row){
+ if(launchExportRendering||!item)return '';
+ if(row?.variantId&&jiwuSeparatePrices(item)){
+  const key=String(row.variantId),map=item.salePriceVariantSources||{};
+  return Object.hasOwn(map,key)&&launchAutoSaleSources.has(map[key])&&Number(launchOdmPriceValue(item,row))>0?map[key]:'';
+ }
+ return item.salePricePending===true&&launchAutoSaleSources.has(item.salePriceSource)&&Number(item.price)>0?item.salePriceSource:'';
+}
+function launchSetAutoSaleSource(item,source,row){
+ if(row?.variantId&&jiwuSeparatePrices(item)){
+  const key=String(row.variantId);item.salePriceVariantSources={...item.salePriceVariantSources,[key]:source||null};return;
+ }
+ item.salePricePending=!!source;item.salePriceSource=source||'';
+}
+function launchConfirmAutoSalePrice(item,row){
+ if(!launchAutoSaleSource(item,row))return false;
+ // Confirmation changes only this exact SKU/size, not other prices or variants.
+ launchPushUndo();launchSetAutoSaleSource(item,'',row);launchMark();
+ launchPaintCatalogSuggestedPrices();launchApplyCardPresentation();
+ void launchSaveProductCard();
+ return true;
+}
 function launchApplyProductPrice(item,value,row=null,previous=item.price){
+ if(launchAutoSaleSource(item,row))launchSetAutoSaleSource(item,'',row);
  if(launchTalkingApparelURL(item.url)||jiwuSeparatePrices(item))return launchApplyOdmPrice(item,value,row,previous);
  item.price=value;
  if(launchApparelPricePart(item.apparelOptions)){
@@ -3933,6 +3957,7 @@ function launchApplyProductPrice(item,value,row=null,previous=item.price){
 }
 function launchEditCanvasPrice(price){
  const group=launchCurrent,index=Number(price.dataset.launchPriceIndex??price.closest('.launchProduct')?.dataset.launchIndex),item=group?.items[index];if(!item||price.querySelector('input'))return;
+ if(launchConfirmAutoSalePrice(item,null))return;
  const input=document.createElement('input');input.className='launchCanvasPriceInput';input.type='text';input.inputMode='decimal';input.setAttribute('aria-label','修改 '+launchCanvasProductTitle(item)+(price.dataset.launchPriceLabel?' '+price.dataset.launchPriceLabel:'')+' 售價');input.value=String(item.price??'');
  let finished=false;
  const finish=cancel=>{if(finished)return;if(launchCurrent!==group){finished=true;return;}const raw=input.value.trim(),number=raw===''?null:launchNumber(raw);if(!cancel&&raw!==''&&(!/^\d+(?:\.\d+)?$/.test(raw)||number===null||number<0)){input.setCustomValidity('請輸入有效售價');input.reportValidity();input.focus();return;}finished=true;const value=raw===''?'':String(Math.ceil(number));if(!cancel&&value!==String(item.price??'')){launchPushUndo();launchApplyProductPrice(item,value);launchMark();launchSaveProductCard();}launchRenderEditor();};
@@ -3983,7 +4008,7 @@ function launchDrawPair(item){
  return single&&box?{single,box}:null;
 }
 function launchCanvasPricePending(item){
- return launchCurrent?.status==='尚未上架'&&!launchExportRendering&&!launchIsReference(item)
+ return !!launchAutoSaleSource(item,null)||launchCurrent?.status==='尚未上架'&&!launchExportRendering&&!launchIsReference(item)
   &&launchDraftPublishPrice(item?.price)===''
   &&!(jiwuSeparatePrices(item)&&item.apparelOptions?.variants?.some(row=>Number(launchOdmPriceValue(item,row))>0));
 }
@@ -4478,6 +4503,11 @@ function launchPaintCatalogSuggestedPrices(){
    const card=input.closest('.launchCatalogCard');
    if(card?.querySelector('[data-odm-variant]'))item=launchCatalogOdmProduct(item,launchCatalogActiveOdmRow(card,item));
   }
+  const originalItem=launchCurrent.items[Number(input.dataset.launchDirectPrice)];
+  const bound=originalItem?launchDirectPriceRow(originalItem,input):null;
+  const pending=!!launchAutoSaleSource(originalItem,bound);
+  input.classList.toggle('launchAutoSalePrice',pending);
+  input.closest('.inventorySale')?.classList.toggle('launchAutoSalePrice',pending);
   const suggested=String(input.value||'').trim()===''?launchCatalogSuggestedPrice(item):null;
   const paired=input.closest('.launchCatalogDrawCard');
   if(suggested!==null){
@@ -4519,7 +4549,7 @@ function launchPaintPriceHistory(){
      launchPaintPriceHistory();return;
     }
     launchPushUndo();
-    launchApplyProductPrice(product,String(Math.ceil(number)));
+    product.price=String(Math.ceil(number));launchSetAutoSaleSource(product,'history');
     launchMark();
     void launchSaveClick({skipAutoShipping:true,actionLabel:'儲存售價',successMessage:'售價已儲存',preserveScroll:true,render:false});
     launchRenderEditor();
@@ -9648,7 +9678,7 @@ function launchChooseOtherChannel(index){
 }
 function launchOriginalPriceLabel(item){const values=(item?.apparelOptions?.variants||[]).map(v=>Number(v.original)).filter(v=>Number.isFinite(v)&&v>0);if(!String(item?.original??'').trim()&&values.length)return '¥'+Math.min(...values)+(Math.min(...values)===Math.max(...values)?'':'～'+Math.max(...values));const raw=String(item?.original??'').trim();if(!raw)return '—';const usd=launchUSDOriginal(raw);if(usd)return '$'+usd;if(launchIsRMB(item))return raw;if(/^[¥￥]/.test(raw))return raw.replace(/^[¥￥]\s*/,'¥');return /^[\d,]+(?:\.\d+)?$/.test(raw)?'¥'+raw:raw;}
 function launchListNamePrice(p,i){
- const content=`${launchKindSelect(p,i)}${launchProductOrderInput(p,i)}<button class="launchAllEdit" type="button" onclick="launchProductDialog(${i})"><span class="launchAllProductName">${esc(launchDisplayName(p))}</span></button><span class="launchListPrices"><span class="launchListOriginal" aria-label="原價">${esc(launchOriginalPriceLabel(p))}${launchUsdReferenceMarkup(p.original)}</span><span class="launchListPrice" aria-label="售價">$${esc(String(p.price??'').replace(/^\$/,''))}</span></span>`;
+ const content=`${launchKindSelect(p,i)}${launchProductOrderInput(p,i)}<button class="launchAllEdit" type="button" onclick="launchProductDialog(${i})"><span class="launchAllProductName">${esc(launchDisplayName(p))}</span></button><span class="launchListPrices"><span class="launchListOriginal" aria-label="原價">${esc(launchOriginalPriceLabel(p))}${launchUsdReferenceMarkup(p.original)}</span><span class="launchListPrice${launchAutoSaleSource(p,null)?' launchAutoSalePrice':''}" ${launchAutoSaleSource(p,null)?'role="button" tabindex="0" onclick="launchConfirmAutoSalePrice(launchCurrent.items['+i+'],null)" onkeydown="if(event.key===&quot;Enter&quot;){event.preventDefault();this.click()}"':''} aria-label="售價">$${esc(String(p.price??'').replace(/^\$/,''))}</span></span>`;
  if(launchCurrent.status!=='最新開團')return `<div class="launchListNamePrice">${content}</div>`;
  const url=launchOtherChannelURL(p.note);
  return `<div class="launchListNamePrice">${content}${url?`<a class="launchOtherChannel" href="${esc(url)}" target="_blank" rel="noopener noreferrer">其他通路</a>`:''}</div>`;
@@ -20054,7 +20084,7 @@ function launchCatalogPriceRow(item,index,label='',active=false,variantLabel=lab
  const binding=size?' data-launch-price-variant="'+esc(variantRow.variantId)+'" data-launch-price-size="'+esc(size)+'"':'';
  const name=launchDisplayName(item);
  const variant=label?`<button class="launchCatalogVariant" type="button" aria-pressed="${active}" aria-label="${label}庫存${variantLabel===label?'':'（'+variantLabel+'）'}" onclick="launchCatalogSwitchVariant(this,${index})">${variantLabel}</button>`:'';
- return `<div class="inventoryPrices">${variant}<span class="inventoryOriginal">${esc(launchOriginalPriceLabel(item))}</span><span class="inventoryPriceDivider" aria-hidden="true">｜</span><span class="inventorySale"><span class="launchCatalogPricePrefix">$</span><input class="launchDirectPrice" type="text" inputmode="decimal" data-launch-direct-price="${index}"${binding} aria-label="修改 ${esc(name)}${size?' '+esc(size+" "+(variantRow.colorLabel||variantRow.color||"")):label?' '+label:''} 售價" placeholder="售價" value="${esc(String(item.price??'').replace(/^\$/,''))}" onfocus="this.select()" onclick="event.stopPropagation()" oninput="this.setCustomValidity('')" onchange="launchCommitDirectPrice(${index},this)" onkeydown="launchDirectPriceKey(event,${index},this)"></span></div>`;
+ return `<div class="inventoryPrices">${variant}<span class="inventoryOriginal">${esc(launchOriginalPriceLabel(item))}</span><span class="inventoryPriceDivider" aria-hidden="true">｜</span><span class="inventorySale"><span class="launchCatalogPricePrefix">$</span><input class="launchDirectPrice" type="text" inputmode="decimal" data-launch-direct-price="${index}"${binding} aria-label="修改 ${esc(name)}${size?' '+esc(size+" "+(variantRow.colorLabel||variantRow.color||"")):label?' '+label:''} 售價" placeholder="售價" value="${esc(String(item.price??'').replace(/^\$/,''))}" onfocus="this.select()" onclick="event.stopPropagation();launchClickCatalogAutoPrice(this)" oninput="this.setCustomValidity('')" onchange="launchCommitDirectPrice(${index},this)" onkeydown="launchDirectPriceKey(event,${index},this)"></span></div>`;
 }
 function launchCatalogClothingSizes(item){
  if(jiwuSeparatePrices(item)){
@@ -21136,6 +21166,10 @@ function launchEditCatalogPrice(index,button){
  button.replaceChildren(input);input.focus();input.select();
 }
 </script><style id="launch-direct-price-20261103">
+:is(#launchDialog,.launchProductListPage) .launchCatalogCard input.launchDirectPrice.launchAutoSalePrice,
+:is(#launchDialog,.launchProductListPage) .launchCatalogCard .inventorySale.launchAutoSalePrice,
+.launchListPrice.launchAutoSalePrice{color:#647c96;cursor:pointer}
+
 .launchDraftBatchSave{white-space:nowrap}
 .launchProductListActions>.launchDraftBatchListAction{margin-left:auto}
 @media(max-width:850px){.launchProductListActions>.launchDraftBatchListAction{flex:0 0 100%;display:flex;justify-content:flex-end}.launchLatestCanvasActions>.launchDraftBatchSave{grid-column:span 2}}
@@ -21145,6 +21179,12 @@ function launchEditCatalogPrice(index,button){
 :is(#launchDialog,.launchProductListPage) .launchCatalogCard input.launchDirectPrice{display:inline-block;box-sizing:border-box;width:42px!important;max-width:48px;min-width:0;height:19px;margin:0!important;padding:1px 2px;border:1px solid transparent;border-radius:0;background:transparent;box-shadow:none;appearance:none;color:#e99500;font:700 11px/15px Arial;text-align:center;cursor:text}
 
 </style><script id="launch-direct-price-runtime-20261103">
+function launchClickCatalogAutoPrice(input){
+ const item=launchCurrent?.items[Number(input.dataset.launchDirectPrice)];if(!item)return;
+ const row=launchDirectPriceRow(item,input);
+ if(input.dataset.launchPriceSize&&!row)return;
+ if(launchConfirmAutoSalePrice(item,row))input.blur();
+}
 function launchDirectPriceRow(item,input){
  const card=input.closest('.launchCatalogCard');
  // 照開始編輯時顯示的規格儲存，不依封面圖或事後的按鈕狀態猜測。
@@ -21171,7 +21211,7 @@ function launchCommitDirectPrice(index,input){
 }
 function launchDirectPriceKey(event,index,input){
  event.stopPropagation();if(event.isComposing)return;
- if(event.key==='Enter'){event.preventDefault();if(launchCommitDirectPrice(index,input))input.blur();}
+ if(event.key==='Enter'){event.preventDefault();if(input.classList.contains('launchAutoSalePrice')&&input.value===launchDirectPriceValue(index,input)){launchClickCatalogAutoPrice(input);return;}if(launchCommitDirectPrice(index,input))input.blur();}
  else if(event.key==='Escape'){event.preventDefault();input.value=launchDirectPriceValue(index,input);input.setCustomValidity('');input.blur();}
 }
 </script><script>
