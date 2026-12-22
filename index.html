@@ -1393,14 +1393,20 @@ body[data-page="online"] .topStarButton{display:inline-flex}
 .inventoryApparelCatalogCard .inventoryApparelSizeTabs .launchCatalogVariant[aria-pressed="true"]{color:#6f5846;border-color:#d4c2b1;background:#f5eee7}
 .inventoryApparelCatalogCard .inventoryApparelSizeTabs .launchCatalogVariant[data-size-out="true"]{color:#a33e35;text-decoration:line-through}
 .inventoryApparelCatalogCard.isUnavailable .inventoryApparelSizeTabs{filter:none;opacity:1}
-/* Native grid tracks measure the tallest card in each row and stretch its peers.
-   Ordinary cards keep their existing size contribution; their product image's
-   natural dimensions must not inflate the entire grid. */
-#inventoryGrid{grid-auto-rows:auto;align-items:stretch}
-#inventoryGrid>.inventoryCard{height:auto;min-height:var(--inventory-card-height,172px);align-self:stretch;box-sizing:border-box}
-#inventoryGrid>.inventoryCard:not(.inventoryApparelCatalogCard){contain:size}
-#inventoryGrid>.inventoryApparelCatalogCard{min-height:calc(max(var(--inventory-card-height,146px),150px) + 3px)}
+/* The image and the details are explicit grid rows. Contain only the ordinary
+   image's intrinsic size, never the card/details, so WebKit includes code and
+   action buttons in the height of the parent grid track. */
+#inventoryGrid{grid-auto-rows:max-content;align-items:stretch}
+#inventoryGrid>.inventoryCard{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) max-content;height:auto;min-height:var(--inventory-card-height,172px);align-items:stretch;align-self:stretch;box-sizing:border-box;overflow:visible}
+#inventoryGrid>.inventoryCard>.inventoryImageWrap{grid-area:1/1;min-height:0}
+#inventoryGrid>.inventoryCard:not(.inventoryApparelCatalogCard)>.inventoryImageWrap{contain:size}
+#inventoryGrid>.inventoryCard>.inventoryInfo{grid-area:2/1;height:auto;min-height:max-content;box-sizing:border-box}
+#inventoryGrid>.inventoryCard>.inventoryInfo>*{flex-shrink:0}
+#inventoryGrid>.inventoryApparelCatalogCard{grid-template-rows:var(--inventory-apparel-image-size,102px) max-content;align-content:space-between;min-height:max(calc(max(var(--inventory-card-height,146px),150px) + 3px),var(--inventory-apparel-full-height,0px))}
+#inventoryGrid>.inventoryApparelCatalogCard>.inventoryImageWrap{aspect-ratio:auto;height:100%}
+#inventoryGrid>.inventoryApparelCatalogCard>.inventoryInfo{margin:0}
 @media(max-width:850px){#inventoryGrid>.inventoryCard:not(.inventoryApparelCatalogCard){min-height:var(--inventory-card-height,132px)}}
+
 
 
 .inventoryCommonEditor{--inventoryEditorGap:4px;color:#555}
@@ -15172,6 +15178,7 @@ inventoryRankedRows=inventoryDisplayedRows.filter(hasPosition);
 const positions=new Map(inventoryRankedRows.map((item,index)=>[item,index+1]));
 if(!rows.length){grid.innerHTML='<div class="empty">沒有符合條件的商品</div>';return;}
 resizeInventoryCards();
+inventoryObserveApparelDetails(grid);
 grid.innerHTML=inventoryApparelVisibleCards(rows).map(({item,group,variants})=>{
 const position=positions.get(item);
 const name=inventoryValue(item,['名稱','商品名稱','品名','商品'])||'';
@@ -15222,6 +15229,31 @@ return `<article class="inventoryCard${group?' inventoryApparelCatalogCard':''} 
 inventoryLoadPriceHistory();
 }
 let inventoryCardSizing=null;
+let inventoryApparelResizeObserver,inventoryApparelMeasureFrame=0;
+function inventoryObserveApparelDetails(grid){
+ if(inventoryApparelResizeObserver)inventoryApparelResizeObserver.disconnect();
+ const cards=[...grid.querySelectorAll(':scope > .inventoryApparelCatalogCard')];
+ if(!cards.length)return;
+ const measure=()=>{
+  const measurements=cards.filter(card=>card.isConnected).map(card=>{
+   const info=card.querySelector('.inventoryInfo'),photo=card.querySelector('.inventoryImageWrap'),css=getComputedStyle(card);
+   const borderBox=['paddingTop','paddingBottom','borderTopWidth','borderBottomWidth'].reduce((n,key)=>n+(parseFloat(css[key])||0),0);
+   return [card,Math.ceil(photo.getBoundingClientRect().height+Math.max(info.scrollHeight,info.getBoundingClientRect().height)+borderBox)+1+'px'];
+  });
+  for(const [card,height] of measurements)if(card.style.getPropertyValue('--inventory-apparel-full-height')!==height)card.style.setProperty('--inventory-apparel-full-height',height);
+ };
+ measure();
+ if(typeof ResizeObserver==='function'){
+  inventoryApparelResizeObserver=new ResizeObserver(()=>{
+   if(inventoryApparelMeasureFrame)cancelAnimationFrame(inventoryApparelMeasureFrame);
+   inventoryApparelMeasureFrame=requestAnimationFrame(measure);
+  });
+  for(const card of cards){
+   inventoryApparelResizeObserver.observe(card.querySelector('.inventoryInfo'));
+   inventoryApparelResizeObserver.observe(card.querySelector('.inventoryImageWrap'));
+  }
+ }
+}
 function resizeInventoryCards(){
 const grid=document.getElementById('inventoryGrid');
 if(!grid)return;
@@ -15235,6 +15267,12 @@ const gap=Number.parseFloat(styles.columnGap)||0;
 const columns=mobile?4:Math.max(1,Math.floor((width+gap)/(112+gap)));
 const cardWidth=(width-gap*(columns-1))/columns;
 grid.style.setProperty('--inventory-card-height',Math.max(1,Math.round(cardWidth/.65))+'px');
+// Parent card width is definite; depend on resolved Grid track widths rather
+// than a percentage/aspect-ratio cycle during intrinsic row layout.
+const resolvedTrack=(styles.gridTemplateColumns.match(/-?\d+(?:\.\d+)?px/g)||[]).map(Number.parseFloat).filter(n=>Number.isFinite(n)&&n>0);
+const apparelCardWidth=resolvedTrack.length?Math.max(...resolvedTrack):cardWidth;
+grid.style.setProperty('--inventory-apparel-image-size',Math.max(1,apparelCardWidth-(mobile?8:12))+'px');
+
 }
 window.addEventListener('resize',()=>{
 if(document.body.dataset.page!=='inventory')return;
