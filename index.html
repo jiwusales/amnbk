@@ -16680,6 +16680,7 @@ function manualOnlineSuggest(input,event){
  // Safari may update the committed text after compositionend.
  if(event?.type==='compositionend'){setTimeout(()=>{if(input.isConnected&&document.activeElement===input)manualOnlineSuggest(input,{type:'compositioncommit'});},0);return;}
  const query=input.value.trim(),group=(row.querySelector('.manualOnlineGroup')?.value||'').trim(),mode=input.classList.contains('manualOnlineGroup')?'group':'product',key=JSON.stringify([mode,query,group]);
+ if(['input','compositioncommit'].includes(event?.type)&&row._manualProduct&&(group!==row._manualProduct.group||row.querySelector('.manualOnlineName')?.value.trim()!==row._manualProduct.label))setManualOnlineProduct(row,null);
  // Search the current Chinese text during composition without resetting an identical lookup.
  if(event?.isComposing&&row._suggestInput===input&&row._suggestKey===key)return;
  row._suggestInput=input;row._suggestKey=key;
@@ -16692,23 +16693,33 @@ function manualOnlineSuggest(input,event){
  const ticket=row._suggestTicket;
  row._suggestTimer=setTimeout(async()=>{
   const current=()=>row.isConnected&&ticket===row._suggestTicket&&document.activeElement===input&&input.value.trim()===query&&(row.querySelector('.manualOnlineGroup')?.value||'').trim()===group;
-  try{const data=await api('manualOrderSuggestions',{mode,query,group});
+  try{const data=await api('manualOrderSuggestions',{mode,query,group,includeSelection:!editing});
    if(!current())return;
    const normalize=value=>String(value??'').normalize('NFKC').trim().toLocaleLowerCase().replace(/\s+/g,' ');
-   for(const item of data.suggestions||[]){if(mode==='product'&&group&&normalize(item.group)!==normalize(group))continue;const button=document.createElement('button');button.type='button';button.textContent=mode==='group'?item.group:item.label+' · '+(item.price==null?'售價未填':'$'+money(item.price))+(item.group?'｜'+item.group:'')+'（'+item.source+'）';
+   for(const item of data.suggestions||[]){if(mode==='product'&&group&&normalize(item.group)!==normalize(group))continue;const button=document.createElement('button');button.type='button';button.textContent=mode==='group'?item.group:item.label+' · '+(item.price==null?'售價未填':'$'+money(item.price))+(item.group?'｜'+item.group:'')+'（'+item.source+'）'+(item.selection?.code?'｜'+item.selection.code:'');
     let press=null,picked=false;
     button.addEventListener('pointerdown',e=>{if(e.button!==0)return;press={id:e.pointerId,x:e.clientX,y:e.clientY};e.preventDefault();});
     button.addEventListener('pointercancel',()=>{press=null;});
     button.addEventListener('pointerup',e=>{const start=press;press=null;if(!start||start.id!==e.pointerId||Math.hypot(e.clientX-start.x,e.clientY-start.y)>10)return;e.preventDefault();choose();});
     const choose=()=>{if(picked)return;picked=true;clearTimeout(row._suggestTimer);row._suggestTicket++;box.hidden=true;
-     if(mode==='group'){input.value=item.group;row.querySelector(editing?'.orderEditName':'.manualOnlineName').focus();}
-     else{row.querySelector(editing?'.orderEditName':'.manualOnlineName').value=item.label;if(item.group&&!editing)row.querySelector('.manualOnlineGroup').value=item.group;
+     if(mode==='group'){if(!editing&&input.value.trim()!==item.group)setManualOnlineProduct(row,null);input.value=item.group;row.querySelector(editing?'.orderEditName':'.manualOnlineName').focus();}
+     else{row.querySelector(editing?'.orderEditName':'.manualOnlineName').value=item.label;if(!editing){row.querySelector('.manualOnlineGroup').value=item.group||'';setManualOnlineProduct(row,item.selection?{...item.selection,group:item.group||'',label:item.label}:null);}
       if(item.price!=null&&(!price.value||(!editing&&price.value===price.dataset.suggested))){price.value=String(item.price);price.dataset.suggested=price.value;updateManualOnlineTotal();}
       price.focus();}
     };button.onclick=choose;box.appendChild(button);
    }box.hidden=!box.childElementCount;
   }catch(error){if(current()){box.textContent='資料暫時逃跑ㄌ，小法師捕捉中請稍等(๑⁼̴̀д⁼̴́๑)';box.hidden=false;}}
  },220);
+}
+function setManualOnlineProduct(row,selected){
+ row._manualProduct=selected;
+ let code=row.querySelector('.manualOnlineSelectedCode');
+ if(selected?.code){if(!code){code=document.createElement('small');code.className='manualOnlineSelectedCode';code.style.cssText='grid-column:1/-1;color:#666';code.setAttribute('aria-live','polite');row.appendChild(code);}code.textContent='編碼：'+selected.code;}
+ else code?.remove();
+}
+function manualOnlineSelectedProduct(row){
+ const selected=row._manualProduct;
+ return selected&&row.querySelector('.manualOnlineGroup')?.value.trim()===selected.group&&row.querySelector('.manualOnlineName')?.value.trim()===selected.label?{selection:selected}:{};
 }
 function manualOnlineSuggestBlur(input){const row=input.closest('.manualOnlineItem');clearTimeout(row?._suggestTimer);if(row)row._suggestTicket=(row._suggestTicket||0)+1;const box=row?.querySelector('.manualOnlineProductSuggestions');if(box)box.hidden=true;}
 
@@ -16968,7 +16979,7 @@ try{if(document.body.dataset.page==='online'&&document.getElementById('onlineRes
 const pending=onlineLoadPromise;if(pending)Promise.resolve(pending).catch(()=>{}).then(()=>{if(authToken)void backendSyncPoll();});else setTimeout(()=>backendSyncPoll(),0);
 return true;
 }
-async function submitOnlineOrder(event){const savedDialog=document.getElementById('appDialog');event.preventDefault();let orderDate,orderClock;try{orderClock=String(document.getElementById('manualOnlineClock')?.value||'').normalize('NFKC').trim();if(orderClock&&!/^(?:[01]\d|2[0-3])[0-5]\d$/.test(orderClock))throw Error('時間請輸入四位數字（24小時制），例如 0930 或 2036');const dateInput=document.getElementById('manualOnlineDate').value.trim();orderDate=dateInput?normalizeManualOrderDate(dateInput):'';document.getElementById('manualOnlineDate').value=orderDate;}catch(e){alert(e.message);return;}const items=[...document.querySelectorAll('#manualOnlineItems .manualOnlineItem')].map(row=>({group:row.querySelector('.manualOnlineGroup').value.trim(),name:row.querySelector('.manualOnlineName').value.trim(),cargo:row.querySelector('.manualOnlineCargo').value,price:Number(normalizeMoneyInput(row.querySelector('.manualOnlinePrice'))||0),deposit:normalizeMoneyInput(row.querySelector('.manualOnlineItemDeposit'))}));if(!items.length)return console.error('請至少新增一項商品');const payment=document.getElementById('manualOnlinePayment').value,last5=document.getElementById('manualOnlineLast5').value;const button=event.currentTarget.querySelector('[type=submit]');button.disabled=true;const submittedAuth=authToken;try{const result=await apiBackground('addOnlineOrder',{orderDate,...(orderClock?{orderClock}:{}),source:document.getElementById('manualOnlineSource').value,customer:document.getElementById('manualOnlineCustomer').value.trim(),items:JSON.stringify(items),payment,last5,deposit:items.reduce((sum,item)=>sum+Number(item.deposit||0),0)});if(authToken!==submittedAuth)return;savedDialog?.remove();let applied=false;try{applied=applySavedOnlineOrder(result);}catch(_){backendDeferPaint('online');}if(!applied){onlineLoadedAt=0;void loadOnline(true,true);}}catch(e){console.error(e.message);button.disabled=false;}}
+async function submitOnlineOrder(event){const savedDialog=document.getElementById('appDialog');event.preventDefault();let orderDate,orderClock;try{orderClock=String(document.getElementById('manualOnlineClock')?.value||'').normalize('NFKC').trim();if(orderClock&&!/^(?:[01]\d|2[0-3])[0-5]\d$/.test(orderClock))throw Error('時間請輸入四位數字（24小時制），例如 0930 或 2036');const dateInput=document.getElementById('manualOnlineDate').value.trim();orderDate=dateInput?normalizeManualOrderDate(dateInput):'';document.getElementById('manualOnlineDate').value=orderDate;}catch(e){alert(e.message);return;}const items=[...document.querySelectorAll('#manualOnlineItems .manualOnlineItem')].map(row=>({group:row.querySelector('.manualOnlineGroup').value.trim(),name:row.querySelector('.manualOnlineName').value.trim(),cargo:row.querySelector('.manualOnlineCargo').value,price:Number(normalizeMoneyInput(row.querySelector('.manualOnlinePrice'))||0),deposit:normalizeMoneyInput(row.querySelector('.manualOnlineItemDeposit')),...manualOnlineSelectedProduct(row)}));if(!items.length)return console.error('請至少新增一項商品');const payment=document.getElementById('manualOnlinePayment').value,last5=document.getElementById('manualOnlineLast5').value;const button=event.currentTarget.querySelector('[type=submit]');button.disabled=true;const submittedAuth=authToken;try{const result=await apiBackground('addOnlineOrder',{orderDate,...(orderClock?{orderClock}:{}),source:document.getElementById('manualOnlineSource').value,customer:document.getElementById('manualOnlineCustomer').value.trim(),items:JSON.stringify(items),payment,last5,deposit:items.reduce((sum,item)=>sum+Number(item.deposit||0),0)});if(authToken!==submittedAuth)return;savedDialog?.remove();let applied=false;try{applied=applySavedOnlineOrder(result);}catch(_){backendDeferPaint('online');}if(!applied){onlineLoadedAt=0;void loadOnline(true,true);}}catch(e){console.error(e.message);if(savedDialog?.isConnected){let note=savedDialog.querySelector('.manualOnlineSaveError');if(!note){note=document.createElement('p');note.className='manualOnlineSaveError';note.setAttribute('role','alert');note.style.color='#a33';button.parentElement.before(note);}note.textContent=e.message;}button.disabled=false;}}
 async function loadOnline(force=false,background=false){
 try{
 // 手動重新整理等待既有請求結束，確保舊回應不會蓋掉新資料。
