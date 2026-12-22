@@ -21829,10 +21829,13 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
    // Never match a partially overlapping set of regular order items.
    const transfer=c||findReport(el.dataset.paymentRegular);
    const lbTransfer=transfer?.kind==='transfer'&&transfer.bank_code==='824'?transfer:null;
-   const stamp=[c?.id,lbTransfer?.id,current.kind,current.bank,el.dataset.savedPaymentCode].join('|');
-   if(el.dataset.painted===stamp)continue;
-   el.dataset.painted=stamp;el.replaceChildren();el.hidden=!c;
+   const pendingCard=transfer&&!transfer.posted_to_order_at&&transfer.amount_kind==='訂金'&&Number(transfer.amount)>0?transfer:null;
    const nativeDeposit=el.parentElement?.querySelector(':scope > .orderDeposit');
+   const pendingDeposit=pendingCard&&!nativeDeposit?Number(pendingCard.amount):0;
+   const stamp=[c?.id,lbTransfer?.id,current.kind,current.bank,el.dataset.savedPaymentCode,transfer?.posted_to_order_at,pendingDeposit].join('|');
+   if(el.dataset.painted===stamp)continue;
+   el.dataset.painted=stamp;el.replaceChildren();el.hidden=!c&&!pendingDeposit;
+   const appendPendingDeposit=()=>{if(pendingDeposit)el.append(tag('span','訂金 $'+pendingDeposit.toLocaleString('zh-TW')));};
    if(nativeDeposit){
     if(lbTransfer||c?.kind==='cardless')nativeDeposit.before(el);
     else nativeDeposit.after(el);
@@ -21861,14 +21864,15 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
     const alreadyShowsLB=!nativeCode?.hidden&&nativeCode?.textContent.split(/\r?\n/).some(text=>validLBLast5
      ?text.trim().match(/^LB(?:🐈)?\s*([0-9]{5})$/i)?.[1]===lbLast5
      :/^LB(?=\s|[0-9]|🐈|$)/i.test(text.trim()));
-    el.hidden=!!alreadyShowsLB;
+    el.hidden=!!alreadyShowsLB&&!pendingDeposit;
     if(!alreadyShowsLB)el.append(tag('span',validLBLast5?'LB '+lbLast5:'LB'));
+    appendPendingDeposit();
     continue;
    }
-   if(!c||c.kind==='transfer'){el.hidden=true;continue;}
+   if(!c||c.kind==='transfer'){el.hidden=!pendingDeposit;appendPendingDeposit();continue;}
    const label=short[c.bank_code]||'',date=new Date(c.reported_at).toLocaleDateString('en-US',{timeZone:'Asia/Taipei',month:'numeric',day:'numeric'});
    if(c.kind==='cardless'){const b=tag('button',label+date+'無卡');b.type='button';b.className='paymentReceiptLink';b.onclick=()=>openReceipt(c);el.append(b);}
-   if(!c.posted_to_order_at)el.append(tag('span','訂金 $'+c.amount.toLocaleString('zh-TW')));
+   appendPendingDeposit();
   }
  }
  async function readReports(){
