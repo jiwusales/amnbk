@@ -64,6 +64,17 @@
   for(const key of ['url','redirected','type'])try{Object.defineProperty(copy,key,{value:response[key]});}catch{}
   return copy;
  }
+ // The admin client can consume the already validated JSON once. Other
+ // consumers still get a normal Response with its original bytes.
+ const validatedJSON=new WeakMap();
+ function takeJSON(response){
+  const entry=validatedJSON.get(response);
+  if(!entry||response.bodyUsed||response.body?.locked)return undefined;
+  validatedJSON.delete(response);
+  if(entry.signal.aborted)throw abortReason(entry.signal);
+  response.body?.cancel().catch(()=>{});
+  return entry.value;
+ }
  async function withTimeout(request,ms,bufferMode=false){
   if(request.signal.aborted)throw abortReason(request.signal);
   const controller=new AbortController(),onAbort=()=>controller.abort(abortReason(request.signal));
@@ -83,8 +94,12 @@
     if(bufferMode==='gviz'){
      const match=text.match(/^\s*(?:\/\*O_o\*\/\s*)?google\.visualization\.Query\.setResponse\(([\s\S]*)\);\s*$/);
      if(!match)throw Error('Incomplete Jiwu catalog response');JSON.parse(match[1]);
-    }else JSON.parse(text);
-    return bufferedResponse(response,bytes,request.signal);
+     return bufferedResponse(response,bytes,request.signal);
+    }
+    const value=JSON.parse(text);
+    const result=bufferedResponse(response,bytes,request.signal);
+    validatedJSON.set(result,{value,signal:request.signal});
+    return result;
    })(),cancelled]);
   }catch(error){reader?.cancel().catch(()=>{});request.signal.removeEventListener('abort',onAbort);throw error;}
   finally{if(timer!==null)clearTimeout(timer);combined.removeEventListener('abort',abortListener);}
@@ -221,5 +236,5 @@
   Object.defineProperty(JiwuWebSocket,Symbol.hasInstance,{value:value=>JiwuWebSocket.prototype.isPrototypeOf(value)||NativeWS.prototype.isPrototypeOf(value)});
   root.WebSocket=JiwuWebSocket;
  }
- root.JIWUTransport=Object.freeze({version:'20261107-v2',getState:()=>({...state,preferredRoute:preferred}),resolveURL,probePrimary,probePreferred});
+ root.JIWUTransport=Object.freeze({version:'20261223-v3',getState:()=>({...state,preferredRoute:preferred}),resolveURL,probePrimary,probePreferred,takeJSON});
 })();

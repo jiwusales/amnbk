@@ -6,7 +6,7 @@
 <script src="jiwu-image-gateway.js?v=20261212-public-3" data-refresh></script>
 <!-- JIWU_FAILOVER:BEGIN -->
 <script id="jiwu-failover-config">window.JIWU_FAILOVER_CONFIG={"primaryOrigin":"https://jiwu-mac-relay.jiwusales.workers.dev","backupOrigin":"https://jiwu-api.eu1.netbird.services","preferredRoute":"primary"};</script>
-<script id="jiwu-failover-transport" src="jiwu-transport.js?v=20261212-retain-upload-1"></script>
+<script id="jiwu-failover-transport" src="jiwu-transport.js?v=20261223-read-once-1"></script>
 <!-- JIWU_FAILOVER:END -->
 
 <script id="jiwu-friendly-errors">
@@ -2876,13 +2876,30 @@ async function launchFillFromInventory(){
  });
 }
 async function launchRun(fn){if(launchBusy)return;launchBusy=true;document.querySelector('.launchPage')?.classList.add('launchBusy');document.querySelectorAll('.launchTools button,.launchAdd').forEach(x=>x.disabled=true);try{await launchSaveTail;await fn();}catch(e){launchNotice(e.message);alert(e.message);}finally{launchBusy=false;document.querySelector('.launchPage')?.classList.remove('launchBusy');document.querySelectorAll('.launchTools button,.launchAdd').forEach(x=>x.disabled=false);if(launchCurrent&&document.body.dataset.page==='launch')launchRenderEditor();}}
+// One owner for an initial launch read. Preserve a push that arrived while it was loading.
+let launchViewRead=null;
+function beginLaunchViewRead(ticket){
+ return launchViewRead={ticket,...backendBeginPageRead('launch')};
+}
+function endLaunchViewRead(read,data){
+ if(launchViewRead!==read)return;
+ launchViewRead=null;
+ if(!data||read.ticket!==launchLoad||read.auth!==authToken||document.body.dataset.page!=='launch')return;
+ backendApplyPageRead(read,data);
+ if(read.epoch!==(backendSyncPageEpochs.get('launch')||0)||read.revision!==backendSyncRevision){
+  if(backendSyncDirty.has('launch'))setTimeout(()=>void backendSyncPoll(),0);
+  return;
+ }
+}
 async function renderLaunch(){
  if(launchAuxPage)return launchOpenAux(launchAuxPage);
  const ticket=++launchLoad;launchCanvasEditing=false;launchCurrent=null;launchDirty=false;launchSyncTopActions();const openId=sessionStorage.getItem(LAUNCH_OPEN_KEY);
  if(openId){document.getElementById('app').innerHTML='<div class="launchPage"><div class="loading">載入開團內容中…</div></div>';return launchLoadGroup(openId,ticket);}
  const cached=launchListCache(launchStatus);let showingCache=false;
  if(cached){launchGroups=cached;showingCache=true;launchRenderList();}else{launchGroups=[];launchMessage='背景同步資料庫資料中…';launchRenderList();}
- try{const d=await api('launchList',{status:launchStatus});if(ticket!==launchLoad||document.body.dataset.page!=='launch'||backendDeferRead('launch',showingCache))return;const displayChanged=launchListVisualSignature(d.groups||[])!==launchListVisualSignature(launchGroups)||!!launchMessage;launchGroups=d.groups||[];launchMessage='';launchSaveListCache(launchStatus,launchGroups);launchPaintAvailabilityTime();if(backendInputFocused()){backendDeferPaint('launch');const input=document.querySelector('.launchClosedSearch');if(input===document.activeElement)launchSearchClosed(input.value);}else if(displayChanged)launchRenderList();if(launchStatus==='最新開團')void launchLoadURLs().catch(()=>{});}catch(e){if(ticket!==launchLoad||document.body.dataset.page!=='launch')return;if(showingCache){if(backendDeferRead('launch',true))return;launchMessage='資料暫時逃跑ㄌ，小法師捕捉中請稍等(๑⁼̴̀д⁼̴́๑)';launchRenderList();return;}launchMessage=jiwuErrorText(e,'data');launchRenderList();}
+ const read=beginLaunchViewRead(ticket);let applied;
+ try{const d=await api('launchList',{status:launchStatus});if(read.auth!==authToken||ticket!==launchLoad||document.body.dataset.page!=='launch'||backendDeferRead('launch',showingCache))return;const displayChanged=launchListVisualSignature(d.groups||[])!==launchListVisualSignature(launchGroups)||!!launchMessage;launchGroups=d.groups||[];launchMessage='';launchSaveListCache(launchStatus,launchGroups);launchPaintAvailabilityTime();if(backendInputFocused()){backendDeferPaint('launch');const input=document.querySelector('.launchClosedSearch');if(input===document.activeElement)launchSearchClosed(input.value);}else if(displayChanged)launchRenderList();if(launchStatus==='最新開團')void launchLoadURLs().catch(()=>{});applied=d;}catch(e){if(read.auth!==authToken||ticket!==launchLoad||document.body.dataset.page!=='launch')return;if(showingCache){if(backendDeferRead('launch',true))return;launchMessage='資料暫時逃跑ㄌ，小法師捕捉中請稍等(๑⁼̴̀д⁼̴́๑)';launchRenderList();return;}launchMessage=jiwuErrorText(e,'data');launchRenderList();}
+ finally{endLaunchViewRead(read,applied);}
 }
 function launchSyncTopActions(){const host=document.querySelector('.topActions');if(!host)return;host.querySelector('.launchMobileActions')?.remove();if(document.body.dataset.page!=='launch')return;const statusAction=launchCurrent?.status==='最新開團'?'<button class="btn launchCloseButton" type="button" onclick="launchMove(\'已收單\')">下架</button>':['已收單','尚未上架'].includes(launchCurrent?.status)?'<button class="btn" type="button" onclick="launchMove(\'最新開團\')">上架</button>':'';host.insertAdjacentHTML('afterbegin',`<span class="launchMobileActions">${!launchCurrent&&!launchAuxPage&&launchStatus==='尚未上架'?'<button class="btn launchNewButton" type="button" onclick="launchNew()">＋ 新開團</button>':''}${!launchCurrent&&!launchAuxPage&&launchStatus==='最新開團'?"<button class=\"btn light\" type=\"button\" onclick=\"launchGroupURLs()\">輸出</button>":''}<button class="btn light" type="button" title="重新整理" aria-label="重新整理" onclick="launchRequestRefresh()">↻</button><button class="btn" type="button" data-launch-save onclick="launchTopSave()">SAVE${launchDirty?' *':''}</button>${statusAction}</span>`);}
 
@@ -3067,26 +3084,70 @@ async function launchLoadGroup(id,ticket=++launchLoad){
  // Cached details are only a save baseline; never expose them as editable current data.
  launchCurrent=null;
  document.getElementById('app').innerHTML='<div class="launchPage"><div class="loading">讀取資料庫最新商品內容中…</div><button class="btn light" onclick="launchBack()">返回清單</button></div>';
+ const read=beginLaunchViewRead(ticket);let applied;
  try{
   const detail=await api('launchGet',{id,status:launchStatus});
-  if(ticket!==launchLoad||document.body.dataset.page!=='launch')return;
+  if(read.auth!==authToken||ticket!==launchLoad||document.body.dataset.page!=='launch')return;
   if(launchDirty||launchPendingSaves)throw new Error('背景儲存尚未完成，請稍候按重試');
   if(!detail.group)throw new Error('找不到此團，請返回清單重新載入');
   launchCurrent=launchPreserveEmptyPanels(detail.group);saveBackendSnapshot('launchGroup_'+id,detail.group);
   launchPanelIndex=0;launchUndoStack=[];launchStatus=launchCurrent.status;
-  sessionStorage.setItem(LAUNCH_STATUS_KEY,launchStatus);launchRenderEditor();void launchAutoDomesticShipping();
+  sessionStorage.setItem(LAUNCH_STATUS_KEY,launchStatus);launchRenderEditor();void launchAutoDomesticShipping();applied=detail;
  }catch(e){
-  if(ticket!==launchLoad||document.body.dataset.page!=='launch')return;
+  if(read.auth!==authToken||ticket!==launchLoad||document.body.dataset.page!=='launch')return;
   launchCurrent=null;
   document.getElementById('app').innerHTML=`<div class="launchPage"><p role="alert">${esc(jiwuErrorText(e,'data'))}</p><button class="btn" onclick="renderLaunch()">重試</button><button class="btn light" onclick="launchBack()">返回清單</button></div>`;
- }
+ }finally{endLaunchViewRead(read,applied);}
 }
 const launchPendingMoves=new Map();
 function launchSizePreviewGrids(){
  document.querySelectorAll('.launchPreviewGrid').forEach(grid=>{grid.style.gridTemplateColumns='';});
 }
 window.addEventListener('resize',()=>requestAnimationFrame(launchSizePreviewGrids));
-let launchOrderBadgeGroups=new Set(),launchOrderBadgeLoadedAt=0,launchOrderBadgePending=null;
+let launchOrderBadgeGroups=new Set(),launchOrderBadgeLoadedAt=0,launchOrderBadgePending=null,launchOrderBadgeScope='';
+// These are short-lived, read-only reference data. Do not use them to validate writes.
+const launchReferenceReads=new Map();
+function launchReferenceScope(action){
+ const page=action==='online'?'online':'purchase';
+ return JSON.stringify([authToken,backendSyncLegacyRevision,backendSyncPageVersions.get(page)||backendSyncRevision,
+  ...['online','purchase','ship','store'].map(p=>backendSyncPageEpochs.get(p)||0)]);
+}
+function launchResetReferenceReads(){
+ launchReferenceReads.clear();launchCatalogReferenceCache.clear();
+ launchOrderBadgeLoadedAt=0;launchOrderBadgePending=null;launchOrderBadgeScope='';
+}
+function launchRecentReference(action){
+ const entry=launchReferenceReads.get(action);
+ if(!entry||entry.scope!==launchReferenceScope(action))return null;
+ if(entry.pending)return entry.pending;
+ if(!backendPushClient?.status().connected||backendSyncNeedsRevision||backendSyncWrites||Date.now()-entry.at>=30000)return null;
+ return Promise.resolve(entry.value);
+}
+function launchReadReference(action){
+ const recent=launchRecentReference(action);
+ if(recent)return recent;
+ const entry={scope:launchReferenceScope(action)};
+ launchReferenceReads.set(action,entry);
+ entry.pending=api(action,action==='online'?{compact:'0',fresh:'1'}:{}).then(data=>{
+  if(action==='online'){
+   const headers=data.headers||[],rows=data.format==='online-matrix-v1'?(data.rows||[]).map((r,index)=>({row:r[0],itemId:data.rowIds?.[index],orderTime:data.orderTimes?.[index],data:Object.fromEntries(headers.map((h,i)=>[h,r[i+1]]))})):(data.rows||[]);
+   const groups=new Map();
+   for(const row of rows){
+    const key=launchOrderSummaryGroupKey(getOnlineData(row,['團名','開團名稱','團組','團'],headers));
+    if(!key)continue;
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(row);
+   }
+   entry.value={headers,rows,groups};
+  }else entry.value=data.orders||[];
+  entry.at=Date.now();
+  return entry.value;
+ }).catch(error=>{
+  if(launchReferenceReads.get(action)===entry)launchReferenceReads.delete(action);
+  throw error;
+ }).finally(()=>{entry.pending=null;});
+ return entry.pending;
+}
 function launchPaintOrderBadges(){
  if(document.body.dataset.page!=='launch'||launchCurrent||launchStatus!=='最新開團')return;
  document.querySelectorAll('.launchTile[data-launch-index]').forEach(tile=>{
@@ -3096,17 +3157,26 @@ function launchPaintOrderBadges(){
 }
 function launchLoadOrderBadges(){
  if(launchStatus!=='最新開團'||launchCurrent||!launchGroups.length)return Promise.resolve();
- if(launchOrderBadgePending)return launchOrderBadgePending;
- if(Date.now()-launchOrderBadgeLoadedAt<30000)return Promise.resolve();
- launchOrderBadgePending=api('online',{compact:'1',fresh:'1'}).then(data=>{
-  const headers=data.headers||[],rows=data.format==='online-matrix-v1'?(data.rows||[]).map(r=>({data:Object.fromEntries(headers.map((h,i)=>[h,r[i+1]]))})):(data.rows||[]);
-  const value=(row,names)=>{const h=findHeader(headers,names);return h?row.data[h]:'';},groups=new Set();
-  for(const row of rows){
-   const key=launchOrderSummaryGroupKey(value(row,['團名','開團名稱']));if(key)groups.add(key);
+ const scope=launchReferenceScope('online');
+ if(launchOrderBadgeScope===scope){
+  if(launchOrderBadgePending)return launchOrderBadgePending;
+  if(Date.now()-launchOrderBadgeLoadedAt<30000)return Promise.resolve();
+ }
+ launchOrderBadgeScope=scope;launchOrderBadgeLoadedAt=0;
+ const pending=(launchRecentReference('online')||api('online',{compact:'1',fresh:'1'})).then(data=>{
+  if(launchOrderBadgePending!==pending)return;
+  if(scope!==launchReferenceScope('online')){
+   if(authToken&&appStarted&&document.body.dataset.page==='launch')void launchLoadOrderBadges().catch(()=>{});
+   return;
+  }
+  const headers=data.headers||[],header=findHeader(headers,['團名','開團名稱']),column=headers.indexOf(header)+1,groups=new Set();
+  if(header)for(const row of data.rows||[]){
+   const key=launchOrderSummaryGroupKey(data.format==='online-matrix-v1'?row[column]:row.data[header]);if(key)groups.add(key);
   }
   launchOrderBadgeGroups=groups;launchOrderBadgeLoadedAt=Date.now();launchPaintOrderBadges();
- }).finally(()=>{launchOrderBadgePending=null;});
- return launchOrderBadgePending;
+ }).finally(()=>{if(launchOrderBadgePending===pending)launchOrderBadgePending=null;});
+ launchOrderBadgePending=pending;
+ return pending;
 }
 function launchAvailabilityBadges(group){
  if(group.status!=='最新開團')return '';
@@ -3499,7 +3569,7 @@ async function launchLoadPurchaseReconciliation(dialog,group,state){
  const grid=dialog.querySelector('.launchOrderSummaryGrid');
  if(!state.purchaseOrders){
   status.textContent='正在核對已購數…';
-  state.purchaseOrders=api('purchaseOrders').then(data=>data.orders||[]).catch(error=>{
+  state.purchaseOrders=launchReadReference('purchaseOrders').catch(error=>{
    state.purchaseOrders=null;
    throw error;
   });
@@ -3650,9 +3720,11 @@ async function launchShowOrderSummary(group,{fromOnline=false}={}){
  closeDialog();document.body.insertAdjacentHTML('beforeend',`<div id="appDialog" class="dialogOverlay"><div class="dialogCard onlineDetailsDialog launchOrderSummary" role="dialog" aria-modal="true" aria-label="${fromOnline?'線上團名':'開團'}訂購統計"><div class="groupCard"><div class="groupCardCustomer"><h2 class="launchOrderSummaryTitle">${esc(group.name)}</h2><p class="launchOrderSummaryMeta" role="status">正在讀取訂購統計…</p><p class="launchOrderSummaryMeta launchOrderSummaryPurchaseStatus" role="status"></p></div><div class="groupCardItems"></div></div><div class="dialogActions"><button type="button" class="btn" onclick="closeDialog()">關閉</button></div></div><dialog class="dialogCard onlineSummaryBuyers" aria-labelledby="onlineSummaryBuyerTitle"><div class="onlineSummaryBuyerHeading"><h3 id="onlineSummaryBuyerTitle"></h3><span class="onlineSummaryBuyerAmounts" aria-live="polite" hidden></span></div><ul class="onlineSummaryBuyerList"></ul><form method="dialog" class="dialogActions"><button type="submit" class="btn" autofocus>返回件數統計</button></form></dialog></div>`);
  const dialog=document.getElementById('appDialog'),meta=dialog.querySelector('.launchOrderSummaryMeta');
  try{
-  const [data,catalog]=await Promise.all([api('online',{compact:'0',fresh:'1'}),launchSummaryCatalogGroup(group,fromOnline)]);if(!dialog.isConnected)return;
-  const headers=data.headers||[],rows=data.format==='online-matrix-v1'?(data.rows||[]).map((r,index)=>({row:r[0],itemId:data.rowIds?.[index],orderTime:data.orderTimes?.[index],data:Object.fromEntries(headers.map((h,i)=>[h,r[i+1]]))})):(data.rows||[]);
-  const summaryRows=fromOnline?onlineGroupRows(rows,headers,group.name):rows;
+  const token=authToken;
+  const [data,catalog]=await Promise.all([launchReadReference('online'),launchSummaryCatalogGroup(group,fromOnline)]);if(!dialog.isConnected||token!==authToken)return;
+  const {headers,rows,groups}=data;
+  // The buyer dialog can edit a badge. Give it its own copy of this group's rows.
+  const summaryRows=structuredClone(fromOnline?onlineGroupRows(rows,headers,group.name):groups.get(launchOrderSummaryGroupKey(group.name))||[]);
   const state={group,rows:summaryRows,headers,groupAlreadyMatched:fromOnline,summary:launchBuildOrderSummary(group,summaryRows,headers,true,fromOnline)};
   const content=dialog.querySelector('.groupCardItems');
   state.paintPurchased=()=>void launchLoadPurchaseReconciliation(dialog,catalog,state);
@@ -3758,7 +3830,7 @@ function launchRenderList(){
 function launchRefreshList(){launchRequestRefresh();}
 function launchRequestRefresh(){
  if(launchBusy)return;
- launchOrderBadgeLoadedAt=0;
+ launchResetReferenceReads();
  if(!launchDirty){launchDiscardAndRefresh();return;}
  launchDialog(`<h2>重新整理開團資料</h2><p>目前有尚未儲存的修改，要先儲存嗎？</p><div class="launchTools"><button class="btn" onclick="launchSaveAndRefresh()">SAVE 後重整</button><button class="btn light" onclick="launchDiscardAndRefresh()">不儲存重整</button><button class="btn light" onclick="document.getElementById('launchDialog').close()">取消</button></div>`);
 }
@@ -12291,7 +12363,7 @@ const apiReadActions=new Set(['inventoryPhotoSearch','launchUsdReferenceRate','l
 const apiPendingReads=new Map();
 function api(action,params={},progressId){
 if(!apiReadActions.has(action)){const snapshot=backendPrepareWrite(action,params);return backendTrackWrite(action,()=>apiRequest(action,snapshot),snapshot,progressId);}
-const key=JSON.stringify([action,authToken,backendSyncEpoch,Object.entries(params).sort(([a],[b])=>a.localeCompare(b))]);
+const key=JSON.stringify([action,authToken,backendSyncEpoch,Object.entries(params).filter(([name,value])=>name!=='ifRevision'||value!=='').sort(([a],[b])=>a.localeCompare(b))]);
 if(apiPendingReads.has(key))return apiPendingReads.get(key);
 const request=apiRequest(action,params).finally(()=>{if(apiPendingReads.get(key)===request)apiPendingReads.delete(key);});
 apiPendingReads.set(key,request);
@@ -12389,8 +12461,11 @@ const wire=action==='launchSave'?await launchSaveWireParams(params):params;
 const r=await fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...(requestAuth?{token:requestAuth}:{}),...wire,requestId}),signal:controller.signal});
 const retryHeader=r.status===429?r.headers.get('Retry-After'):null;
 const retryAfter=retryHeader?(Number(retryHeader)||Math.max(1,Math.ceil((Date.parse(retryHeader)-Date.now())/1000))):undefined;
-const responseText=await r.text();let data;
+let data=window.JIWUTransport?.takeJSON?.(r);
+if(data===undefined){
+const responseText=await r.text();
 try{data=JSON.parse(responseText);}catch(_){throw Object.assign(new Error([502,503,504].includes(r.status)?'伺服器連線暫時失敗（'+r.status+'），請稍後重試；尚未儲存的修改會保留。':'伺服器回應格式異常（'+r.status+'），請稍後重試。'),{status:r.status,retryAfter});}
+}
 try{window.jiwuHostConnectionResult?.(r,data);}catch(_){}
 if(!r.ok||data?.ok===false){
  if(data?.error==='登入已失效，請重新登入'&&authToken===requestAuth){
@@ -13171,12 +13246,15 @@ function purchaseChiikawaMarketOrder(order){
   :/^(?:ちいかわマーケット|ちいかわ官網)$/.test(String(order.channel||'').normalize('NFKC').trim());
 }
 function purchaseSummaryCatalogRead(action,params){
- const key=JSON.stringify([authToken,backendSyncEpoch,action,params]);
+ // Keep the most recent catalog per request. Editing an order doesn't change the product lists.
+ const pages=action==='helperSnapshot'?['launch','inventory']:action==='inventory'?['inventory']:['launch'];
+ const version=JSON.stringify([authToken,backendSyncLegacyRevision,...pages.map(page=>[backendSyncPageEpochs.get(page)||0,backendSyncPageVersions.get(page)||backendSyncRevision])]);
+ const key=JSON.stringify([action,params]);
  const cached=purchaseSummaryCatalogCache.get(key);
- if(cached&&cached.expires>Date.now())return cached.promise;
+ if(cached?.version===version&&cached.expires>Date.now())return cached.promise;
  for(const [oldKey,entry] of purchaseSummaryCatalogCache)if(entry.expires<=Date.now())purchaseSummaryCatalogCache.delete(oldKey);
  const promise=api(action,params).catch(error=>{if(purchaseSummaryCatalogCache.get(key)?.promise===promise)purchaseSummaryCatalogCache.delete(key);throw error;});
- purchaseSummaryCatalogCache.set(key,{promise,expires:Date.now()+120000});
+ purchaseSummaryCatalogCache.set(key,{promise,version,expires:Date.now()+120000});
  return promise;
 }
 function purchaseExactJapaneseName(value){
@@ -13195,15 +13273,18 @@ function purchaseVerifiedNameMatch(order,item){
  return (sku?purchaseVerifiedByCode.get(sku)||purchaseVerifiedByCode.get(purchaseStatisticsPreorderCode(item,sku)):purchaseVerifiedByName.get(purchaseJapaneseMatchName(item)))||null;
 }
 
-async function purchaseReadSummaryCatalogMatches(orders,publish=()=>{}){
+async function purchaseReadSummaryCatalogMatches(orders,publish=()=>{},current=()=>true){
  const official=orders.filter(order=>purchaseChiikawaMarketOrder(order)&&!launchSummaryCancelled(order.status));
  const needsCatalog=official.filter(order=>order.items.some(item=>!launchSummaryCancelled(item.status)&&(launchPurchaseSku(item)||purchaseJapaneseMatchName(item))));
- if(!needsCatalog.length)return null;
+ // Verified aliases already take precedence in both the detail labels and the totals.
+ if(!needsCatalog.some(order=>order.items.some(item=>!launchSummaryCancelled(item.status)&&
+   (launchPurchaseSku(item)||purchaseJapaneseMatchName(item))&&!purchaseVerifiedNameMatch(order,item))))return null;
  const dates=new Set(needsCatalog.map(order=>purchaseDateSortKey(order.date)).filter(Boolean));
  const groups=new Set(purchaseOrders.filter(order=>purchaseChiikawaMarketOrder(order)&&dates.has(purchaseDateSortKey(order.date)))
   .flatMap(order=>[order.groupName,...order.items.map(item=>item.group)]).map(launchOrderSummaryGroupKey).filter(Boolean));
  const statuses=['最新開團','已收單'];
  const lists=await Promise.allSettled(statuses.map(status=>purchaseSummaryCatalogRead('launchList',{status})));
+ if(!current())return null;
  const candidates=lists.flatMap((result,index)=>result.status==='fulfilled'?(result.value.groups||[]).map(group=>({...group,status:statuses[index]})):[])
   .filter(group=>groups.has(launchOrderSummaryGroupKey(group.name))||
    (/吉伊|ちいかわ/.test(group.ip+' '+group.name)&&dates.has(purchaseDateSortKey(launchNormalizeOpenDate(launchDateFieldValue(group,'openDate'))))));
@@ -13229,17 +13310,16 @@ async function purchaseReadSummaryCatalogMatches(orders,publish=()=>{}){
  async function loadGroups(list){
   let next=0;
   await Promise.all(Array.from({length:Math.min(list.length,6)},async()=>{
-   while(next<list.length){
+   while(next<list.length&&current()){
     const g=list[next++];
-    try{indexGroup((await purchaseSummaryCatalogRead('launchGet',{id:g.id,status:g.status})).group);}catch(_){}
+    try{const result=await purchaseSummaryCatalogRead('launchGet',{id:g.id,status:g.status});if(current())indexGroup(result.group);}catch(_){}
    }
   }));
  }
  await loadGroups(candidates);
- const verifiedAliases=new Map(purchaseVerifiedJapaneseAliases.map(([title,code,name])=>[purchaseExactJapaneseName(title),{code,name}]));
- const verifiedCodes=new Map([...verifiedAliases.values()].map(entry=>[entry.code,entry]));
+ if(!current())return null;
  const stillMissing=()=>needsCatalog.some(order=>order.items.some(item=>{
-  if(launchSummaryCancelled(item.status))return false;
+  if(launchSummaryCancelled(item.status)||purchaseVerifiedNameMatch(order,item))return false;
   const sku=launchPurchaseSku(item),name=purchaseJapaneseMatchName(item);
   return sku?!bySku.has(sku)&&!bySku.has(purchaseStatisticsPreorderCode(item,sku)):!!name&&!byName.has(name);
  }));
@@ -13247,12 +13327,14 @@ async function purchaseReadSummaryCatalogMatches(orders,publish=()=>{}){
   publish(buildMatches());
   try{
    const inventory=await purchaseSummaryCatalogRead('inventory',{compact:'1',productMasters:'1'});
+   if(!current())return null;
    indexGroup({id:'purchase-inventory',name:'商品庫存',items:launchInventoryImportProject(inventory).filter(p=>{
     if(p.url){try{return new URL(p.url).hostname.replace(/^www\./,'')==='chiikawamarket.jp';}catch(_){}}
     return /吉伊|ちいかわ|chiikawa/i.test(p.ip);
    })});
   }catch(_){}
  }
+ if(!current())return null;
  if(stillMissing()){
   const seen=new Set(candidates.map(g=>g.status+':'+g.id));
   const more=lists.flatMap((result,index)=>result.status==='fulfilled'?(result.value.groups||[]).map(g=>({...g,status:statuses[index]})):[])
@@ -13264,7 +13346,7 @@ async function purchaseReadSummaryCatalogMatches(orders,publish=()=>{}){
    await loadGroups(more);
   }
  }
- return buildMatches();
+ return current()?buildMatches():null;
  function buildMatches(){
  const matches=new WeakMap();
  for(const order of official)for(const item of order.items){
@@ -13273,7 +13355,7 @@ async function purchaseReadSummaryCatalogMatches(orders,publish=()=>{}){
   const compatible=entry=>(!order.groupId||String(order.groupId)===entry.groupId)&&(!group||group===entry.group);
   const sku=launchPurchaseSku(item), jp=purchaseJapaneseMatchName(item);
   const baseSku=purchaseStatisticsPreorderCode(item,sku);
-  const verified=sku?verifiedCodes.get(sku):verifiedAliases.get(jp);
+  const verified=sku?purchaseVerifiedByCode.get(sku):purchaseVerifiedByName.get(jp);
   const exactCode=sku||verified?.code||'';
   const exact=exactCode?(bySku.get(exactCode)||[]):(byName.get(jp)||[]);
   const base=sku&&baseSku!==sku?(bySku.get(baseSku)||[]):[];
@@ -13340,7 +13422,7 @@ async function purchasePaintSummaryCatalog(orders,ticket){
   purchasePaintOrderContentNames(orders);
   purchasePaintProductCards();
  };
- paint(await purchaseReadSummaryCatalogMatches(orders,paint));
+ paint(await purchaseReadSummaryCatalogMatches(orders,paint,()=>ticket===purchaseImageTicket&&auth===authToken));
 }
 function purchasePackingProductKey(item,sku){
  const normalize=value=>String(value??'').normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
@@ -14015,6 +14097,8 @@ async function purchaseResolveFormats(orders,ticket){
    if(purchaseFormatCards.delete(item))repaint=true;
    continue;
   }
+  const previous=purchaseFormatCards.get(item);
+  if(previous?.label===label&&previous.image===hit.option.image)continue;
   purchaseFormatCards.set(item,{label,image:hit.option.image});
   repaint=true;
  }
@@ -14242,9 +14326,23 @@ function purchaseQueueEdit(order,changed,defer=false){
 }
 async function purchaseDrainEdits(){
  if(purchaseQueueRunning)return;purchaseQueueRunning=true;
+ // Changes are painted optimistically. Keep each write, progress and recovery checkpoint,
+ // but recalculate shared names and redraw only when this run settles.
+ let redraw=false;
+ function flush(){
+  if(!redraw)return;
+  redraw=false;purchaseSyncSharedNames();
+  if(document.body.dataset.page==='purchase'&&!document.getElementById('appDialog'))renderPurchase();
+ }
  try{while(purchaseEditQueue.size){const [number,pending]=purchaseEditQueue.entries().next().value;if(purchaseRegistrationQueue.has(number))break;
   pending.progressId||='purchase-edit-'+launchId();launchMoveProgress(pending.progressId,'訂購','傳送中','','儲存訂單');
-  try{const result=await api('purchaseEdit',{number,...pending.fields,requestId:pending.requestId},pending.progressId);launchMoveProgress(pending.progressId,'訂購','完成','','儲存訂單');if(purchaseEditQueue.get(number)?.version===pending.version)purchaseEditQueue.delete(number);purchaseKeepPending();purchaseEditToast('訂單已儲存至資料庫');purchaseSyncSharedNames();if(document.body.dataset.page==='purchase'&&!document.getElementById('appDialog'))renderPurchase();if(result.merged||pending.fields.newItems)await purchaseLoad();}
+  try{
+   const result=await api('purchaseEdit',{number,...pending.fields,requestId:pending.requestId},pending.progressId);
+   launchMoveProgress(pending.progressId,'訂購','完成','','儲存訂單');
+   if(purchaseEditQueue.get(number)?.version===pending.version)purchaseEditQueue.delete(number);
+   purchaseKeepPending();purchaseEditToast('訂單已儲存至資料庫');redraw=true;
+   if(result.merged||pending.fields.newItems){flush();await purchaseLoad();}
+  }
   catch(e){launchMoveProgress(pending.progressId,'訂購','失敗',e.message,'儲存訂單');purchaseEditToast('訂單 '+number+' 未送出修改已保留：'+e.message,true);
    const toast=document.getElementById('purchaseEditToast');if(toast){const discard=document.createElement('button');discard.type='button';discard.textContent='放棄這筆修改';discard.style.marginLeft='10px';discard.onclick=async()=>{
     if(purchaseQueueRunning){purchaseEditToast('正在儲存，請稍後再試',true);return;}
@@ -14253,7 +14351,7 @@ async function purchaseDrainEdits(){
     if(document.querySelector('#appDialog form')?.dataset.orderNumber===number)closeDialog();
     await purchaseLoad();
    };toast.appendChild(discard);}break;}
- }}finally{purchaseQueueRunning=false;}
+ }}finally{purchaseQueueRunning=false;flush();}
 }
 const purchaseSplitPending=new Set();
 function purchaseSplitSnapshot(order){
@@ -14536,7 +14634,7 @@ async function purchaseLoad(){
  const epoch=backendSyncPageEpochs.get('purchase')||0;if(purchaseLoadPromise&&purchaseLoadEpoch===epoch)return purchaseLoadPromise;
  purchaseLoadEpoch=epoch;const task=purchaseLoadData(epoch).finally(()=>{if(purchaseLoadPromise===task)purchaseLoadPromise=null;});purchaseLoadPromise=task;return task;
 }
-async function purchaseLoadData(epoch=backendSyncPageEpochs.get('purchase')||0){const auth=authToken,valid=()=>epoch===(backendSyncPageEpochs.get('purchase')||0)&&auth===authToken&&!backendSyncPageBusy('purchase');try{const r=await api('purchaseOrders');if(!valid()){backendSyncDirty.add('purchase');return;}if(backendDeferRead('purchase',purchaseOrdersLoaded))return;purchaseOrders=r.orders||[];purchaseOrders.forEach(purchasePrepareJapanChecks);purchaseReviewRecoveredChecks(purchaseOrders);purchaseRegistrationQueue.forEach((p,number)=>{if(!purchaseOrders.some(o=>o.number===number))purchaseOrders.unshift({number,region:p.region,date:p.date,tracking:p.tracking||'',weight:p.weight??'',payCurrency:p.payCurrency,shipping:p.shipping??'',contents:p.contents||'',note:p.note||'',channel:p.channel||'',orderURL:p.orderURL,status:p.status||'未出貨',items:JSON.parse(p.items)});});purchaseOverlayPending();purchaseOrders.forEach(purchasePrepareJapanChecks);purchaseSyncSharedNames();purchaseCheckJobs.filter(job=>!purchaseRecoveredChecks.has(job.id)||purchaseRecoveredReview.get(job.id)==='unrelated').forEach(purchaseApplyCheck);purchaseDrainChecks();purchaseDrainEdits();purchaseDrainRegistrations();purchaseMessage='';purchaseOrdersLoaded=true;}catch(e){if(!valid()){backendSyncDirty.add('purchase');return;}purchaseMessage=jiwuErrorText(e,'data');}if(document.body.dataset.page==='purchase'){if(backendInputFocused()){backendDeferPaint('purchase');const input=document.getElementById('purchaseSearch');if(input===document.activeElement&&input.value.trim())afterInputPaint(()=>{if(input.isConnected&&!purchaseSearchComposing)purchaseRunSearch(input.value);});}else renderPurchase();}purchaseLoadImages();}
+async function purchaseLoadData(epoch=backendSyncPageEpochs.get('purchase')||0){const auth=authToken,valid=()=>epoch===(backendSyncPageEpochs.get('purchase')||0)&&auth===authToken&&!backendSyncPageBusy('purchase');try{const read=backendBeginPageRead('purchase'),r=await api('purchaseOrders');if(!valid()){backendSyncDirty.add('purchase');return;}if(backendDeferRead('purchase',purchaseOrdersLoaded))return;purchaseOrders=r.orders||[];purchaseOrders.forEach(purchasePrepareJapanChecks);purchaseReviewRecoveredChecks(purchaseOrders);purchaseRegistrationQueue.forEach((p,number)=>{if(!purchaseOrders.some(o=>o.number===number))purchaseOrders.unshift({number,region:p.region,date:p.date,tracking:p.tracking||'',weight:p.weight??'',payCurrency:p.payCurrency,shipping:p.shipping??'',contents:p.contents||'',note:p.note||'',channel:p.channel||'',orderURL:p.orderURL,status:p.status||'未出貨',items:JSON.parse(p.items)});});purchaseOverlayPending();purchaseOrders.forEach(purchasePrepareJapanChecks);purchaseSyncSharedNames();purchaseCheckJobs.filter(job=>!purchaseRecoveredChecks.has(job.id)||purchaseRecoveredReview.get(job.id)==='unrelated').forEach(purchaseApplyCheck);purchaseDrainChecks();purchaseDrainEdits();purchaseDrainRegistrations();purchaseMessage='';purchaseOrdersLoaded=true;if(!purchaseCheckJobs.length&&!purchaseRegistrationQueue.size&&!purchaseEditQueue.size)backendApplyPageRead(read,r);}catch(e){if(!valid()){backendSyncDirty.add('purchase');return;}purchaseMessage=jiwuErrorText(e,'data');}if(document.body.dataset.page==='purchase'){if(backendInputFocused()){backendDeferPaint('purchase');const input=document.getElementById('purchaseSearch');if(input===document.activeElement&&input.value.trim())afterInputPaint(()=>{if(input.isConnected&&!purchaseSearchComposing)purchaseRunSearch(input.value);});}else renderPurchase();}purchaseLoadImages();}
 function purchasePaintProductCards(restoreFocus=false){
  const grid=document.querySelector('#purchaseManagement .purchaseProductScroll');
  if(!grid)return;
@@ -14556,12 +14654,20 @@ async function purchaseLoadImages(){
  if(ticket!==purchaseImageTicket)return;
  if(document.body.dataset.page==='purchase'&&purchaseRegion===''&&purchaseView==='manage')
   void purchasePaintSummaryCatalog(orders,ticket).catch(()=>{});
- const items=orders.flatMap(o=>o.items),codes=[...new Set(items.map(x=>x.code).filter(Boolean))];
+ const items=orders.flatMap(o=>o.items),missing=new Map();
+ for(const item of items){
+  if(!item.code||item.image||purchaseCardFormat(item))continue;
+  if(!missing.has(item.code))missing.set(item.code,[]);
+  missing.get(item.code).push(item);
+ }
+ const codes=[...missing.keys()];
  const chinaRecords=purchaseRegion==='cn'&&purchaseView==='manage';
  const repaintProducts=chinaRecords||(purchaseRegion==='cn'&&purchaseView==='packed');
  const pendingImages=new Map();
- try{for(let start=0;start<codes.length;start+=100){const response=await api('purchaseMatch',{codes:JSON.stringify(codes.slice(start,start+100))});if(ticket!==purchaseImageTicket)return;
-  items.forEach(item=>{
+ try{for(let start=0;start<codes.length;start+=100){
+  const batch=codes.slice(start,start+100);
+  const response=await api('purchaseMatch',{codes:JSON.stringify(batch)});if(ticket!==purchaseImageTicket)return;
+  for(const code of batch)missing.get(code).forEach(item=>{
    if(item.image||purchaseCardFormat(item))return;
    const candidates=response.matches?.[item.code];if(!candidates)return;
    for(const source of ['商品庫存','最新開團','已收單','訂購記錄']){
@@ -14657,7 +14763,34 @@ function isDesktopStore(){return storeDesktopMedia.matches;}
 let storeView='checkout';
 let storeSalesData=null;
 let storeSalesLoadedAt=0;
-let storeSalesPromise=null;
+let storeSalesPromise=null,storeSalesReadAuth='',storeSalesCheckTimer=null;
+// Retire pre-commit reads, so a slow response cannot overwrite a confirmed sale.
+function storeSalesInvalidate(){
+ clearTimeout(storeSalesCheckTimer);storeSalesCheckTimer=null;
+ storeSalesLoadedAt=0;storeSalesPromise=null;storeSalesReadAuth='';
+}
+function storeSalesApply(data){
+ storeSalesData=data;storeSalesLoadedAt=Date.now();saveBackendSnapshot('storeSales',data);
+}
+function storeSalesRead(){
+ const login=authToken;
+ if(storeSalesPromise&&storeSalesReadAuth===login)return storeSalesPromise;
+ storeSalesReadAuth=login;
+ const read=backendBeginPageRead('store');
+ const request=api('storeSales').then(data=>{
+  if(login!==authToken||storeSalesPromise!==request)return false;
+  storeSalesApply(data);backendApplyPageRead(read,data);return true;
+ },error=>{
+  if(login!==authToken||storeSalesPromise!==request)return false;
+  throw error;
+ }).finally(()=>{if(storeSalesPromise===request){storeSalesPromise=null;storeSalesReadAuth='';}});
+ storeSalesPromise=request;return request;
+}
+async function storeSalesAfterWrite(result){
+ storeSalesInvalidate();
+ if(result?.sales?.today&&Array.isArray(result.sales.days)){storeSalesApply(result.sales);return true;}
+ return storeSalesRead();
+}
 let storeSalesDate=null,storeSalesSearchTimer=null,storeSalesSearchComposing=false,storeSalesSearchGeneration=0;
 let storeSalesDefaultDate=null;
 function storeSalesToday(){
@@ -14763,7 +14896,15 @@ try{
  if(!current())return;
  if(document.activeElement?.closest('#app'))document.activeElement.blur();
  const cart=name==='store'&&document.getElementById('storeCart')?loadStoreCart(true):null;
+ if(name==='launch')launchResetReferenceReads();
+ const refreshRead=backendBeginPageRead(name);
  const refreshed=await backendSyncRefreshCurrent(name,true);
+ if(refreshed&&current())backendApplyPageRead(refreshRead,{ok:true});
+ if(name==='online'&&refreshed&&current())window.jiwuRefreshPaymentCards?.();
+ if(name==='launch'&&refreshed&&current()&&!launchAuxPage){
+  if(!launchCurrent)void launchLoadOrderBadges().catch(()=>{});
+  else if(document.querySelector('.launchCatalogGrid'))void launchLoadCatalogReferences(launchCurrent);
+ }
  if(cart)await cart;
  if(!refreshed&&current())launchCompletionToast('暫時無法重新整理，已保留目前頁面',true);
 }catch(error){if(current())launchCompletionToast(jiwuErrorText(error,'system'),true);}
@@ -15813,7 +15954,7 @@ if(inventoryProductSaves.size)await Promise.allSettled([...inventoryProductSaves
 if(inventoryLoadPromise){if(!mergeOrder)return inventoryLoadPromise;await inventoryLoadPromise;}
 if(inventoryLoaded&&!force&&Date.now()-inventoryLoadedAt<INVENTORY_BROWSER_CACHE_MS)return;
 const grid=document.getElementById('inventoryGrid');if(grid&&!inventoryLoaded)grid.innerHTML='<div class="loading">載入商品庫存中…</div>';
-inventoryLoadPromise=(async()=>{try{const epoch=backendSyncPageEpochs.get('inventory')||0;let data=await api('inventory',{compact:'1',fresh:force?'1':'0'});if(inventoryProductSaves.size){await Promise.allSettled([...inventoryProductSaves.values()]);data=await api('inventory',{compact:'1',fresh:'1'});}if(epoch!==(backendSyncPageEpochs.get('inventory')||0)||backendSyncPageBusy('inventory')||(inventoryOrderDirty&&!mergeOrder)||backendDeferRead('inventory',inventoryLoaded))return;const freshRows=data.format==='inventory-matrix-v1'?(data.rows||[]).map((row,index)=>({row:row[0],itemId:(data.rowIds||[])[index]||null,values:row[1]||[],display:row[2]||row[1]||[],formulas:row[3]||[],image:row[4]||''})):(data.rows||[]);if(inventoryOrderDirty)inventoryRows=inventoryMergeSortedRows(freshRows,data.pendingPublishIds);else{inventorySetPendingPublish(data.pendingPublishIds);inventoryRows=freshRows;}inventoryHeaders=data.headers||[];inventoryAvailabilityCheckedAt=availabilityTimestamp(data.availabilityCheckedAt);inventoryPaintAvailabilityTime();prepareInventoryRows();inventoryLoaded=true;inventoryLoadedAt=Date.now();saveInventorySessionCache();if(backendInputFocused()){backendDeferPaint('inventory');const input=document.getElementById('inventorySearch');if(input===document.activeElement&&input.value.trim())scheduleInventorySearch(input.value);}else renderInventoryContent();}
+inventoryLoadPromise=(async()=>{try{const read=backendBeginPageRead('inventory'),epoch=read.epoch;let data=await api('inventory',{compact:'1',fresh:force||backendSyncDirty.has('inventory')?'1':'0'});if(inventoryProductSaves.size){await Promise.allSettled([...inventoryProductSaves.values()]);data=await api('inventory',{compact:'1',fresh:'1'});}if(read.auth!==authToken||epoch!==(backendSyncPageEpochs.get('inventory')||0)||backendSyncPageBusy('inventory')||(inventoryOrderDirty&&!mergeOrder)||backendDeferRead('inventory',inventoryLoaded))return;const freshRows=data.format==='inventory-matrix-v1'?(data.rows||[]).map((row,index)=>({row:row[0],itemId:(data.rowIds||[])[index]||null,values:row[1]||[],display:row[2]||row[1]||[],formulas:row[3]||[],image:row[4]||''})):(data.rows||[]);if(inventoryOrderDirty)inventoryRows=inventoryMergeSortedRows(freshRows,data.pendingPublishIds);else{inventorySetPendingPublish(data.pendingPublishIds);inventoryRows=freshRows;}inventoryHeaders=data.headers||[];inventoryAvailabilityCheckedAt=availabilityTimestamp(data.availabilityCheckedAt);inventoryPaintAvailabilityTime();prepareInventoryRows();inventoryLoaded=true;inventoryLoadedAt=Date.now();saveInventorySessionCache();if(!inventoryOrderDirty)backendApplyPageRead(read,data);if(backendInputFocused()){backendDeferPaint('inventory');const input=document.getElementById('inventorySearch');if(input===document.activeElement&&input.value.trim())scheduleInventorySearch(input.value);}else renderInventoryContent();}
 catch(e){if(grid&&!inventoryLoaded)grid.innerHTML=`<div class="empty">${esc(jiwuErrorText(e,'data'))}<br><button class="btn light" onclick="loadInventory(true)">重新載入</button></div>`;}
 finally{inventoryLoadPromise=null;}})();
 return inventoryLoadPromise;
@@ -16246,9 +16387,18 @@ function inventoryBarcodeKey(value){
  const code=inventoryBarcodeText(value);
  return /^\d+$/.test(code)?code.replace(/^0+(?=\d)/,''):code;
 }
-async function readInventoryBarcodeState(values,includeProducts=false){
+async function readInventoryBarcodeState(values,includeProducts=false,previous=null){
  const keys=new Set(values.map(inventoryBarcodeKey).filter(Boolean));
- const {headers,rows,format,rowIds}=await api('inventory',{compact:'1',fresh:'1'});
+ // Confirmation always asks the server. Reuse the candidate list only if the server verifies its exact revision.
+ const scope=JSON.stringify([[...keys].sort(),includeProducts]),login=authToken;
+ const ifRevision=previous?.scope===scope&&previous.login===login&&previous.revision;
+ const response=await api('inventory',{compact:'1',fresh:'1',...(ifRevision?{ifRevision}:{})});
+ if(login!==authToken)throw Error('登入狀態已改變，請重新查詢');
+ if(ifRevision&&response.notModified===true){
+  if(response._readRevision===ifRevision)return previous;
+  return readInventoryBarcodeState(values,includeProducts);
+ }
+ const {headers,rows,format,rowIds}=response;
  if(!Array.isArray(headers)||!Array.isArray(rows))throw Error('無法確認庫存，請重新查詢');
  const labels=headers.map(header=>String(header??'').normalize('NFKC').replace(/[\s_-]/g,'').toUpperCase());
  const columns=names=>labels.flatMap((name,index)=>names.includes(name)?[index]:[]);
@@ -16278,7 +16428,7 @@ async function readInventoryBarcodeState(values,includeProducts=false){
   const search=[name,detail,storeCode,text(kindCol),text(jpCol)].join(' ').normalize('NFKC').toLowerCase();
   products.push({id,row,name,detail,storeCode,search,image:inventoryImageUrl(item,imageCol)});
  }
- return {matches:[...matches],products,incomplete};
+ return {matches:[...matches],products,incomplete,scope,login,revision:response._readRevision};
 }
 async function findInventoryBarcodeMatches(...values){
  if(!values.some(inventoryBarcodeKey))return [];
@@ -16453,7 +16603,7 @@ function inventoryScanOffer(dialog,code,state){
   saving=confirm.disabled=back.disabled=true;
   status.textContent='正在確認貨號…';
   try{
-   const fresh=await readInventoryBarcodeState([code],true);
+   const fresh=await readInventoryBarcodeState([code],true,state);
    if(!dialog.open)return;
    if(fresh.matches.length){reset('庫存已有此條碼：'+fresh.matches.join('、'));return;}
    const target=fresh.products.find(product=>product.id===selected.id);
@@ -16815,12 +16965,8 @@ if(!result||!notice||!message||!retry)return;
 retry.disabled=true;
 if(!notice.hidden)message.textContent='正在更新銷售資料…';
 try{
-if(!storeSalesPromise)storeSalesPromise=api('storeSales');
-const request=storeSalesPromise;
-let data;
-try{data=await request;}finally{if(storeSalesPromise===request)storeSalesPromise=null;}
+if(!await storeSalesRead())return;
 notice.hidden=true;
-storeSalesData=data;storeSalesLoadedAt=Date.now();saveBackendSnapshot('storeSales',data);
 syncStoreSalesDefaultDate();
 if(result.isConnected&&!storeSalesSearchComposing)drawStoreSales(result);
 }catch(error){
@@ -16833,31 +16979,37 @@ notice.hidden=false;
 }
 function showStoreSalesMonth(){const today=storeSalesToday();storeSalesDate=today.slice(5,7);drawStoreSales();}
 function openStoreSaleDialog(){document.body.insertAdjacentHTML('beforeend',`<div id="appDialog" class="dialogOverlay"><div class="dialogCard"><h3>手動新增銷售</h3><form onsubmit="submitStoreSale(event)"><div class="dialogGrid"><input id="manualSaleName" placeholder="名稱" required><input id="manualSaleAmount" inputmode="decimal" placeholder="金額" oninput="normalizeMoneyInput(this)" required><input id="manualSaleNote" class="full" placeholder="備註"></div><div class="dialogActions"><button type="button" class="btn light" onclick="closeDialog()">取消</button><button class="btn" type="submit">新增</button></div></form></div></div>`);document.getElementById('manualSaleName').focus();}
-async function submitStoreSale(event){const savedDialog=document.getElementById('appDialog');event.preventDefault();const button=event.currentTarget.querySelector('[type=submit]');button.disabled=true;try{await apiBackground('addStoreSale',{name:document.getElementById('manualSaleName').value.trim(),amount:normalizeMoneyInput(document.getElementById('manualSaleAmount')),note:document.getElementById('manualSaleNote').value.trim()});savedDialog?.remove();storeSalesLoadedAt=0;if(document.body.dataset.page==='store')await renderStoreSales(true);}catch(e){console.error(e.message);button.disabled=false;}}
+async function submitStoreSale(event){const savedDialog=document.getElementById('appDialog');event.preventDefault();const button=event.currentTarget.querySelector('[type=submit]');button.disabled=true;try{const result=await apiBackground('addStoreSale',{name:document.getElementById('manualSaleName').value.trim(),amount:normalizeMoneyInput(document.getElementById('manualSaleAmount')),note:document.getElementById('manualSaleNote').value.trim()});savedDialog?.remove();storeSalesInvalidate();if(document.body.dataset.page==='store'){if(result?.sales?.today&&Array.isArray(result.sales.days))storeSalesApply(result.sales);await renderStoreSales(!storeSalesLoadedAt);}}catch(e){console.error(e.message);button.disabled=false;}}
 async function updateSalesAfterCheckout(delta){
-// 先用結帳 API 已回傳的新增列即時更新畫面，避免再等全表查詢。
-storeSalesLoadedAt=0;
-if(delta&&delta.items&&delta.items.length){
-if(storeSalesData){
+// The confirmed checkout delta is immediate. Never resubmit a checkout to refresh sales.
+const login=authToken,visible=()=>document.body.dataset.page==='store'&&(isDesktopStore()||storeView==='sales');
+const canWait=storeSalesLoadedAt>1&&!storeSalesPromise&&backendPushClient?.status().connected;
+storeSalesInvalidate();
+let patched=false;
+if(delta?.date&&Array.isArray(delta.items)&&delta.items.length&&storeSalesData){
 let day=storeSalesData.days.find(item=>item.date===delta.date);
 if(!day){day={date:delta.date,total:0,cash:0,transfer:0,other:0,items:[]};storeSalesData.days.push(day);}
 const known=new Set(day.items.map(item=>item.row));
+patched=delta.items.every(item=>item.itemId&&!known.has(item.row)&&typeof item.time==='string'&&Number.isFinite(item.amount));
 delta.items.forEach(item=>{if(known.has(item.row))return;day.items.push(item);const pickup=['面交','自取'].includes(String(item.name||'').trim());if(!pickup)day.total+=item.amount;if(pickup||item.payment==='💰'||item.payment==='現金')day.cash+=item.amount;else if(/^(寶中信|花LB|中信|LB|LP|IPASS|轉帳|匯款)/i.test(item.payment||''))day.transfer+=item.amount;else day.other+=item.amount;});
-if(document.body.dataset.page==='store'&&(isDesktopStore()||storeView==='sales')){if(backendInputFocused()){backendDeferPaint('store');const input=document.getElementById('storeSalesDate');if(input===document.activeElement&&input.value.trim())scheduleStoreSalesSearch(input);}else drawStoreSales();}
-}else if(document.body.dataset.page==='store'&&(isDesktopStore()||storeView==='sales')){
-renderStoreSales(true);
+if(visible())paintCheckoutSales();
 }
+// Collapsed mobile sales are read on opening. A connected view gets its usual push first.
+// If it never arrives, one bounded follow-up checks all sales since the last read.
+if(!visible())return;
+storeSalesCheckTimer=setTimeout(async()=>{
+ storeSalesCheckTimer=null;
+ if(login!==authToken||!visible()||storeSalesLoadedAt>1)return;
+ try{if(await storeSalesRead()&&visible())paintCheckoutSales();}
+ catch(_){/* Keep the confirmed sale visible. Manual refresh and push can retry. */}
+},canWait&&patched?31000:0);
 }
-// 背景完整同步其他裝置的新資料；失敗時保留已即時顯示的結帳明細。
-setTimeout(async()=>{
-try{
-if(storeSalesPromise)await storeSalesPromise;
-const data=await api('storeSales');
-storeSalesData=data;storeSalesLoadedAt=Date.now();
-syncStoreSalesDefaultDate();
-if(document.body.dataset.page==='store'&&(isDesktopStore()||storeView==='sales')){if(backendInputFocused()){backendDeferPaint('store');const input=document.getElementById('storeSalesDate');if(input===document.activeElement&&input.value.trim())scheduleStoreSalesSearch(input);}else drawStoreSales();}
-}catch(_){/* 結帳已完成，保留即時資料並讓使用者可手動重新整理 */}
-},0);
+function paintCheckoutSales(){
+ syncStoreSalesDefaultDate();
+ if(backendInputFocused()){
+  backendDeferPaint('store');
+  const input=document.getElementById('storeSalesDate');if(input===document.activeElement&&input.value.trim())scheduleStoreSalesSearch(input);
+ }else drawStoreSales();
 }
 function renderSalesPurchase(items){
 const payment=String(items.find(item=>item.payment)?.payment||'').trim();
@@ -16881,7 +17033,7 @@ async function deleteUndatedStoreSale(row,button){
  if(!confirm('確定刪除這筆資料？\n'+label))return;
  dialog.dataset.deleting='1';button.disabled=true;dialog.dataset.backendRowRefs=JSON.stringify([{row:Number(row),id:item.itemId}]);
  const scrollTop=dialog.querySelector('.dialogCard').scrollTop;
- try{const result=await api('deleteStoreSale',backendPrepareWrite('deleteStoreSale',{row,undated:true,expected:item,_rowRefs:[{row:Number(row),id:item.itemId}]}));storeSalesData=result.sales||await api('storeSales');storeSalesLoadedAt=Date.now();saveBackendSnapshot('storeSales',storeSalesData);drawStoreSales();const previous=document.getElementById('appDialog');previous.id='undatedSalesPrevious';openUndatedStoreSales();const updated=document.getElementById('appDialog');previous.querySelector('.dialogCard').innerHTML=updated.querySelector('.dialogCard').innerHTML;updated.remove();previous.id='appDialog';previous.dataset.deleting='';delete previous.dataset.backendRowRefs;previous.querySelector('.dialogCard').scrollTop=scrollTop;}
+ try{const result=await api('deleteStoreSale',backendPrepareWrite('deleteStoreSale',{row,undated:true,expected:item,_rowRefs:[{row:Number(row),id:item.itemId}]}));if(!await storeSalesAfterWrite(result)){dialog.dataset.deleting='';button.disabled=false;return;}drawStoreSales();const previous=document.getElementById('appDialog');previous.id='undatedSalesPrevious';openUndatedStoreSales();const updated=document.getElementById('appDialog');previous.querySelector('.dialogCard').innerHTML=updated.querySelector('.dialogCard').innerHTML;updated.remove();previous.id='appDialog';previous.dataset.deleting='';delete previous.dataset.backendRowRefs;previous.querySelector('.dialogCard').scrollTop=scrollTop;}
  catch(error){dialog.dataset.deleting='';button.disabled=false;alert(error.message||'刪除失敗，請重試');}
 }
 function editUndatedStoreSale(row){
@@ -16893,7 +17045,7 @@ async function saveUndatedStoreSale(event,row){
  event.preventDefault();const dialog=document.getElementById('appDialog'),button=event.currentTarget.querySelector('[type=submit]');if(button.disabled)return;
  const date=document.getElementById('undatedSaleDate').value,name=document.getElementById('undatedSaleName').value.trim(),raw=document.getElementById('undatedSaleAmount').value,amount=Number(raw),note=document.getElementById('undatedSaleNote').value.trim();
  if(!date||!raw||!Number.isFinite(amount))return;const expected=JSON.parse(dialog.dataset.saleExpected);if(!name&&expected.name){alert('請輸入商品名稱');return;}button.disabled=true;
- try{await apiBackground('updateStoreSaleNote',{row,date,...(name?{name}:{}),amount,note,expected});storeSalesData=await api('storeSales');storeSalesLoadedAt=Date.now();saveBackendSnapshot('storeSales',storeSalesData);drawStoreSales();openUndatedStoreSales();}
+ try{const result=await apiBackground('updateStoreSaleNote',{row,date,...(name?{name}:{}),amount,note,expected});if(!await storeSalesAfterWrite(result))return;drawStoreSales();openUndatedStoreSales();}
  catch(error){button.disabled=false;alert(error.message||'儲存失敗，請重試');}
 }
 
@@ -16908,14 +17060,14 @@ async function deleteStoreSaleItem(row){
  dialog.dataset.deleting='1';
  try{
   const result=await apiBackground('deleteStoreSale',{row,expected},dialog);
-  storeSalesData=result.sales||await api('storeSales');storeSalesLoadedAt=Date.now();saveBackendSnapshot('storeSales',storeSalesData);
+  if(!await storeSalesAfterWrite(result))return;
   if(document.body.dataset.page==='store'&&document.getElementById('storeSalesResult')){const scroll=backendSyncScrollSnapshot();drawStoreSales();backendSyncRestoreScroll(scroll);}
  }catch(error){dialog.dataset.deleting='';console.error('銷售刪除失敗：'+error.message);}
 }
 async function saveStoreSaleNote(event,row){const savedDialog=document.getElementById('appDialog');
 event.preventDefault();const button=event.currentTarget.querySelector('[type=submit]'),note=document.getElementById('saleNoteInput').value.trim(),name=document.getElementById('saleNameInput').value.trim(),rawAmount=document.getElementById('saleAmountInput').value.trim(),amount=Number(rawAmount);
 if(!name||!rawAmount||!Number.isFinite(amount)){alert('請輸入商品名稱與有效金額');return;}button.disabled=true;
-try{await apiBackground('updateStoreSaleNote',{row,note,name,amount});savedDialog?.remove();storeSalesData=await api('storeSales');storeSalesLoadedAt=Date.now();saveBackendSnapshot('storeSales',storeSalesData);drawStoreSales();}catch(error){console.error('銷售資料儲存失敗：'+error.message);button.disabled=false;}
+try{const result=await apiBackground('updateStoreSaleNote',{row,note,name,amount});savedDialog?.remove();if(!await storeSalesAfterWrite(result))return;drawStoreSales();}catch(error){console.error('銷售資料儲存失敗：'+error.message);button.disabled=false;}
 }
 function editStoreSalePayment(rows,method,last5=''){
 const selected=String(method||'').trim();
@@ -16927,7 +17079,7 @@ async function saveStoreSalePayment(event){const savedDialog=document.getElement
 event.preventDefault();const form=event.currentTarget,button=form.querySelector('[type=submit]');button.disabled=true;
 const rows=document.getElementById('editStoreSaleRows').value.split(',').map(Number),method=document.getElementById('editStoreSaleMethod').value,last5=document.getElementById('editStoreSaleLast5').value.trim();
 if(['寶中信','中信','LB','花LB','國泰'].includes(method)&&last5&&!/^\d{5}$/.test(last5)){alert('請輸入 5 碼後五碼');button.disabled=false;return;}
-try{await apiBackground('updateStoreSalePayment',{rows:JSON.stringify(rows),method,last5});savedDialog?.remove();storeSalesData=await api('storeSales');storeSalesLoadedAt=Date.now();drawStoreSales();}catch(error){console.error('付款資料更新失敗：'+error.message);button.disabled=false;}
+try{const result=await apiBackground('updateStoreSalePayment',{rows:JSON.stringify(rows),method,last5});savedDialog?.remove();if(!await storeSalesAfterWrite(result))return;drawStoreSales();}catch(error){console.error('付款資料更新失敗：'+error.message);button.disabled=false;}
 }
 function formatStoreSalesDate(date){
 const match=String(date||'').match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -17244,6 +17396,13 @@ function saveOnlineSessionCache(savedAt=Date.now(),rows=onlineRows){try{const pa
 // Resolve whitespace-only order headings against the official catalogue without
 // modifying customer order fields, write keys, or deliberately spaced titles.
 let onlineOfficialLaunchGroups=null,onlineOfficialLaunchPromise=null,onlineOfficialLaunchAt=0,onlineSelectedGroupId='';
+let onlineOfficialLaunchVersion='',onlineOfficialLaunchAuth='';
+// Reuse a page between searches only while its server revision is known and push is healthy.
+function onlineKnownVersion(page){
+ const version=backendSyncPageVersions.get(page);
+ if(!version||!navigator.onLine||document.hidden||backendSyncNeedsRevision||backendSyncRunning||!backendPushClient?.status().connected)return '';
+ return JSON.stringify([version,backendSyncLegacyRevision,backendSyncPageEpochs.get(page)||0]);
+}
 const onlineGroupWhitespaceKey=value=>String(value??'').normalize('NFKC').toLowerCase().replace(/\s+/gu,'');
 function makeOnlineOfficialLaunchIndex(groups){
  const byId=new Map(),byWhitespace=new Map();
@@ -17264,16 +17423,24 @@ function onlineReadOfficialLaunchCache(){
 }
 function onlineRefreshOfficialLaunchGroups(){
  onlineReadOfficialLaunchCache();
- if(onlineOfficialLaunchPromise||Date.now()-onlineOfficialLaunchAt<60000)return;
+ const version=onlineKnownVersion('launch'),age=Date.now()-onlineOfficialLaunchAt;
+ if(onlineOfficialLaunchPromise)return;
+ if(authToken===onlineOfficialLaunchAuth&&age>=0&&(version&&onlineOfficialLaunchVersion?version===onlineOfficialLaunchVersion&&age<ONLINE_CACHE_MS:age<60000))return;
  onlineOfficialLaunchAt=Date.now();
  const token=authToken;
+ onlineOfficialLaunchAuth=token;onlineOfficialLaunchVersion='';
  const statuses=['最新開團','已收單','尚未上架'];
  onlineOfficialLaunchPromise=Promise.allSettled(statuses.map(status=>api('launchList',{status,summary:true}))).then(results=>{
   if(authToken!==token)return;
   const previous=[...onlineReadOfficialLaunchCache().byId.values()];
   const groups=results.flatMap((result,i)=>result.status==='fulfilled'&&Array.isArray(result.value.groups)?result.value.groups:(launchListCache(statuses[i])||previous.filter(entry=>entry.status===statuses[i])));
   if(!groups.length)return;
-  onlineOfficialLaunchGroups=makeOnlineOfficialLaunchIndex(groups);
+  if(results.every(r=>r.status==='fulfilled'&&Array.isArray(r.value.groups)))onlineOfficialLaunchVersion=version;
+  const next=makeOnlineOfficialLaunchIndex(groups);
+  if(previous.length===next.byId.size&&previous.every(group=>{
+   const now=next.byId.get(group.id);return now?.name===group.name&&now.status===group.status;
+  }))return;
+  onlineOfficialLaunchGroups=next;
   if(document.body.dataset.page==='online'&&document.getElementById('onlineResult')&&onlineLoadedAt){
    if(backendInputFocused()||document.getElementById('appDialog'))backendDeferPaint('online');
    else refreshCargoViewKeepingScroll();
@@ -17708,7 +17875,9 @@ if(!force&&onlineLoadedAt&&Date.now()-onlineLoadedAt<ONLINE_CACHE_MS){
 }
 const request=(async()=>{
   const revision=onlineMutationRevision,epoch=backendSyncPageEpochs.get('online')||0;
-  const d=await api('online',{compact:'1',fresh:force?'1':'0'});
+  const read=backendBeginPageRead('online');
+  const d=await api('online',{compact:'1',fresh:force||backendSyncDirty.has('online')?'1':'0'});
+  if(read.auth!==authToken)return;
   if(revision!==onlineMutationRevision||epoch!==(backendSyncPageEpochs.get('online')||0)||backendSyncPageBusy('online')||pendingRestockRows.size||pendingBadgeItems.size||pendingGroupRestocks.size||onlineOrderEditPending||backendDeferRead('online',onlineRows.length>0))return;
   const headers=d.headers||[];
   const rows=d.format==='online-matrix-v1'
@@ -17718,6 +17887,7 @@ const request=(async()=>{
   onlineHeaders=headers;
   onlineLoadedAt=Date.now();
   saveOnlineSessionCache();
+  backendApplyPageRead(read,d);
   if(document.getElementById('onlineResult')){
     if(backendInputFocused())backendDeferPaint('online');else refreshCargoViewKeepingScroll();
   }
@@ -17792,15 +17962,20 @@ document
 // 搜尋沿用手動選取的類別，輸入、清除或重新整理均不重設。
 const f=document.getElementById('cargoFilter');
 if(f)onlineCargo=f.value;
+// The search button and Enter share in-flight reads. A separate tap on the tab still forces a refresh.
+const needRead=refresh&&(!onlineKnownVersion('online')||backendSyncDirty.has('online')||!onlineLoadedAt||Date.now()-onlineLoadedAt>=ONLINE_CACHE_MS);
 if(!onlineRows.length){
-await loadOnline();
+ await loadOnline(needRead&&!onlineLoadPromise);
+ refresh=false;
+}else{
+ refresh=needRead;
 }
 const entered=onlineSearchText,matched=!isFaceToFaceView?onlineResolveGroupSearch(entered):null;
-if(matched){openGroup(matched.name);if(refresh)await loadOnline(true);return;}
+if(matched){openGroup(matched.name);if(refresh)await loadOnline(!onlineLoadPromise);return;}
 onlineSelectedGroupId='';
 applyOnlineFilter();
 if(refresh){
- await loadOnline(true);
+ await loadOnline(!onlineLoadPromise);
  if(!isGroupView&&!isCustomerView&&!isStarredView&&!isFaceToFaceView&&onlineSearchText===entered){
   const found=onlineResolveGroupSearch(entered);if(found)openGroup(found.name);
  }
@@ -17959,7 +18134,23 @@ function editCargoTag(button){
  const id=button.dataset.itemId;
  if(!id||pendingBadgeItems.has(id))return;
  activeCargoPickerItemId=activeCargoPickerItemId===id?'':id;
- refreshCargoViewKeepingScroll();
+ closeOnlineCargoChoices();
+ if(!activeCargoPickerItemId)return;
+ const item=button.closest('.groupCardItem'),row=onlineRows.find(r=>String(r.itemId)===id);
+ if(!item||!row){refreshCargoViewKeepingScroll();return;}
+ button.setAttribute('aria-expanded','true');
+ item.insertAdjacentHTML('afterend','<div class="cargoChoiceRow">'+cargoChoiceMarkup(row)+'</div>');
+}
+function closeOnlineCargoChoices(savingId=''){
+ // Include unmounted cards and leave the order summary dialog's own picker alone.
+ const root=document.getElementById('onlineResult');if(!root)return;
+ const selector='.groupCardItem > .cargoTag[aria-expanded="true"]'+(savingId?',.groupCardItem > .cargoTag[data-item-id="'+savingId+'"]':'');
+ for(const badge of onlineQueryAll(selector,root)){
+  const choices=badge.parentElement.nextElementSibling;
+  if(choices?.classList.contains('cargoChoiceRow'))choices.remove();
+  badge.setAttribute('aria-expanded','false');
+  if(savingId===badge.dataset.itemId){badge.disabled=true;badge.setAttribute('aria-busy','true');}
+ }
 }
 async function chooseCargoTag(button,choice){
  const row=onlineRows.find(item=>String(item.itemId??'')===button.dataset.itemId&&Number(item.row)>=2);
@@ -18008,7 +18199,7 @@ async function saveOnlineCargoTag(row,choice,headers=onlineHeaders,onSaving){
  onlineMutationRevision++;
  try{
   onSaving?.();
-  refreshCargoViewKeepingScroll();
+  closeOnlineCargoChoices(id);
   const result=await api('setOnlineItemBadge',{row:rowNumber,type,value,_rowRefs:[{row:rowNumber,id}]});
   if(authToken!==submittedAuth)return false;
   if(result?.ok!==true||result.type!==type||result.value!==value)throw Error('伺服器未確認商品標籤已儲存，請重新整理後再試');
@@ -19148,13 +19339,39 @@ async function shipMarketPersist(entries,migrate=false){
  shipMarketApplyHistory(result.marketHistory);
  return result;
 }
-let shipMarketMigrationDone=false;
-async function shipMarketMigrateLegacy(){
- if(shipMarketMigrationDone)return;
+let shipMarketMigration=null;
+function shipMarketMigrateLegacy(){
+ const login=authToken;
+ if(shipMarketMigration?.login===login)return shipMarketMigration.promise;
+ const job={login};
+ job.promise=shipMarketMigrateBatches(login).catch(error=>{
+  if(shipMarketMigration===job)shipMarketMigration=null;
+  throw error;
+ });
+ shipMarketMigration=job;return job.promise;
+}
+async function shipMarketMigrateBatches(login){
  let legacy={};try{legacy=JSON.parse(localStorage.getItem(SHIP_MARKET_HISTORY_KEY)||'{}');}catch(_){}
  const entries=legacy&&typeof legacy==='object'&&!Array.isArray(legacy)?Object.entries(legacy).filter(([,v])=>v).map(([key])=>({key,listed:true})):[];
- for(let i=0;i<entries.length;i+=100)await shipMarketPersist(entries.slice(i,i+100),true);
- shipMarketMigrationDone=true;
+ if(!entries.length)return;
+ // No persistent account ID is exposed. Bind progress to this login, database endpoint and exact legacy data.
+ // Never persist a credential or a second copy of customer records. On older LAN browsers fall back to the original migration.
+ const progressKey=SHIP_MARKET_HISTORY_KEY+'_progress_v2';
+ let digest='',offset=0;
+ try{
+  const bytes=new TextEncoder().encode(JSON.stringify([new URL(API_URL,location.href).href,login,entries]));
+  const hash=await crypto.subtle.digest('SHA-256',bytes);
+  digest=Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,'0')).join('');
+  const saved=JSON.parse(localStorage.getItem(progressKey)||'null');
+  if(saved?.digest===digest&&Number.isInteger(saved.offset)&&saved.offset>0&&saved.offset<=entries.length&&(saved.offset===entries.length||saved.offset%100===0))offset=saved.offset;
+ }catch(_){}
+ if(login!==authToken)throw Error('登入狀態已改變，請重新整理');
+ for(let i=offset;i<entries.length;i+=100){
+  const batch=entries.slice(i,i+100);
+  await shipMarketPersist(batch,true);
+  if(login!==authToken)throw Error('登入狀態已改變，請重新整理');
+  if(digest)try{localStorage.setItem(progressKey,JSON.stringify({digest,offset:i+batch.length}));}catch(_){}
+ }
  // Existing browser records are retained for recovery; all new writes use the server.
 }
 
@@ -19279,9 +19496,9 @@ const revision=shipRevision;
 const request=(async()=>{
 try{
 await shipMarketMigrateLegacy();
-const d=await api('ship');
-if(revision!==shipRevision)return;
-shipDataCache=d;shipLoadedAt=Date.now();saveBackendSnapshot('ship',d);
+const read=backendBeginPageRead('ship'),d=await api('ship');
+if(read.auth!==authToken||revision!==shipRevision)return;
+shipDataCache=d;shipLoadedAt=Date.now();saveBackendSnapshot('ship',d);backendApplyPageRead(read,d);
 if(document.body.dataset.page==='ship')drawShip(d);
 }catch(e){
 const res=document.getElementById('shipResult');
@@ -19677,6 +19894,7 @@ function backendInputFocused(){
 function backendDeferRead(page,hasData){if(!backendInputFocused()||(!hasData&&!(document.body?.dataset.page==='online'&&page!=='online')))return false;backendSyncDirty.add(page);return true;}
 function backendDeferPaint(page){backendSyncDirty.add(page);backendSyncPendingPaint.add(page);}
 function backendSyncCanApply(page,manual=false){
+ if(page==='launch'&&launchViewRead?.ticket===launchLoad)return false;
  if(page==='launch'&&launchSupplierReturnView){
   const view=launchSupplierViewKey();
   if(view!==launchSupplierReturnView||manual)launchSupplierReturnView=null;
@@ -19707,6 +19925,21 @@ function backendSyncScrollSnapshot(){
 }
 function backendSyncRestoreScroll(saved){saved.forEach(x=>{let node=x.node.isConnected?x.node:x.id?document.getElementById(x.id):null;if(!node&&x.order)node=[...onlineQueryAll('.groupCard')].find(card=>card.querySelector('.groupCardMeta')?.dataset.rows===x.order)?.querySelector('.groupCardItems');if(!node&&x.purchase)node=[...document.querySelectorAll('.purchaseOrderCard')].find(card=>card.dataset.purchaseNumber===x.purchase)?.querySelector('.purchaseOrderContents');if(node)onlineRestoreScroll(node,x.top,x.left);});}
 const backendSyncReadVersions=new Map(),backendPageReadOrder=new Map();
+// A successful foreground load satisfies the pending read for that same page.
+// Never acknowledge a newer notification, an optimistic edit or a deferred paint.
+function backendBeginPageRead(page){
+ return {page,auth:authToken,epoch:backendSyncPageEpochs.get(page)||0,revision:backendSyncRevision,signal:backendPushSignalVersion};
+}
+function backendApplyPageRead(read,data){
+ const {page,auth,epoch}=read;
+ if(!data||auth!==authToken||document.body.dataset.page!==page||backendSyncPageBusy(page)||
+    (backendSyncPageEpochs.get(page)||0)!==epoch||backendSyncPendingPaint.has(page))return;
+ if(read.revision===backendSyncRevision&&read.signal===backendPushSignalVersion)backendSyncDirty.delete(page);
+ if(data._readRevision){
+  if(backendSyncReadVersions.size>100)backendSyncReadVersions.clear();
+  backendSyncReadVersions.set(JSON.stringify([auth,backendSyncViewKey(),epoch]),data._readRevision);
+ }
+}
 async function backendSyncRefreshCurrent(page,manual=false){
  if(document.body.dataset.page!==page||(!manual&&backendManualTabRefresh.get(page)?.navigation===backendTabNavigation)||!backendSyncCanApply(page,manual))return false;
  const epoch=backendSyncPageEpochs.get(page)||0,key=backendSyncViewKey(),navigation=backendTabNavigation,auth=authToken;
@@ -20036,6 +20269,7 @@ tab(tabName,document.getElementById('btn-'+tabName));
 backendSyncStart();void purchaseResumeSafariImport();
 }
 function showLogin(){
+launchResetReferenceReads();launchOrderBadgeGroups.clear();
 if(typeof profitLock==='function')profitLock(false);
 window.jiwuStoreOfflineMode=false;
 authToken='';
@@ -20513,19 +20747,17 @@ body[data-page="store"] .top{padding-left:48px}
    if(ticket===epoch&&recovering){delay=Math.min(delay*2,60000);schedule();}
   }
  }
+ window.jiwuHostConnectionResult=(response,data)=>{
+  if(!response.ok)return;
+  if(data?.ok===true){if(navigator.onLine)connected();else disconnected();}
+  else if(/主機離線|host offline|connector.*offline|relay.*timeout|Mac API unavailable/i.test(data?.error||''))disconnected();
+ };
  window.fetch=async function(input,options){
   const url=typeof input==='string'?input:input?.url||String(input);
   if(new URL(url,location.href).href!==new URL(API_URL,location.href).href)return nativeFetch(input,options);
   try{
    const response=await nativeFetch(input,options);
    if([502,503,504].includes(response.status))disconnected();
-   else if(response.ok){
-    try{
-     const data=await response.clone().json();
-     if(data.ok===true){if(navigator.onLine)connected();else disconnected();}
-     else if(/主機離線|host offline|connector.*offline|relay.*timeout|Mac API unavailable/i.test(data.error||''))disconnected();
-    }catch{}
-   }
    return response;
   }catch(error){if(error?.name!=='AbortError')disconnected();throw error;}
  };
@@ -21749,18 +21981,25 @@ function launchPaintCatalogReferences(group,entry){
  });
 }
 async function launchLoadCatalogReferences(group){
- if(launchIsPrizeGroup(group))return;
- const key=launchCatalogReferenceKey(group);let entry=launchCatalogReferenceCache.get(key);
- if(entry?.pending){await entry.pending;launchPaintCatalogReferences(group,entry);return;}
- if(entry&&!entry.error&&Date.now()-entry.loadedAt<30000){launchPaintCatalogReferences(group,entry);return;}
- entry={loadedAt:0};launchCatalogReferenceCache.set(key,entry);
- entry.pending=(async()=>{
-  try{
-   const [online,purchases]=await Promise.all([api('online',{compact:'0',fresh:'1'}),api('purchaseOrders')]);
-   const headers=online.headers||[];entry.headers=headers;entry.rows=online.format==='online-matrix-v1'?(online.rows||[]).map(r=>({row:r[0],data:Object.fromEntries(headers.map((h,i)=>[h,r[i+1]]))})):(online.rows||[]);entry.orders=purchases.orders||[];entry.loadedAt=Date.now();
-  }catch(error){entry.error=true;}finally{entry.pending=null;}
- })();
- await entry.pending;launchPaintCatalogReferences(group,entry);
+ if(launchIsPrizeGroup(group)||launchCurrent!==group)return;
+ const key=launchCatalogReferenceKey(group),scope=launchReferenceScope('online')+launchReferenceScope('purchaseOrders');
+ let entry=launchCatalogReferenceCache.get(key);
+ if(!entry||entry.scope!==scope||(!entry.pending&&(entry.error||Date.now()-entry.loadedAt>=30000))){
+  // Keep only the active group. The raw tables are shared while their versions match.
+  launchCatalogReferenceCache.clear();
+  entry={scope};launchCatalogReferenceCache.set(key,entry);
+  entry.pending=Promise.all([launchReadReference('online'),launchReadReference('purchaseOrders')]).then(([online,orders])=>{
+   entry.headers=online.headers;entry.rows=online.groups.get(launchOrderSummaryGroupKey(group.name))||[];
+   entry.orders=orders;entry.loadedAt=Date.now();
+  }).catch(()=>{entry.error=true;}).finally(()=>{entry.pending=null;});
+ }
+ if(entry.pending)await entry.pending;
+ if(launchCatalogReferenceCache.get(key)!==entry||!launchCurrent||launchCatalogReferenceKey(launchCurrent)!==key)return;
+ if(scope!==launchReferenceScope('online')+launchReferenceScope('purchaseOrders')){
+  if(authToken&&appStarted&&document.body.dataset.page==='launch'&&document.querySelector('.launchCatalogGrid'))void launchLoadCatalogReferences(launchCurrent);
+  return;
+ }
+ launchPaintCatalogReferences(group,entry);
 }
 function launchCatalogQuantityGroup(item,index,kind){
  const stock=kind==='stock',prizeStock=stock&&launchIsPrizeGroup(),label=stock?(prizeStock?'庫存':'現貨'):'預購',value=(stock?item.stockQuantity:item.preorderQuantity)??'',reference=!stock&&(String(value)===''||Number(value)===0);
@@ -22540,7 +22779,7 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
    let image;
    if(a.kind==='ipass'){const file=qrCrop?.blob||qrSource;if(!file||file.size>4000000)throw Error('請選 4 MB 以內的 QR 圖片');image=await imageData(file);}
    await api('paymentCardSend',{requestId,itemIds,...(selectedItemIds.length?{selectedItemIds}:{}),amount,amountKind,accountId:a.id,image,...(presentationVersion?{presentationVersion}:{})});
-   sentOrders.add(keyOf(itemIds));paintSentOrders();err.textContent='已發送';uncertain=true;void readReports();
+   sentOrders.add(keyOf(itemIds));paintSentOrders();err.textContent='已發送';uncertain=true;void readReports(true);
   }catch(e){err.textContent=e.message;if(/不確定|不要重複|未確認|連線暫時失敗/.test(e.message))uncertain=true;else requestId=nonce();}
   finally{busy=false;$('paymentCardSend').disabled=uncertain;}
  }
@@ -22648,23 +22887,47 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
    appendPendingDeposit();
   }
  }
- async function readReports(){
-  if(sentAuth!==authToken){sentAuth=authToken;sentOrders.clear();reportCache.clear();paintReports();paintSentOrders();}
-  if(pending||document.body.dataset.page!=='online'||!authToken)return;
+ const reportPeriod=30000;
+ let reportStamp='',reportDue=0,reportQueued=false,reportForced=false;
+ function checkReportAuth(){
+  if(sentAuth===authToken)return;
+  sentAuth=authToken;sentOrders.clear();reportCache.clear();reportStamp='';reportDue=0;
+ }
+ function scheduleReports(delay){
+  clearTimeout(observeTimer);observeTimer=null;
+  if(!document.hidden&&document.body.dataset.page==='online'&&authToken)
+   observeTimer=setTimeout(()=>void readReports(),delay);
+ }
+ async function readReports(force=false){
+  clearTimeout(observeTimer);observeTimer=null;
+  checkReportAuth();
+  if(document.hidden||document.body.dataset.page!=='online'||!authToken)return;
+  if(pending){reportQueued=true;reportForced=reportForced||force;return;}
   const visibles=[...document.querySelectorAll('[data-payment-report]')].filter(e=>e.getClientRects().length||e.closest('.groupCard')?.getClientRects().length);
   const itemIds=[...new Set(visibles.flatMap(e=>refs(e.dataset.paymentReport)))].slice(0,600);
-  if(!itemIds.length)return;
+  if(!itemIds.length){scheduleReports(reportPeriod);return;}
+  const token=authToken,stamp=JSON.stringify([keyOf(itemIds),backendSyncPageVersions.get('online'),backendSyncLegacyRevision]);
+  const now=performance.now();
+  if(!force&&stamp===reportStamp&&now<reportDue){scheduleReports(reportDue-now);return;}
   pending=true;
   try{
    const data=await api('paymentCardStatus',{itemIds}),next=new Map();
+   if(token!==authToken)return;
    for(const c of data.cards){const k=keyOf(c.order_item_ids||[]);if(c.send_state==='sent')sentOrders.add(k);if(c.reported_at){if(!next.has(k))next.set(k,[]);next.get(k).push(c);}}
+   reportStamp=stamp;reportDue=now+reportPeriod;
    reportCache=next;paintReports();paintSentOrders();
-  }catch{ /* Existing online workflow can operate if the payment service is unavailable. */ }
-  finally{pending=false;}
+  }catch{reportStamp='';reportDue=0;}
+  finally{
+   pending=false;
+   const queued=reportQueued,forced=reportForced;reportQueued=reportForced=false;
+   if(queued)void readReports(forced);
+   else if(observeTimer==null)scheduleReports(reportDue?Math.max(1000,reportDue-performance.now()):reportPeriod);
+  }
  }
  document.addEventListener('click',e=>{const b=e.target.closest?.('[data-payment-items]');if(b){e.preventDefault();void openCard(b);}});
- window.jiwuPaymentCardRender=()=>{init();paintReports();paintSentOrders();clearTimeout(observeTimer);observeTimer=setTimeout(readReports,400);};
- setInterval(()=>{if(!document.hidden)void readReports();},30000);
+ window.jiwuPaymentCardRender=()=>{init();checkReportAuth();paintReports();paintSentOrders();scheduleReports(reportDue?Math.max(0,Math.min(400,reportDue-performance.now())):400);};
+ window.jiwuRefreshPaymentCards=()=>void readReports(true);
+ document.addEventListener('visibilitychange',()=>scheduleReports(0));
 })();
 
 </script>
