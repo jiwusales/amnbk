@@ -962,6 +962,7 @@ button.inventoryScanProduct::after{content:'›';font-size:22px;color:#999}
 .inventoryCard .inventoryOrderInput{position:absolute;top:3px;right:3px;z-index:4;box-sizing:border-box;min-width:0;width:24.3px;height:21.6px;padding:0 .9px;border:1px solid #e5d9cf;border-radius:50%;background:rgba(255,255,255,.95);color:var(--main);font-size:9px!important;line-height:19.6px;font-variant-numeric:tabular-nums;text-align:center;appearance:textfield;-moz-appearance:textfield}.inventoryOrderInput::-webkit-inner-spin-button,.inventoryOrderInput::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
 .inventoryCard.stockZero{border-color:#d8d8d8}.inventoryCard.stockOne{border-color:#E78790}.inventoryCard.stockAvailable{border-color:#f4c978}.inventoryCard.nonstockAvailable{border-color:#78aaa5}.inventoryCard.relisted{border-color:#B1DEC1;box-shadow:0 0 7px rgba(177,222,193,.7)}
 .inventoryGrid.isSavingOrder{pointer-events:none;opacity:.72}
+.inventoryOrderInput:not(:disabled){touch-action:none;-webkit-touch-callout:none;cursor:grab}.inventoryOrderInput:not(:disabled):focus{cursor:text}.inventoryRankDragging{opacity:.55}.inventoryRankDropTarget{outline:2px solid #617aa6;outline-offset:-1px}
 .inventoryCard.isUnavailable{border-color:#ddd}
 .inventoryCard.isUnavailable :is(.inventoryImageWrap,.inventoryInfo>:not(.inventoryLinks),.inventoryAvailability){filter:grayscale(1);opacity:.58}
 .inventoryImageWrap{width:100%;height:auto;min-height:0;flex:1 1 0;display:flex;align-items:center;justify-content:center;overflow:hidden}
@@ -9928,7 +9929,7 @@ function launchAllMove(from,to,keepControls=false,catalog=null){
 function launchProductOrderInput(p,index,position=null){
  const order=(position??index)+1;
  const hold=position!==null&&['尚未上架','最新開團'].includes(launchCurrent?.status);
- const handle=hold?' data-launch-order-hold title="長按拖曳排序；點一下可輸入排序，最後按 SAVE 儲存"':' title="點擊後直接輸入第幾位，按 Enter 或離開欄位套用，最後按 SAVE 一起儲存"';
+ const handle=hold?' data-launch-order-hold title="'+(launchCurrent.status==='最新開團'?'拖曳數字排序':'長按拖曳排序')+'；點一下可輸入排序，最後按 SAVE 儲存"':' title="點擊後直接輸入第幾位，按 Enter 或離開欄位套用，最後按 SAVE 一起儲存"';
 
  return `<input class="launchOrderInput" type="text" inputmode="numeric" pattern="[0-9]*" aria-label="${esc(launchDisplayName(p))} 排序" ${handle} value="${order}" onfocus="this.value=''" onblur="launchCommitProductOrder(${index},this,${position===null?'null':position})" onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}else if(event.key==='Escape'){event.preventDefault();this.value='';this.blur();}">`;
 }
@@ -16417,7 +16418,7 @@ const linkMarkup=`<div class="inventoryLinks inventoryCardActions"><button type=
 const noteMarkup=note&&!/^https?:\/\//i.test(note)?`<div class="inventoryNote" title="${esc(note)}">${esc(note)}</div>`:'';
 const codeMarkup=code?`<button type="button" class="inventoryCode inventoryCodeButton" data-code="${esc(code)}" title="點擊複製貨號" aria-label="複製貨號 ${esc(code)}" onclick="event.stopPropagation();copyInventoryCode(this.dataset.code)">${esc(code)}</button>`:'<div class="inventoryCode"></div>';
 const apparelName=group?`<button type="button" class="inventoryName inventoryApparelCardName" onclick="openInventoryEditDialog(${Number(item.row)})">${launchCardNameHtml(displayName)}</button>`:'';
-return {key:group?'group:'+group.key:'item:'+String(item.itemId??item.row),html:`<article class="inventoryCard${group?' inventoryApparelCatalogCard':''} ${borderClass} ${unavailable?'isUnavailable':''}" data-row="${Number(item.row)}" data-inventory-draft="${isDraft?'true':'false'}">${isDraft?'<span class="inventoryDraftBadge" title="調整排序後按儲存並上架">草稿</span>':''}${availabilityMark?`<button class="inventoryAvailability" ${inventoryStatusCheckingRows.has(Number(item.row))||!canCheck?'disabled':''} title="${!canCheck?'現貨多於 1 件，不需檢查':inventoryStatusCheckingRows.has(Number(item.row))?'更新中，保留上次貨況':esc(item.inventoryAvailabilityDetail||'點擊更新商品網址狀態')}" onclick="checkInventoryUrl(${Number(item.row)})">${availabilityMark}</button>`:''}${temporarilyShown.has(item)?'':isDraft?`<input class="inventoryOrderInput" type="text" inputmode="numeric" autocomplete="off" min="1" max="${inventoryRankedRows.length+Number(position===undefined)}" step="1" value="${position??''}" aria-label="${esc(name)} 排序" title="可輸入草稿排序，完成後按儲存並上架" onchange="setInventoryOrderPosition(${Number(item.row)},this)" onkeydown="if(event.key==='Enter'&&!event.isComposing&&event.keyCode!==229){event.preventDefault();this.blur();}">`:needsOtherChannel?`<input class="inventoryOrderInput" value="${originalPositions.get(item)}" aria-label="${esc(name)} 原排序" title="待檢查其他通路，保留原排序" disabled>`:inventoryIsPinned(item)?'':`<input class="inventoryOrderInput" type="text" inputmode="numeric" autocomplete="off" min="1" max="${inventoryRankedRows.length}" step="1" value="${position}" aria-label="${esc(name)} 排序" title="輸入排序後按 SAVE 儲存" onchange="setInventoryOrderPosition(${Number(item.row)},this)" onkeydown="if(event.key==='Enter'&&!event.isComposing&&event.keyCode!==229){event.preventDefault();this.blur();}">`}<div class="inventoryImageWrap">${imageMarkup}</div><div class="inventoryInfo">${apparelName||`<div class="inventoryName${showRole?' inventoryNameWithRole':''}">${launchCardNameHtml(displayName)}</div>`}${group?'':codeMarkup}<div class="inventoryPrices">${pricesMarkup}</div>${inventoryApparelCardSizes(item,group,variants)}<div class="inventoryStockLine"${mermaid?' data-inventory-preorder':''}><span class="inventoryStockGroup"><button class="inventoryStockButton inventoryStockLabel" onclick="beginInventoryStockEdit(${Number(item.row)},this)" title="點擊修改庫存" aria-label="庫存"><span class="inventoryCountFull">庫存</span><span class="inventoryCountShort" aria-hidden="true">庫</span></button><button class="inventoryStockButton" onclick="beginInventoryStockEdit(${Number(item.row)},this)" title="點擊修改庫存">${esc(stock==null?'':stock)}</button></span><span class="inventoryCountSeparator" aria-hidden="true">｜</span><span class="inventoryStockGroup"><button class="inventoryStockButton inventoryStockLabel" onclick="${secondEdit}(${Number(item.row)},this)" title="${secondTitle}">${mermaid?secondLabel:'<span class="inventoryCountFull">店面</span><span class="inventoryCountShort" aria-hidden="true">店</span>'}</button><button class="inventoryStockButton" onclick="${secondEdit}(${Number(item.row)},this)" title="${secondTitle}"><b>${esc(secondQuantity)}</b></button></span>${mermaid?'':`<span class="inventoryCountSeparator" aria-hidden="true">｜</span><span class="inventoryStockGroup" aria-label="預訂 ${Number(nonstock)}"><span class="inventoryStockLabel"><span class="inventoryCountFull">預訂</span><span class="inventoryCountShort" aria-hidden="true">訂</span></span><b>${Number(nonstock)}</b></span>`}</div>${group?codeMarkup:''}${linkMarkup}${noteMarkup}</div></article>`};
+return {key:group?'group:'+group.key:'item:'+String(item.itemId??item.row),html:`<article class="inventoryCard${group?' inventoryApparelCatalogCard':''} ${borderClass} ${unavailable?'isUnavailable':''}" data-row="${Number(item.row)}" data-inventory-draft="${isDraft?'true':'false'}">${isDraft?'<span class="inventoryDraftBadge" title="調整排序後按儲存並上架">草稿</span>':''}${availabilityMark?`<button class="inventoryAvailability" ${inventoryStatusCheckingRows.has(Number(item.row))||!canCheck?'disabled':''} title="${!canCheck?'現貨多於 1 件，不需檢查':inventoryStatusCheckingRows.has(Number(item.row))?'更新中，保留上次貨況':esc(item.inventoryAvailabilityDetail||'點擊更新商品網址狀態')}" onclick="checkInventoryUrl(${Number(item.row)})">${availabilityMark}</button>`:''}${temporarilyShown.has(item)?'':isDraft?`<input class="inventoryOrderInput" type="text" inputmode="numeric" autocomplete="off" min="1" max="${inventoryRankedRows.length+Number(position===undefined)}" step="1" value="${position??''}" aria-label="${esc(name)} 排序" title="拖曳數字或點擊輸入草稿排序，完成後按儲存並上架" onpointerdown="inventoryOrderPointer(event,${Number(item.row)})" onfocus="this.value=''" onblur="setInventoryOrderPosition(${Number(item.row)},this)" onkeydown="if(event.key==='Escape'){event.preventDefault();this.value=this.defaultValue;this.blur();}else if(event.key==='Enter'&&!event.isComposing&&event.keyCode!==229){event.preventDefault();this.blur();}">`:needsOtherChannel?`<input class="inventoryOrderInput" value="${originalPositions.get(item)}" aria-label="${esc(name)} 原排序" title="待檢查其他通路，保留原排序" disabled>`:inventoryIsPinned(item)?'':`<input class="inventoryOrderInput" type="text" inputmode="numeric" autocomplete="off" min="1" max="${inventoryRankedRows.length}" step="1" value="${position}" aria-label="${esc(name)} 排序" title="拖曳數字或點擊輸入排序，最後按 SAVE 儲存" onpointerdown="inventoryOrderPointer(event,${Number(item.row)})" onfocus="this.value=''" onblur="setInventoryOrderPosition(${Number(item.row)},this)" onkeydown="if(event.key==='Escape'){event.preventDefault();this.value=this.defaultValue;this.blur();}else if(event.key==='Enter'&&!event.isComposing&&event.keyCode!==229){event.preventDefault();this.blur();}">`}<div class="inventoryImageWrap">${imageMarkup}</div><div class="inventoryInfo">${apparelName||`<div class="inventoryName${showRole?' inventoryNameWithRole':''}">${launchCardNameHtml(displayName)}</div>`}${group?'':codeMarkup}<div class="inventoryPrices">${pricesMarkup}</div>${inventoryApparelCardSizes(item,group,variants)}<div class="inventoryStockLine"${mermaid?' data-inventory-preorder':''}><span class="inventoryStockGroup"><button class="inventoryStockButton inventoryStockLabel" onclick="beginInventoryStockEdit(${Number(item.row)},this)" title="點擊修改庫存" aria-label="庫存"><span class="inventoryCountFull">庫存</span><span class="inventoryCountShort" aria-hidden="true">庫</span></button><button class="inventoryStockButton" onclick="beginInventoryStockEdit(${Number(item.row)},this)" title="點擊修改庫存">${esc(stock==null?'':stock)}</button></span><span class="inventoryCountSeparator" aria-hidden="true">｜</span><span class="inventoryStockGroup"><button class="inventoryStockButton inventoryStockLabel" onclick="${secondEdit}(${Number(item.row)},this)" title="${secondTitle}">${mermaid?secondLabel:'<span class="inventoryCountFull">店面</span><span class="inventoryCountShort" aria-hidden="true">店</span>'}</button><button class="inventoryStockButton" onclick="${secondEdit}(${Number(item.row)},this)" title="${secondTitle}"><b>${esc(secondQuantity)}</b></button></span>${mermaid?'':`<span class="inventoryCountSeparator" aria-hidden="true">｜</span><span class="inventoryStockGroup" aria-label="預訂 ${Number(nonstock)}"><span class="inventoryStockLabel"><span class="inventoryCountFull">預訂</span><span class="inventoryCountShort" aria-hidden="true">訂</span></span><b>${Number(nonstock)}</b></span>`}</div>${group?codeMarkup:''}${linkMarkup}${noteMarkup}</div></article>`};
 });
 inventoryRenderStableCards(grid,cards);
 resizeInventoryCards();
@@ -16480,6 +16481,95 @@ clearTimeout(inventoryResizeTimer);
 inventoryResizeTimer=setTimeout(resizeInventoryCards,80);
 });
 let inventoryDisplayedRows=[],inventoryRankedRows=[];
+
+// Number fields are the only grip. A short press edits, a small movement
+// starts drag immediately (no timer); inventory still stages the same rank edit.
+let inventoryOrderGesture=null;
+function inventoryOrderPointer(event,row){
+ const input=event.currentTarget,card=input.closest('.inventoryCard'),grid=card?.closest('#inventoryGrid');
+ const source=inventoryDisplayedRows.find(item=>Number(item.row)===Number(row));
+ if(!grid||!source||inventoryOrderSaving||inventoryOrderGesture||input.disabled||event.button!==0||!event.isPrimary)return;
+ event.preventDefault();event.stopPropagation();
+ const id=event.pointerId,startX=event.clientX,startY=event.clientY;
+ let x=startX,y=startY,dragging=false,done=false,frame=0,target=null,targetPosition=0,marks=null;
+ const originalRank=inventoryRankedRows.indexOf(source);
+ const alive=()=>input.isConnected&&card.isConnected&&grid.isConnected&&document.body.dataset.page==='inventory'&&inventoryDisplayedRows.includes(source)&&Number(card.dataset.row)===Number(row)&&!inventoryOrderSaving;
+ const ranks=new Map(inventoryRankedRows.map((item,i)=>[Number(item.row),i+1]));
+ const validTarget=node=>node&&node!==card&&ranks.has(Number(node.dataset.row))&&node.querySelector('.inventoryOrderInput:not(:disabled)');
+ const mark=node=>{if(marks!==node){marks?.classList.remove('inventoryRankDropTarget');node?.classList.add('inventoryRankDropTarget');marks=node;}};
+ const clear=()=>mark(null);
+ function locate(){
+  target=null;targetPosition=0;
+  const box=grid.getBoundingClientRect();
+  if(x<box.left-12||x>box.right+12||y<box.top-12||y>box.bottom+12){clear();return;}
+  const hit=document.elementFromPoint(x,y)?.closest('#inventoryGrid > .inventoryCard');
+  if(hit){
+   if(!validTarget(hit)){clear();return;}
+   target=hit;
+  }else{
+   // Usually the pointer is on an actual card. Probe only nearby grid gaps,
+   // never calculate thousands of card rectangles on every mouse movement.
+   for(const [dx,dy] of [[-8,0],[8,0],[0,-8],[0,8],[-8,-8],[8,8]]){
+    const node=document.elementFromPoint(x+dx,y+dy)?.closest('#inventoryGrid > .inventoryCard');
+    if(validTarget(node)){target=node;break;}
+   }
+  }
+  if(!target){clear();return;}
+  targetPosition=ranks.get(Number(target.dataset.row))||0;
+  // A not-yet-positioned draft may also be dropped after the last ranked item.
+  if(originalRank<0&&targetPosition===inventoryRankedRows.length){
+   const rect=target.getBoundingClientRect();
+   if(y>rect.bottom-rect.height*.22||x>rect.right-rect.width*.22)targetPosition++;
+  }
+  mark(targetPosition>0?target:null);
+ }
+ function tick(){
+  if(!alive()){finish(true);return;}
+  const box=grid.getBoundingClientRect();
+  const before=grid.scrollTop;
+  if(y<box.top+48)grid.scrollTop-=12;else if(y>box.bottom-48)grid.scrollTop+=12;
+  if(grid.scrollTop!==before)locate();frame=requestAnimationFrame(tick);
+ }
+ function move(ev){
+  if(ev.pointerId!==id)return;
+  x=ev.clientX;y=ev.clientY;
+  if(!dragging&&Math.hypot(x-startX,y-startY)>5){
+   if(!alive()){finish(true);return;}
+   const active=document.activeElement;
+   // A drag from a previously focused number supersedes its uncommitted input.
+   if(active===input)input.value=input.defaultValue;
+   active?.blur();
+   if(!alive()){finish(true);return;}
+   dragging=true;card.classList.add('inventoryRankDragging');
+   frame=requestAnimationFrame(tick);
+  }
+  if(dragging){ev.preventDefault();locate();}
+ }
+ function finish(cancel){
+  if(done)return;done=true;inventoryOrderGesture=null;cancelAnimationFrame(frame);
+  document.removeEventListener('pointermove',move,true);document.removeEventListener('pointerup',up,true);document.removeEventListener('pointercancel',abort,true);document.removeEventListener('contextmenu',context,true);window.removeEventListener('blur',windowBlur);
+  const valid=alive();
+  if(dragging&&valid&&!cancel)locate();
+  card.classList.remove('inventoryRankDragging');clear();
+  if(cancel||!valid)return;
+  if(!dragging){input.focus({preventScroll:true});return;}
+  if(target?.isConnected&&targetPosition>0){
+   const currentTarget=inventoryRankedRows.findIndex(item=>Number(item.row)===Number(target.dataset.row))+1;
+   // Never apply an index from a superseded filter, refresh, or row order.
+   if(inventoryRankedRows.indexOf(source)!==originalRank||currentTarget!==ranks.get(Number(target.dataset.row)))return;
+   if(targetPosition!==currentTarget&&!(originalRank<0&&targetPosition===currentTarget+1&&currentTarget===inventoryRankedRows.length))return;
+   input.value=String(targetPosition);setInventoryOrderPosition(row,input);
+  }
+ }
+ const up=ev=>{if(ev.pointerId===id){x=ev.clientX;y=ev.clientY;finish(false);}};
+ const abort=ev=>{if(ev.pointerId===id)finish(true);};
+ const context=ev=>{if(ev.target===input)ev.preventDefault();},windowBlur=()=>finish(true);
+ inventoryOrderGesture=finish;
+ document.addEventListener('pointermove',move,{capture:true,passive:false});
+ document.addEventListener('pointerup',up,true);document.addEventListener('pointercancel',abort,true);
+ document.addEventListener('contextmenu',context,true);window.addEventListener('blur',windowBlur);
+}
+
 function setInventoryOrderPosition(row,input){
 const item=inventoryDisplayedRows.find(item=>Number(item.row)===Number(row));if(!item)return;
 const current=inventoryRankedRows.indexOf(item),unranked=current<0;
@@ -20186,7 +20276,7 @@ function backendSyncCanApply(page,manual=false){
  if(active?.id==='customerSearch'&&active.value.trim()!==onlineSearchText)return false;
  if(page==='purchase'&&(purchaseBusy||purchaseLoadPromise||purchaseQueueRunning||purchaseEditQueue.size||purchaseCheckRunning||purchaseCheckJobs.length||purchaseRegistrationQueue.size))return false;
  if(page==='online'&&(onlineLoadPromise||onlineOrderEditPending||onlineEditWorkerRunning||pendingRestockRows.size||pendingFaceRows.size||pendingBadgeItems.size||pendingGroupRestocks.size||pendingReconcileRows.size||activeCargoPickerItemId||onlineQueryAll('.shipCheck:checked,.restockPurchaseCheck:checked').length))return false;
- if(page==='inventory'&&(inventoryLoadPromise||inventoryProductSaves.size||inventoryOrderSaving||inventoryStatusCheckingRows.size||inventoryComposing))return false;
+ if(page==='inventory'&&(inventoryLoadPromise||inventoryProductSaves.size||inventoryOrderSaving||inventoryOrderGesture||inventoryStatusCheckingRows.size||inventoryComposing))return false;
  if(page==='ship'&&(shipPendingWrites||shipLoadPromise))return false;
  if(page==='store'&&(storeSalesPromise||cartPendingWrites||cartUnsaved||cartOperationBusy))return false;
  if(page==='launch'&&(launchBusy||launchHasUnsentChanges()||launchPendingSaves||launchWorkDirty||document.querySelector('.launchDragging')))return false;
@@ -22192,20 +22282,22 @@ function launchCatalogHoldOrder(e,index){
  const card=e.currentTarget,handle=e.target.closest('[data-launch-order-hold]'),source=launchCurrent;
  if(!handle||e.button!==0||!e.isPrimary||launchBusy||launchHoldSort||card.closest('.isNameEditMode'))return;
  e.preventDefault();
- const id=e.pointerId,x=e.clientX,y=e.clientY;let drag=null,movedBefore=false,movedAfter=false,finished=false;
+ const id=e.pointerId,x=e.clientX,y=e.clientY,instant=source.status==='最新開團';let drag=null,movedBefore=false,movedAfter=false,finished=false;
  const stillHere=()=>launchCurrent===source&&card.isConnected&&handle.isConnected&&Number(card.dataset.launchCatalogPosition)===index;
- const timer=setTimeout(()=>{
+ const start=()=>{
   if(!stillHere()||launchBusy||card.closest('.isNameEditMode'))return finish(true);
-  if(document.activeElement!==handle)document.activeElement?.blur();
+  if(document.activeElement===handle&&instant){handle.value=String(index+1);handle.blur();}
+  else if(document.activeElement!==handle)document.activeElement?.blur();
   if(!stillHere())return finish(true);
   drag=launchCatalogDragSession(card,index,x,y);
- },280);
+ };
+ const timer=instant?null:setTimeout(start,280);
  const context=ev=>{if(ev.target===handle)ev.preventDefault();};
  const move=ev=>{
   if(ev.pointerId!==id)return;
   const delta=Math.hypot(ev.clientX-x,ev.clientY-y);
-  if(!drag&&delta>8){movedBefore=true;clearTimeout(timer);}
-  if(drag){movedAfter||=delta>8;ev.preventDefault();drag.move(ev.clientX,ev.clientY);}
+  if(!drag&&delta>(instant?5:8)){if(instant)start();else{movedBefore=true;clearTimeout(timer);}}
+  if(drag){movedAfter||=delta>(instant?5:8);ev.preventDefault();drag.move(ev.clientX,ev.clientY);}
  };
  const up=ev=>{if(ev.pointerId===id)finish(false);},abort=ev=>{if(ev.pointerId===id)finish(true);},windowBlur=()=>finish(true);
  function finish(cancel){
