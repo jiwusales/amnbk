@@ -17390,8 +17390,15 @@ console.error('結帳尚未確認，商品已保留：'+e.message);
 /* =========================================================
    線上
 ========================================================= */
-function restoreOnlineSessionCache(){if(onlineLoadedAt)return;try{const cached=JSON.parse(sessionStorage.getItem(ONLINE_SESSION_CACHE_KEY)||localStorage.getItem(ONLINE_SESSION_CACHE_KEY)||'null');if(!cached||!Array.isArray(cached.rows)||!Array.isArray(cached.headers))return;onlineRows=cached.rows;onlineHeaders=cached.headers;onlineLoadedAt=Number(cached.savedAt)||0;}catch(_){}}
-function saveOnlineSessionCache(savedAt=Date.now(),rows=onlineRows){try{const payload=JSON.stringify({savedAt,headers:onlineHeaders,rows});sessionStorage.setItem(ONLINE_SESSION_CACHE_KEY,payload);localStorage.setItem(ONLINE_SESSION_CACHE_KEY,payload);}catch(_){}}
+function restoreOnlineSessionCache(){if(onlineLoadedAt)return;try{const cached=JSON.parse(sessionStorage.getItem(ONLINE_SESSION_CACHE_KEY)||localStorage.getItem(ONLINE_SESSION_CACHE_KEY)||'null');if(!cached||!Array.isArray(cached.rows)||!Array.isArray(cached.headers))return;rememberOrderSnapshot(null);onlineRows=cached.rows;onlineHeaders=cached.headers;onlineLoadedAt=Number(cached.savedAt)||0;}catch(_){}}
+function saveOnlineSessionCache(savedAt=Date.now(),rows=onlineRows){
+ let payload;
+ try{payload=JSON.stringify({savedAt,headers:onlineHeaders,rows});}catch(_){return;}
+ for(const name of ['sessionStorage','localStorage']){
+  try{window[name].setItem(ONLINE_SESSION_CACHE_KEY,payload);}
+  catch(_){try{window[name].removeItem(ONLINE_SESSION_CACHE_KEY);}catch(_){}}
+ }
+}
 // Resolve whitespace-only order headings against the official catalogue without
 // modifying customer order fields, write keys, or deliberately spaced titles.
 let onlineOfficialLaunchGroups=null,onlineOfficialLaunchPromise=null,onlineOfficialLaunchAt=0,onlineSelectedGroupId='';
@@ -17769,6 +17776,90 @@ onlineRows=onlineEditQueue.reduce(applyOnlineEditJob,structuredClone(onlineEditB
 refreshCargoViewKeepingScroll();
 }
 let onlineEditWorkerRunning=false;
+// The cursor belongs to the rows actually displayed on this device, never to
+// a push notification, browser storage timestamp or unconfirmed local edit.
+let onlineOrderCursor=null;
+function rememberOrderSnapshot(data){
+ onlineOrderCursor=Number.isSafeInteger(data?.orderVersion)&&data.orderVersion>=0&&typeof data.orderScope==='string'&&data.orderScope
+  ?{orderVersion:data.orderVersion,orderScope:data.orderScope,auth:authToken}:null;
+}
+function orderSyncParams(incremental=true){
+ const c=onlineOrderCursor;
+ return incremental&&c&&c.auth===authToken?{orderSync:'v1',orderVersion:c.orderVersion,orderScope:c.orderScope}:{orderSync:'v1'};
+}
+function applyOrderChanges(base,data,cursor=onlineOrderCursor){
+ if(!cursor||cursor!==onlineOrderCursor||cursor.auth!==authToken||cursor.orderScope!==data.orderScope||
+    !Array.isArray(data.orderChanges)||!data.orderChanges.length||data.orderChanges.length>12)return null;
+ let version=cursor.orderVersion,rows=base;
+ for(const patch of data.orderChanges){
+  if(patch?.base!==version||patch.version!==version+1||patch.count!==rows.length||
+     !Array.isArray(patch.deleted)||!patch.deleted.length||!Array.isArray(patch.rows))return null;
+  const operations=new Map();
+  for(const [items,remove] of [[patch.deleted,true],[patch.rows,false]])for(const item of items){
+   const id=String(remove?item?.id:item?.itemId);
+   if(!/^[1-9][0-9]*$/.test(id)||operations.has(id)||!Number.isSafeInteger(item.row)||item.row<2||
+      (!remove&&(!item.data||typeof item.data!=='object'||!onlineHeaders.every(h=>Object.hasOwn(item.data,h)))))return null;
+   operations.set(id,{item,remove});
+  }
+  const next=[],seen=new Set();
+  for(const row of rows){
+   const id=String(row.itemId),op=operations.get(id);
+   if(!op){next.push(row);continue;}
+   if(seen.has(id)||op.item.row!==Number(row.row))return null;
+   seen.add(id);
+   if(!op.remove)next.push({...op.item,editKey:row.editKey});
+  }
+  if(seen.size!==operations.size||next.length!==rows.length-patch.deleted.length)return null;
+  rows=next;version=patch.version;
+ }
+ return version===data.orderVersion?rows:null;
+}
+async function readOnlineSnapshot(params,incremental=true,fromSync=null){
+ const cursor=onlineOrderCursor;
+ const data=(incremental&&fromSync)||await api('online',{...params,...orderSyncParams(incremental)});
+ if(data.orderChanges){
+  const rows=applyOrderChanges(onlineRows,data,cursor);
+  if(rows)return {...data,headers:onlineHeaders,rows};
+ }else if(!data.notModified||!data.orderScope||
+   (cursor&&cursor===onlineOrderCursor&&cursor.orderVersion===data.orderVersion&&cursor.orderScope===data.orderScope))return data;
+ // A missing or stale base can only be repaired by a complete read.
+ return api('online',{compact:'1',fresh:'1',orderSync:'v1'});
+}
+async function commitOnlineRemoval(result,requestCursor){
+ const rows=applyOrderChanges(onlineEditBase,result,requestCursor);
+ if(rows&&!result.orderReplay){
+  onlineEditBase=rows;rememberOrderSnapshot(result);return;
+ }
+ // A different writer may have committed between the original screen and
+ // this write. Reconcile by stable id before releasing the next queued job.
+ const prior=new Map(onlineEditBase.map(row=>[String(row.itemId),row.editKey]));
+ rememberOrderSnapshot(null);
+ try{
+  const confirmed=await api('online',{compact:'0',fresh:'1',orderSync:'v1'});
+  if(!Array.isArray(confirmed.rows)||!Array.isArray(confirmed.headers)||requestCursor?.auth!==authToken)throw Error('refresh');
+  const current=confirmed.rows.map(row=>({...row,editKey:prior.get(String(row.itemId))||'edit-'+(++onlineEditKey)}));
+  const present=new Set(current.map(row=>String(row.itemId)));
+  const additions=onlineEditBase.filter(row=>row.itemId&&!prior.has(String(row.itemId))&&!present.has(String(row.itemId)));
+  onlineEditBase=current.concat(additions);onlineHeaders=confirmed.headers;
+  if(!additions.length)rememberOrderSnapshot(confirmed);
+  return;
+ }catch(_){
+  if(requestCursor?.auth!==authToken)return;
+  // A failed refresh cannot undo a committed deletion. Keep confirmed sibling
+  // values visible, expire the cache, and retry via the regular sync path.
+  const deleted=new Set(),updated=new Map();
+  for(const change of result.orderChanges){
+   for(const r of change.deleted||[])deleted.add(String(r.id));
+   for(const r of change.rows||[])updated.set(String(r.itemId),r);
+  }
+  onlineEditBase=onlineEditBase.filter(r=>!deleted.has(String(r.itemId))).map(r=>{
+   const update=updated.get(String(r.itemId));
+   return update?{...update,row:r.row,editKey:r.editKey}:r;
+  });
+  backendSyncDirty.add('online');
+  backendSyncPageEpochs.set('online',(backendSyncPageEpochs.get('online')||0)+1);
+ }
+}
 function applyOnlineDelta(base,delta){
  const changed=new Map(delta.rows.map(row=>[String(row.itemId),row]));
  return {headers:delta.headers,rows:base.map(row=>{const update=changed.get(String(row.itemId));return update?{...row,...update,data:{...row.data,...update.data},editKey:row.editKey}:row;})};
@@ -17796,6 +17887,7 @@ function refreshAfterOnlineRemoval(deletedShipItems){
 }
 async function processOnlineEditQueue(){
 if(onlineEditWorkerRunning)return;onlineEditWorkerRunning=true;
+const queueAuth=authToken;
 try{while(onlineEditQueue.length){
 const job=onlineEditQueue[0];
 const actionLabel=job.restockOnly?'刪除補貨登記':job.delete?'刪除訂單':'儲存訂單';
@@ -17807,27 +17899,49 @@ const rows=selected.map(row=>Number(row.row));
 if(job.restockOnly&&(selected.length!==1||String(selected[0].itemId??'')!==job.restockOnly||!isRestockRow(selected[0])||!Number.isInteger(rows[0])||rows[0]<2))throw new Error('補貨登記資料已變動');
 const items=job.items.map(item=>({...item,row:onlineEditBase.find(row=>row.editKey===item.key)?.row||0}));
 const knownIdsBeforeSave=new Set(onlineEditBase.map(row=>String(row.itemId??'')));
-const result=await launchPost(job.delete?'deleteOnlineOrder':'editOnlineOrder',{rows:JSON.stringify(rows),...(job.restockOnly?{_rowRefs:[{row:rows[0],id:job.restockOnly}]}:{}),...(job.delete?{}:{items:JSON.stringify(items),...(job.source!==undefined?{source:job.source}:{}),...(job.mergeOrders?{mergeOrders:job.mergeOrders}:{}),note:job.note,noteChanged:job.noteChanged!==false,...(job.orderTime!==undefined?{orderTime:job.orderTime}:{}),...(job.payment!==undefined?{payment:job.payment,last5:job.last5}:{})})},job.progressId);
+const requestCursor=onlineOrderCursor;
+const removing=job.delete||(!job.mergeOrders&&items.every(item=>item.row)&&items.length<rows.length);
+const result=await launchPost(job.delete?'deleteOnlineOrder':'editOnlineOrder',{...(removing&&requestCursor?.auth===authToken?orderSyncParams():{}),rows:JSON.stringify(rows),...(job.restockOnly?{_rowRefs:[{row:rows[0],id:job.restockOnly}]}:{}),...(job.delete?{}:{items:JSON.stringify(items),...(job.source!==undefined?{source:job.source}:{}),...(job.mergeOrders?{mergeOrders:job.mergeOrders}:{}),note:job.note,noteChanged:job.noteChanged!==false,...(job.orderTime!==undefined?{orderTime:job.orderTime}:{}),...(job.payment!==undefined?{payment:job.payment,last5:job.last5}:{})})},job.progressId);
+if(queueAuth!==authToken)break;
 if(result.deletedShipItems!==undefined&&(job.delete||items.filter(item=>item.row).length<rows.length)){
  refreshAfterOnlineRemoval(result.deletedShipItems);
  if(result.deletedShipItems&&!result.stockRestorePending?.length)launchCompletionToast('出貨區已同步移除 '+result.deletedShipItems+' 件商品');
 }
-const serverSnapshot=result.onlineDelta?applyOnlineDelta(onlineEditBase,result.onlineDelta):result.online||await api('online',{compact:'0',fresh:'1'});
+if(result.orderChanges){
+ await commitOnlineRemoval(result,requestCursor);
+}else{
+const serverSnapshot=result.onlineDelta?applyOnlineDelta(onlineEditBase,result.onlineDelta):result.online||await api('online',{compact:'0',fresh:'1',orderSync:'v1'});
+if(queueAuth!==authToken)break;
+rememberOrderSnapshot(serverSnapshot);
 const serverIds=new Set(serverSnapshot.rows.map(row=>String(row.itemId??''))),concurrentAdds=onlineEditBase.filter(row=>row.itemId&&!knownIdsBeforeSave.has(String(row.itemId))&&!serverIds.has(String(row.itemId)));
 const server={headers:concurrentAdds.length?[...new Set([...serverSnapshot.headers,...onlineHeaders])]:serverSnapshot.headers,rows:[...serverSnapshot.rows,...concurrentAdds]};
 const last=Math.max(...rows),added=items.filter(item=>!item.row),kept=new Set(items.filter(item=>item.row).map(item=>Number(item.row)));
 const removed=rows.filter(row=>!kept.has(row)).sort((a,b)=>a-b);
-const newPosition=row=>row+(row>last?added.length:0)-removed.filter(deleted=>deleted<row).length;
+// M4 deletes leave the other source rows in place. Only insertions shift them.
+const newPosition=row=>row+(row>last?added.length:0);
 const keyByRow=new Map(onlineEditBase.filter(row=>!removed.includes(Number(row.row))).map(row=>[newPosition(Number(row.row)),row.editKey]));
-added.forEach((item,i)=>keyByRow.set(last+1+i-removed.length,item.key));
+added.forEach((item,i)=>keyByRow.set(last+1+i,item.key));
 const keyById=new Map(onlineEditBase.filter(row=>row.itemId).map(row=>[String(row.itemId),row.editKey]));
-onlineHeaders=server.headers;onlineEditBase=server.rows.map(row=>({...row,editKey:keyById.get(String(row.itemId))||keyByRow.get(Number(row.row))||'edit-'+(++onlineEditKey)}));
+onlineHeaders=server.headers;
+onlineEditBase=server.rows.map(row=>({...row,editKey:keyById.get(String(row.itemId))||
+ ((!row.itemId||Number(row.row)>last&&Number(row.row)<=last+added.length)&&keyByRow.get(Number(row.row)))||'edit-'+(++onlineEditKey)}));
+}
 if(job.progressId)launchMoveProgress(job.progressId,job.progressName,'完成','',actionLabel);
 if(result.stockRestorePending?.length)launchCompletionToast('商品已刪除；'+result.stockRestorePending.map(item=>'庫存「'+item.stockMarker+'」已保留，'+item.quantity+' 件待確認還原（'+item.sku+'）').join('；'),true);
 }catch(e){if(job.progressId)launchMoveProgress(job.progressId,job.progressName,'失敗',e.message+'（這筆畫面已還原）',actionLabel);else alert((job.delete?'訂單刪除失敗':'訂單儲存失敗')+'，這筆畫面已還原：'+e.message);}
+if(queueAuth!==authToken)break;
 onlineEditQueue.shift();onlineMutationRevision++;renderPendingOnlineEdits();
 }}
-finally{onlineEditWorkerRunning=false;onlineOrderEditPending=false;onlineRows=onlineEditBase||onlineRows;onlineLoadedAt=Date.now();saveOnlineSessionCache();}
+finally{
+ onlineEditWorkerRunning=false;onlineOrderEditPending=false;
+ if(queueAuth!==authToken){
+  onlineEditBase=null;onlineEditQueue.length=0;rememberOrderSnapshot(null);onlineLoadedAt=0;backendSyncDirty.add('online');
+ }else{
+ onlineRows=onlineEditBase||onlineRows;onlineEditBase=null;
+ onlineLoadedAt=!onlineOrderCursor&&backendSyncDirty.has('online')?1:Date.now();saveOnlineSessionCache(onlineLoadedAt);
+ if(backendSyncDirty.has('online'))setTimeout(()=>backendSyncPoll(),0);
+ }
+}
 }
 
 function updateManualOnlineTotal(){const box=document.getElementById('manualOnlineItems');if(!box)return;const sum=selector=>[...box.querySelectorAll(selector)].reduce((total,input)=>total+(selector==='.manualOnlinePrice'&&input.closest('.manualOnlineItem').querySelector('.manualOnlineCargo').value==='補貨登記'?0:Number(normalizeMoneyInput(input)||0)),0);const total=document.getElementById('manualOnlineTotal'),deposit=document.getElementById('manualOnlineDeposit');if(total)total.textContent='總金額 $'+money(sum('.manualOnlinePrice'));if(deposit)deposit.textContent='訂金 $'+money(sum('.manualOnlineItemDeposit'));}
@@ -17875,15 +17989,17 @@ if(!force&&onlineLoadedAt&&Date.now()-onlineLoadedAt<ONLINE_CACHE_MS){
 const request=(async()=>{
   const revision=onlineMutationRevision,epoch=backendSyncPageEpochs.get('online')||0;
   const read=backendBeginPageRead('online');
-  const d=await api('online',{compact:'1',fresh:force||backendSyncDirty.has('online')?'1':'0'});
+  const d=await readOnlineSnapshot({compact:'1',fresh:force||backendSyncDirty.has('online')?'1':'0'},!force);
   if(read.auth!==authToken)return;
   if(revision!==onlineMutationRevision||epoch!==(backendSyncPageEpochs.get('online')||0)||backendSyncPageBusy('online')||pendingRestockRows.size||pendingBadgeItems.size||pendingGroupRestocks.size||onlineOrderEditPending||backendDeferRead('online',onlineRows.length>0))return;
+  if(d.notModified){onlineLoadedAt=Date.now();backendApplyPageRead(read,d);return;}
   const headers=d.headers||[];
   const rows=d.format==='online-matrix-v1'
     ?(d.rows||[]).map((r,i)=>({row:r[0],itemId:(d.rowIds||[])[i]||null,data:Object.fromEntries(headers.map((h,i)=>[h,r[i+1]])),orderTime:(d.orderTimes||[])[i],orderMergeKey:(d.mergeKeys||[])[i]||'',depositMergeKey:(d.mergeKeys||[])[i]||''}))
     :(d.rows||[]);
   onlineRows=rows;
   onlineHeaders=headers;
+  rememberOrderSnapshot(d);
   onlineLoadedAt=Date.now();
   saveOnlineSessionCache();
   backendApplyPageRead(read,d);
@@ -19796,7 +19912,7 @@ function backendPrepareWrite(action,params){
  if(snapshot.rows){try{JSON.parse(snapshot.rows).forEach(row=>rows.add(Number(row)));}catch(_) {}}
  if(action==='reorderInventory')String(snapshot.moves||'').split(',').filter(Boolean).forEach(move=>move.split('_').slice(0,2).forEach(row=>rows.add(parseInt(row,36))));
  if(!rows.size)return snapshot;
- const source=table==='inventory'?inventoryRows:table==='online'?[...(onlineEditBase||[]),...onlineRows]:table==='ship'?shipDataCache?.rows||[]:storeSalesData?.days?.flatMap(day=>day.items)||[];
+ const source=table==='inventory'?inventoryRows:table==='online'?[...(onlineEditWorkerRunning&&onlineEditBase||[]),...onlineRows]:table==='ship'?shipDataCache?.rows||[]:storeSalesData?.days?.flatMap(day=>day.items)||[];
  snapshot._rowRefs=[...rows].map(row=>({row,id:source.find(item=>Number(item.row)===row)?.itemId||null}));return snapshot;
 }
 function apiBackground(action,params,dialog=document.getElementById('appDialog')){
@@ -19846,6 +19962,7 @@ function backendTrackWrite(action,run,params={},progress){
  if(meta.dialog&&params._rowRefs?.length)meta.dialog.dataset.backendRowRefs=JSON.stringify(params._rowRefs);
  if(meta.dialog&&meta.signature){meta.dialog.dataset.backendRequestBody=meta.signature;meta.dialog.dataset.backendRequestId=params.requestId;}
  if(!silent)launchMoveProgress(id,info.name,'排隊中','',info.action);
+ if(mutation&&params.orderSync!=='v1'&&(backendRowTable(action)==='online'||action==='addOnlineOrder'||action==='appendOnlineOrder'))rememberOrderSnapshot(null);
  if(mutation){backendSyncWrites++;backendSyncEpoch++;const lane=backendWriteLane(action);backendSyncWriteCounts.set(lane,(backendSyncWriteCounts.get(lane)||0)+1);backendSyncPageEpochs.set(lane,(backendSyncPageEpochs.get(lane)||0)+1);}
  return new Promise((resolve,reject)=>{backendWriteQueue.push({id,info,owned,mutation,silent,run,resolve,reject,auth:authToken,meta,action,params});void backendDrainWrites();});
 }
@@ -19939,7 +20056,7 @@ function backendApplyPageRead(read,data){
   backendSyncReadVersions.set(JSON.stringify([auth,backendSyncViewKey(),epoch]),data._readRevision);
  }
 }
-async function backendSyncRefreshCurrent(page,manual=false){
+async function backendSyncRefreshCurrent(page,manual=false,fromSync=null){
  if(document.body.dataset.page!==page||(!manual&&backendManualTabRefresh.get(page)?.navigation===backendTabNavigation)||!backendSyncCanApply(page,manual))return false;
  const epoch=backendSyncPageEpochs.get(page)||0,key=backendSyncViewKey(),navigation=backendTabNavigation,auth=authToken;
  const serial=(backendPageReadOrder.get(page)||0)+1;backendPageReadOrder.set(page,serial);
@@ -19947,7 +20064,7 @@ async function backendSyncRefreshCurrent(page,manual=false){
  const valid=()=>authToken===auth&&document.body.dataset.page===page&&backendTabNavigation===navigation&&backendPageReadOrder.get(page)===serial&&(backendSyncPageEpochs.get(page)||0)===epoch&&backendSyncViewKey()===key&&backendSyncCanApply(page,manual);
  let data;
  if(page==='purchase')data=await api('purchaseOrders',{ifRevision});
- else if(page==='online')data=await api('online',{compact:'1',fresh:'1',ifRevision});
+ else if(page==='online')data=await readOnlineSnapshot({compact:'1',fresh:'1',ifRevision},!manual&&!backendSyncPendingPaint.has(page),fromSync);
  else if(page==='inventory')data=await api('inventory',{compact:'1',fresh:'1',ifRevision});
  else if(page==='ship')data=await api('ship',{ifRevision});
  else if(page==='store')data=await api('storeSales',{ifRevision});
@@ -19955,14 +20072,15 @@ async function backendSyncRefreshCurrent(page,manual=false){
  if(!valid())return false;
  if(data._readRevision){if(backendSyncReadVersions.size>100)backendSyncReadVersions.clear();backendSyncReadVersions.set(readKey,data._readRevision);}
  if(page==='store')document.getElementById('storeSalesRefresh')?.setAttribute('hidden','');
- if(data.notModified)return true;
+ if(data.notModified){if(page==='online')onlineLoadedAt=Date.now();return true;}
  const scroll=backendSyncScrollSnapshot();
  if(page==='purchase'){
   const orders=data.orders||[];if(backendSyncPendingPaint.has(page)||JSON.stringify(orders)!==JSON.stringify(purchaseOrders)){purchaseOrders=orders;purchaseOrders.forEach(purchasePrepareJapanChecks);purchaseOrdersLoaded=true;purchaseSyncSharedNames();const box=document.getElementById('purchaseManagement');if(box)box.innerHTML=purchaseDailyView();else renderPurchase();purchaseLoadImages();}
  }else if(page==='online'){
   const headers=data.headers||[],rows=data.format==='online-matrix-v1'?(data.rows||[]).map((r,index)=>({row:r[0],itemId:(data.rowIds||[])[index]||null,data:Object.fromEntries(headers.map((h,i)=>[h,r[i+1]])),orderTime:(data.orderTimes||[])[index],orderMergeKey:(data.mergeKeys||[])[index]||'',depositMergeKey:(data.mergeKeys||[])[index]||''})):(data.rows||[]);
   const comparable=items=>items.map(({editKey,...item})=>item);
-  if(backendSyncPendingPaint.has(page)||JSON.stringify(headers)!==JSON.stringify(onlineHeaders)||JSON.stringify(comparable(rows))!==JSON.stringify(comparable(onlineRows))){onlineRows=rows;onlineHeaders=headers;refreshCargoViewKeepingScroll();}
+  if(data.orderChanges||backendSyncPendingPaint.has(page)||JSON.stringify(headers)!==JSON.stringify(onlineHeaders)||JSON.stringify(comparable(rows))!==JSON.stringify(comparable(onlineRows))){onlineRows=rows;onlineHeaders=headers;refreshCargoViewKeepingScroll();}
+  rememberOrderSnapshot(data);
   onlineLoadedAt=Date.now();saveOnlineSessionCache();
  }else if(page==='inventory'){
   const wasOrderDirty=inventoryOrderDirty,previousPending=inventoryPendingPublishIds;
@@ -20159,11 +20277,15 @@ async function backendSyncPoll(){
  if(!backendSyncNeedsRevision&&!backendSyncDirty.has(document.body.dataset.page))return;
  if(backendSyncNeedsRevision&&performance.now()<backendPushNextRevisionAt){backendPushSchedule();return;}
  const signalAtStart=backendPushSignalVersion;
+ let orderUpdate=null;
  backendSyncRunning=true;
  try{
   if(backendSyncNeedsRevision){
   backendPushNextRevisionAt=performance.now()+backendPushRefreshInterval;
-  const state=await api('backendSync');
+  const cursor=document.body.dataset.page==='online'&&backendSyncCanApply('online')?onlineOrderCursor:null;
+  const state=await api('backendSync',cursor&&cursor.auth===authToken?{...orderSyncParams(),orderPage:backendSyncPageVersions.get('online')||''}:{});
+  if(cursor&&cursor===onlineOrderCursor&&cursor.auth===authToken&&signalAtStart===backendPushSignalVersion)orderUpdate=state.orderUpdate;
+
   if(state.pageRevisions&&Object.hasOwn(state.pageRevisions,'store'))storeCartPushSignal(state.pageRevisions.store);
   if(signalAtStart===backendPushSignalVersion)backendSyncNeedsRevision=false;
   if(state.revision!==backendSyncRevision){
@@ -20173,7 +20295,7 @@ async function backendSyncPoll(){
   }
   }
   const page=document.body.dataset.page;
-  if(backendSyncDirty.has(page)){const revision=backendSyncRevision;if(await backendSyncRefreshCurrent(page)){if(revision===backendSyncRevision)backendSyncDirty.delete(page);backendSyncLastRead.set(page,Date.now());}}
+  if(backendSyncDirty.has(page)){const revision=backendSyncRevision;if(await backendSyncRefreshCurrent(page,false,orderUpdate)){if(revision===backendSyncRevision)backendSyncDirty.delete(page);backendSyncLastRead.set(page,Date.now());}}
  }catch(_){/* Retain the snapshot and pending signal. Retry on another notification or user resume. */}
  finally{backendSyncRunning=false;if(signalAtStart!==backendPushSignalVersion&&backendSyncNeedsRevision)backendPushSchedule();}
 }
