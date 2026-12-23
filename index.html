@@ -1426,6 +1426,12 @@ body[data-page="online"] .topStarButton{display:inline-flex}
 .inventoryCommonEditor .inventoryCommonVariant input{font-size:12px;padding-inline:5px}
 .inventoryCommonEditor .inventoryCommonVariant input[readonly]{cursor:pointer}
 .inventoryCommonEditor .inventoryEditImageRow{flex:1 1 0;min-width:0}
+/* Original Japanese name and barcode each get a full line. */
+.inventoryEditDialog .inventoryCommonEditor .inventoryCommonExtra{grid-template-columns:minmax(0,1fr)}
+.inventoryEditDialog .inventoryCommonEditor .inventoryCommonExtra>label[data-edit-field]{grid-column:1/-1!important}
+.inventoryEditDialog .inventoryCommonEditor .inventoryCommonExtra>label[data-edit-field=japanesename]>div{display:flex!important;flex:1 1 0!important;width:0!important;min-width:0!important}
+.inventoryEditDialog .inventoryCommonEditor .inventoryCommonExtra>label[data-edit-field=japanesename]>div>button{flex:none;white-space:nowrap}
+
 #inventoryGrid .inventoryStockLine .inventoryCountFull{display:none}
 #inventoryGrid .inventoryStockLine .inventoryCountShort{display:inline}
 .inventoryStockLine .inventoryCountSeparator{display:inline-block;flex:0 0 1px;height:9px;width:1px;background:currentColor;font-size:0}
@@ -15731,7 +15737,7 @@ function inventoryEditorResponsive(form,row,item,group){
   const node=field(key);if(!node)continue;
   const text=node.querySelector('.inventoryMobileLabel')?.textContent;
   node.querySelectorAll('.inventoryDesktopLabel,.inventoryMobileLabel').forEach(n=>n.remove());
-  const title=document.createElement('span');title.className='inventoryCommonLabel';title.textContent=key==='nonstock'?'預訂':key==='url'?'商品網址':key==='size'&&group?'實際尺寸':text;
+  const title=document.createElement('span');title.className='inventoryCommonLabel';title.textContent=key==='nonstock'?'預訂':key==='url'?'商品網址':key==='size'&&group?'實際尺寸':({image:'圖　　片',code:'貨　　號',size:'尺　　寸',japanesename:'原　　名',kind:'種　　類'}[key]||text);
   node.prepend(title);if(key==='format'&&group)title.classList.add('inventoryCommonSizeFormat');
  }
  grid.prepend(wrap('inventoryCommonTop',[field('kind'),field('role'),field('name')]),wrap('inventoryCommonNumbers',[field('original'),field('price'),field('stock'),field('store'),field('nonstock')]));
@@ -15755,13 +15761,21 @@ function inventoryEditorResponsive(form,row,item,group){
    }else{
     const f=(title,value,key)=>{const l=document.createElement('label'),cap=document.createElement('span'),input=document.createElement('input');cap.className='inventoryCommonLabel'+(key==='format'?' inventoryCommonSizeFormat':'');cap.textContent=title;input.value=value;input.readOnly=true;input.dataset.inventoryPeerField=key;l.append(cap,input);return l;};
     const val=names=>String(inventoryValue(peer.item,names,false)??'');
-    const inactive=wrap('inventoryCommonVariant',[f('商品網址',val(['商品網址','官網網址','網址','URL']),'url'),wrap('inventoryCommonFormatCode',[f('格式',peer.size,'format'),f('貨號',val(['貨號','條碼','SN']),'code')]),f('實際尺寸',val(['尺寸','大小','商品尺寸']),'size')]);
+    const inactive=wrap('inventoryCommonVariant',[f('商品網址',val(['商品網址','官網網址','網址','URL']),'url'),wrap('inventoryCommonFormatCode',[f('格式',peer.size,'format'),f('貨　　號',val(['貨號','條碼','SN']),'code')]),f('實際尺寸',val(['尺寸','大小','商品尺寸']),'size')]);
     const switchTo=source=>{source.dataset.inventoryEditSizeRow=String(peerRow);inventoryApparelClickEditSize(source);};
     inactive.querySelectorAll('input').forEach(input=>{input.addEventListener('click',()=>switchTo(input));input.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();switchTo(input);}});});sizes.append(inactive);
    }
   }
   image.after(sizes);
  }else image.after(wrap('inventoryCommonSingleSpec',[field('url'),field('code'),field('format'),field('size')]));
+ // After moving fields into the common groups, the legacy empty wrappers must
+ // not consume flex gaps. Keep hidden size-format inputs in the same form.
+ for(const oldGroup of grid.querySelectorAll(':scope > .inventoryEditTopFields,:scope > .inventoryNameFields,:scope > .inventoryPriceFields,:scope > .inventoryEditStockFields')){
+  if([...oldGroup.children].every(node=>node.matches('input[type="hidden"]'))){
+   for(const hidden of [...oldGroup.children])form.append(hidden);
+   oldGroup.remove();
+  }
+ }
 }
 
 function openInventoryEditDialog(row){
