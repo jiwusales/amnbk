@@ -7427,7 +7427,51 @@ function detachedStudioHaze({width:w,height:h,data:d},detectOnly=false){
  return ()=>{for(const patch of patches)for(const p of patch)d[4*p+3]=0;};
 }
 
-async function launchQuickPNG(inputUrl,signal,keepTransparent=false,supplier="",previousPNG="",trace){
+function launchRobotWhiteStudioMask(before,photo,ringHole=false){
+ const {width:w,height:h,data:src}=before,W=photo.naturalWidth,H=photo.naturalHeight;
+ if(Math.min(W,H)<64)return null;
+ const left=Math.floor((w-W)/2),top=Math.floor((h-H)/2),right=left+W-1,bottom=top+H-1;
+ const white=(p,limit)=>{const i=p*4;return src[i+3]>=250&&Math.min(src[i],src[i+1],src[i+2])>=limit;};
+ let whiteEdge=0,edge=0;
+ for(let x=left;x<=right;x+=2){for(const p of [top*w+x,bottom*w+x]){edge++;if(white(p,253))whiteEdge++;}}
+ for(let y=top;y<=bottom;y+=2){for(const p of [y*w+left,y*w+right]){edge++;if(white(p,253))whiteEdge++;}}
+ // Not an essentially uniform white studio background: use the existing model.
+ if(whiteEdge<edge*.98)return null;
+ function flood(limit){
+  const seen=new Uint8Array(w*h),queue=new Uint32Array(w*h);let tail=0,head=0;
+  const push=p=>{if(!seen[p]&&white(p,limit)){seen[p]=1;queue[tail++]=p;}};
+  for(let x=left;x<=right;x++){push(top*w+x);push(bottom*w+x);}
+  for(let y=top;y<=bottom;y++){push(y*w+left);push(y*w+right);}
+  while(head<tail){
+   const p=queue[head++],x=p%w,y=Math.floor(p/w);
+   if(x>left)push(p-1);if(x<right)push(p+1);if(y>top)push(p-w);if(y<bottom)push(p+w);
+  }
+  return {queue,tail,seen};
+ }
+ const mask=flood(253),strict=flood(254),area=W*H,retained=area-mask.tail;
+ // Low contrast or an almost empty result is not safe for automatic cutting.
+ if(mask.tail<area*.07||retained<area*.045||mask.tail-strict.tail>Math.max(area*.008,retained*.045))
+  throw Error('白色輪廓無法可靠區分，已保留原圖。');
+ const result=new ImageData(new Uint8ClampedArray(src),w,h);
+ for(let j=0;j<mask.tail;j++)result.data[mask.queue[j]*4+3]=0;
+ // A named bead strap can contain one genuine ring opening. Only remove a
+ // large, enclosed, nearly pure white void here, never the white areas of
+ // dolls, prints, paper goods or uncertain multi-item photos.
+ if(ringHole){
+  const seen=mask.seen,queue=mask.queue,holes=[];
+  for(let y=top+1;y<bottom;y++)for(let x=left+1;x<right;x++){
+   const start=y*w+x;if(seen[start]||!white(start,253))continue;
+   let head=0,tail=1,x0=x,x1=x,y0=y,y1=y;queue[0]=start;seen[start]=1;
+   const push=p=>{if(!seen[p]&&white(p,253)){seen[p]=1;queue[tail++]=p;}};
+   while(head<tail){const p=queue[head++],px=p%w,py=Math.floor(p/w);x0=Math.min(x0,px);x1=Math.max(x1,px);y0=Math.min(y0,py);y1=Math.max(y1,py);if(px>left)push(p-1);if(px<right)push(p+1);if(py>top)push(p-w);if(py<bottom)push(p+w);}
+   const ww=x1-x0+1,hh=y1-y0+1;
+   if(tail>=area*.015&&tail<=area*.35&&ww/hh>=.45&&ww/hh<=2.2&&tail>=ww*hh*.48)holes.push(queue.slice(0,tail));
+  }
+  if(holes.length===1)for(const p of holes[0])result.data[p*4+3]=0;
+ }
+ return result;
+}
+async function launchQuickPNG(inputUrl,signal,keepTransparent=false,supplier="",previousPNG="",trace,robotStudio=false){
  if(typeof inputUrl!=='string'||inputUrl.length>15*1024*1024||!/^data:image\/(?:png|jpe?g|webp|gif|avif);base64,/i.test(inputUrl))throw Error('商品圖片格式或大小不符。');
  async function decode(src){
   const image=new Image();image.src=src;
@@ -7443,6 +7487,7 @@ async function launchQuickPNG(inputUrl,signal,keepTransparent=false,supplier="",
  const ctx=canvas.getContext('2d',{willReadFrequently:true});
  ctx.imageSmoothingQuality='high';ctx.drawImage(photo,Math.floor((side-W)/2),Math.floor((side-H)/2),W,H);
  const before=ctx.getImageData(0,0,side,side);
+ const VISIBLE_ALPHA=10,editScale=()=>side/600,outputColor='red',outputCentered=false;
  const profile=inspectProductPhoto(before,originalSource);
  if(keepTransparent&&profile.transparent){
   if(!supplier||W!==600||H!==600||(!profile.faded&&!detachedStudioHaze(before,true)))return null;
@@ -7452,6 +7497,11 @@ async function launchQuickPNG(inputUrl,signal,keepTransparent=false,supplier="",
   if(signal.aborted)throw Error('已取消去背。');
   if(trace){trace.url=supplier;trace.prior=null;}
   return launchQuickPNG(original?.dataUrl,signal,false,'',inputUrl,trace);
+ }
+ if(robotStudio){
+  if(signal.aborted)throw Error('已取消去背。');
+  const studio=launchRobotWhiteStudioMask(before,originalSource,robotStudio?.ringHole===true);
+  if(studio){ctx.putImageData(studio,0,0);const output=make600Image(canvas);if(!output)throw Error('白底圖片無法產生完整預覽，已保留原圖。');return output;}
  }
  let filtered=false;
  const subject=paleSubjectSamples(before,originalSource);
@@ -7466,7 +7516,6 @@ async function launchQuickPNG(inputUrl,signal,keepTransparent=false,supplier="",
  if(image.naturalWidth!==side||image.naturalHeight!==side)throw Error('去背尺寸不符，已保留原圖。');
  ctx.clearRect(0,0,side,side);ctx.drawImage(image,0,0);
  const result=ctx.getImageData(0,0,side,side);
- const VISIBLE_ALPHA=10,editScale=()=>side/600,outputColor='red',outputCentered=false;
  if(!applyCutMask(result,before,pale)||!quickCutSafe(result,before))
   throw Error('無法確認完整輪廓，請按「修圖」手動修補。');
  // A previous automatic 600px PNG can be repaired using its supplier image.
@@ -11185,7 +11234,7 @@ async function launchRobotStageProducts(session){
    const data=await launchProductImageToolData(url,run.signal);if(!active())break;
    const raw=data?.dataUrl;if(!raw)throw Error('未讀取到原圖');
    const record={originalURL:url,originalData:raw};
-   try{const png=await launchQuickPNG(raw,run.signal,true);if(!active())break;record.success=true;record.preview=png||raw;record.wasTransparent=!png;}
+   try{const png=await launchQuickPNG(raw,run.signal,true,"","",undefined,{ringHole:products.some(item=>s.sourceImages.get(item)?.urls?.includes(url)&&/ビーズストラップ/.test(item.japaneseName||"")&&!/セット|ランダム|トレーディング/.test(item.japaneseName||""))});if(!active())break;record.success=true;record.preview=png||raw;record.wasTransparent=!png;}
    catch(error){if(!active())break;record.failed=true;record.reason=String(error.message||error);}
    s.photos.set(url,record);
   }catch(error){if(!active())break;s.photos.set(url,{originalURL:url,failed:true,reason:String(error.message||error)});}
@@ -11222,7 +11271,7 @@ function launchRobotStageCompare(session){
  return `<details class="launchRobotCompare" ontoggle="if(this.open&&launchURLImportSession)this.querySelector('[data-robot-photo-comparison]').innerHTML=launchRobotCompareRows(launchRobotStageData(launchURLImportSession))"><summary>檢查處理後商品圖（${available.length}）</summary><div data-robot-photo-comparison></div></details>`;
 }
 function launchRobotCompareRows(state){
- return [...state.photos.values()].map(r=>`<figure>${r.success&&r.preview?'<img loading="lazy" alt="去背預覽" src="'+esc(r.preview)+'">':''}<figcaption>${r.wasTransparent?'原圖已透明':r.success?'已產生透明預覽':'原圖保留；請人工複查'} · <a target="_blank" rel="noopener" href="${esc(r.originalURL)}">原圖</a>${r.failed?'<small>'+esc(r.reason||'')+'</small>':''}</figcaption></figure>`).join('');
+ return [...state.photos.values()].map(r=>`<figure>${r.success&&r.preview?'<img loading="lazy" alt="去背預覽" src="'+esc(r.preview)+'">':r.originalData?'<img loading="lazy" alt="保留原圖" src="'+esc(r.originalData)+'">':''}<figcaption>${r.wasTransparent?'原圖已透明':r.success?'已產生透明預覽':'原圖保留；請人工複查'} · <a target="_blank" rel="noopener" href="${esc(r.originalURL)}">原圖</a>${r.failed?'<small>'+esc(r.reason||'')+'</small>':''}</figcaption></figure>`).join('');
 }
 function launchRobotDraftSignature(session,form){
  const state=launchRobotStageData(session);
