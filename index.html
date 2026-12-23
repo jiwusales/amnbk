@@ -17064,6 +17064,7 @@ function inventoryScanOffer(dialog,code,state){
    let result;
    try{result=await task;}finally{inventoryProductSaves.delete(lockRow);}
    if(!result?.ok||result.assignedCode!==code||Number(result.previousStock)!==before||Number(result.stock)!==before+1)throw Error('未確認指定貨號及入庫，請先核對庫存，勿重複入庫');
+   dialog.inventoryScanLastReceipt={id,code,name:target.name,role:target.role};
    reset('已入庫 '+[target.name,target.role].filter(Boolean).join(' ')+'（'+before+' → '+result.stock+'）'+(result.preorderDeducted?'，訂 -'+result.preorderDeducted:''));
    // Refresh affected cells while retaining local draft order.
    const current=inventoryRows.find(item=>String(item.itemId)===id);
@@ -17171,13 +17172,14 @@ function openInventoryScanDialog(){
   if(!dialog.open||fieldset.disabled||fieldset.hidden)return;
   const code=inventoryBarcodeText(value);
   if(!code){input.focus();return;}
+  dialog.inventoryScanLastReceipt=null;
   const returnToInput=document.activeElement===input;
   stopCamera();input.value=code;fieldset.disabled=true;status.textContent='查詢庫存中…';
   try{
    const state=await readInventoryBarcodeState([code],true);
    if(!dialog.open)return;
    if(state.matchIncomplete){status.textContent='條碼對應資料不完整，請先確認商品，不會增加庫存。';return;}
-   if(state.matchedProducts.length===1){await receive(state.matchedProducts[0]);return;}
+   if(state.matchedProducts.length===1){await receive(state.matchedProducts[0],code);return;}
    if(state.matchedProducts.length>1){
     chooseProduct(code,state.matchedProducts);return;
    }
@@ -17203,6 +17205,13 @@ function openInventoryScanDialog(){
    if(!result?.ok||result.received!==true||result.stock!==1||result.draft!==true||inventoryBarcodeKey(result.code)!==inventoryBarcodeKey(code))throw Error('未確認入庫，請先核對庫存，勿重複掃描');
    if(dialog.open){input.value='';status.textContent='已入庫 '+[result.name,result.role].filter(Boolean).join(' ')+'（0 → 1），已新增草稿';}
    inventoryLoadedAt=0;await loadInventory(true,true);
+   try{
+    const fresh=await readInventoryBarcodeState([code],false);
+    const matches=fresh.matchedProducts.filter(p=>p.name===result.name&&String(p.role||'')===String(result.role||''));
+    if(dialog.open&&!fresh.matchIncomplete&&matches.length===1&&fresh.matchedProducts.length===1){
+     const p=matches[0];dialog.inventoryScanLastReceipt={id:p.id,code,name:p.name,role:p.role};
+    }
+   }catch{} // receipt already confirmed; do not repeat if its identity cannot be verified.
   }catch(error){if(dialog.open){input.value='';status.textContent='未確認新增入庫：'+jiwuErrorText(error,'system')+'。請先核對庫存再掃描。';}}
   finally{close.disabled=false;dialog.oncancel=null;}
  }
@@ -17222,11 +17231,12 @@ function openInventoryScanDialog(){
    entry.append(select,confirm);list.append(entry);
   }
  }
- async function receive(product){
+ async function receive(product,code){
+  dialog.inventoryScanLastReceipt=null;
   close.disabled=true;dialog.oncancel=event=>event.preventDefault();status.textContent='入庫儲存中…';
   try{
    const result=await inventoryScanReceiveOne(product);
-   if(dialog.open){input.value='';status.textContent='已入庫 '+[product.name,product.role].filter(Boolean).join(' ')+'（'+result.before+' → '+result.after+'）'+(result.deducted?'，訂 -'+result.deducted:'');}
+   if(dialog.open){dialog.inventoryScanLastReceipt={id:product.id,code,name:product.name,role:product.role};input.value='';status.textContent='已入庫 '+[product.name,product.role].filter(Boolean).join(' ')+'（'+result.before+' → '+result.after+'）'+(result.deducted?'，訂 -'+result.deducted:'');}
   }catch(error){
    if(dialog.open){input.value='';status.textContent='未確認入庫：'+jiwuErrorText(error,'system')+'。請先核對庫存再掃描。';}
   }finally{close.disabled=false;dialog.oncancel=null;}
@@ -17248,17 +17258,41 @@ function openInventoryScanDialog(){
      if(!dialog.open)return;
      const current=fresh.matchedProducts.find(p=>p.id===product.id);
      if(fresh.matchIncomplete||!current||current.name!==product.name||current.detail!==product.detail)throw Error('商品資料已變更，請重新掃描');
-     reset();fieldset.disabled=true;await receive(current);
+     reset();fieldset.disabled=true;await receive(current,code);
     }catch(error){if(dialog.open){reset();status.textContent=jiwuErrorText(error,'system');}}
     finally{fieldset.disabled=false;close.disabled=false;dialog.oncancel=null;}
    };
    list.append(button);
   }
  }
+ async function repeatLastReceipt(){
+  if(!dialog.open||fieldset.disabled||fieldset.hidden)return;
+  const previous=dialog.inventoryScanLastReceipt;
+  if(!previous||inventoryBarcodeText(input.value))return;
+  dialog.inventoryScanLastReceipt=null;
+  stopCamera();fieldset.disabled=close.disabled=true;dialog.oncancel=event=>event.preventDefault();
+  status.textContent='重新確認庫存…';
+  try{
+   const fresh=await readInventoryBarcodeState([previous.code],false);
+   if(!dialog.open)return;
+   const current=fresh.matchedProducts.find(product=>product.id===previous.id);
+   if(fresh.matchIncomplete||!current||current.name!==previous.name||current.role!==previous.role)throw Error('商品資料已變更，請重新掃描');
+   await receive(current,previous.code);
+  }catch(error){if(dialog.open)status.textContent='未確認入庫：'+jiwuErrorText(error,'system')+'。請重新掃描。';}
+  finally{fieldset.disabled=close.disabled=false;dialog.oncancel=null;}
+ }
+ // Only a deliberate button click/tap repeats the previous item. Implicit
+ // form submission (Enter on an empty barcode field) must not add stock.
+ form.querySelector('button[type=submit]').addEventListener('click',event=>{
+  if(inventoryBarcodeText(input.value))return;
+  event.preventDefault();
+  if(event.detail>0&&dialog.inventoryScanLastReceipt)void repeatLastReceipt();
+ });
  form.addEventListener('submit',event=>{event.preventDefault();void lookup(input.value);});
  form.querySelector('[data-inventory-scan-close]').onclick=()=>dialog.close();
  dialog.addEventListener('close',()=>{stopCamera();dialog.remove();},{once:true});
  cameraButton.onclick=async()=>{
+  dialog.inventoryScanLastReceipt=null;
   const session={};camera=session;cameraButton.disabled=true;status.textContent='正在開啟相機…';
   try{
    const reader=await inventoryBarcodeReader();
@@ -17279,7 +17313,7 @@ function openInventoryScanDialog(){
    stopCamera();status.textContent=error.name==='NotAllowedError'?'請允許使用相機，或改用拍照掃碼':'相機無法開啟，可拍照或輸入條碼';
   }
  };
- form.querySelector('[data-inventory-scan-photo]').onclick=()=>{stopCamera();status.textContent='';photo.click();};
+ form.querySelector('[data-inventory-scan-photo]').onclick=()=>{dialog.inventoryScanLastReceipt=null;stopCamera();status.textContent='';photo.click();};
  photo.onchange=async()=>{
   const file=photo.files[0];photo.value='';if(!file||fieldset.disabled)return;
   stopCamera();fieldset.disabled=true;status.textContent='辨識條碼中…';
