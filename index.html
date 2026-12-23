@@ -2417,6 +2417,17 @@ function launchFooterText(g){
  return `官方LINE @jiwusales｜${shippingDate?'預計'+shippingDate:'官方'}出荷後約2-3週不含假日抵台${freeShipping}`;
 }
 function launchNormalizeOpenDate(value,previous=''){const text=String(value??'').trim();if(!text)return '';const full=text.match(/^(\d{4})-(\d{2})-(\d{2})$/),short=text.match(/^(\d{2})(\d{2})$/);if(!full&&!short)return null;const year=full?Number(full[1]):/^\d{4}-/.test(previous)?Number(previous.slice(0,4)):Number(new Intl.DateTimeFormat('en-US',{timeZone:'Asia/Taipei',year:'numeric'}).format(new Date())),month=Number(full?full[2]:short[1]),day=Number(full?full[3]:short[2]),date=new Date(Date.UTC(year,month-1,day));return date.getUTCFullYear()===year&&date.getUTCMonth()===month-1&&date.getUTCDate()===day?String(year).padStart(4,'0')+'-'+String(month).padStart(2,'0')+'-'+String(day).padStart(2,'0'):null;}
+// UI accepts MMDD; persist a full date for calendars and time/order comparisons.
+function launchNormalizeOpenDateInput(value,previous='',now=new Date()){
+ const text=String(value??'').normalize('NFKC').trim();
+ if(!text||/^\d{4}-\d{2}-\d{2}$/.test(text))return launchNormalizeOpenDate(text);
+ if(!/^\d{4}$/.test(text))return null;
+ if(/^\d{4}-\d{2}-\d{2}$/.test(previous||'')&&launchOpenDateDisplay(previous)===text)return launchNormalizeOpenDate(previous);
+ const parts=new Intl.DateTimeFormat('en-US',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now);
+ const get=k=>parts.find(p=>p.type===k)?.value;
+ const year=Number(get('year'))+(text<get('month')+get('day')?1:0);
+ return launchNormalizeOpenDate(year+'-'+text.slice(0,2)+'-'+text.slice(2));
+}
 function launchOpenDateDisplay(value){return /^\d{4}-\d{2}-\d{2}$/.test(value||'')?value.slice(5).replace('-',''):String(value||'');}
 function launchTitleDateDefaults(name,year=Number(new Intl.DateTimeFormat('en-US',{timeZone:'Asia/Taipei',year:'numeric'}).format(new Date()))){
  const dates={openDate:'',closeDate:''},match=String(name||'').normalize('NFKC').trim().match(/^(\d{2})(\d{2})(?!\d)\s*(⛔\uFE0F?)?/);
@@ -2437,7 +2448,7 @@ function launchNormalizeOpenTime(value){const text=String(value||'').trim();if(!
 function launchOpenTimeDisplay(value){const time=launchNormalizeOpenTime(value);return time?time.endsWith(':00')?time.slice(0,2):time.replace(':',''):'';}
 function launchSetShipping(field,value){
  if(!launchCurrent||!['shipDate','closeDate','closeTime','openDate','openTime','domesticShipping','secondShipping','noFreeShipping','needsSecondPayment','noGuarantee'].includes(field))return;
- if(field==='openDate'){const parsed=launchNormalizeOpenDate(value,launchCurrent.openDate);if(parsed===null){alert('請輸入有效開團日期，例如 1023');return false;}value=parsed;}
+ if(field==='openDate'){const parsed=launchNormalizeOpenDateInput(value,launchCurrent.openDate);if(parsed===null){alert('請輸入有效開團日期，例如 1023');return false;}value=parsed;}
  if(field==='openTime'||field==='closeTime'){const parsed=launchNormalizeOpenTime(value);if(parsed===null){alert('請輸入有效時間，例如 10 或 1030（24小時制）');return false;}value=parsed;}
  launchPushUndo();launchCurrent[field]=value;launchMark();
  if(field==='openDate'||field==='closeDate')launchRefreshCanvasTitle(launchCurrent);
@@ -4130,7 +4141,7 @@ function launchToggleNewFreeShipping(button){
  input.checked=!input.checked;
  button.setAttribute('aria-pressed',String(input.checked));
 }
-function launchCreateNew(e){e.preventDefault();const form=new FormData(e.target),name=String(form.get('name')||'').trim(),shipDate=String(form.get('shipDate')||'').trim(),closeDate=String(form.get('closeDate')||'').trim(),openDate=launchNormalizeOpenDate(form.get('openDate')),openTime=launchNormalizeOpenTime(form.get('openTime')),domesticShipping=String(form.get('domesticShipping')||'').trim(),noFreeShipping=form.get('noFreeShipping')==='on';if(openDate===null){alert('請輸入有效開團日期，例如 1023');return;}if(openTime===null){alert('請輸入有效時間，例如 10 或 1030（24小時制）');return;}if(!name)return;launchLoad++;launchPanelIndex=0;launchCurrent={id:launchId(),status:'尚未上架',name,images:[],panels:[{image:'',mainColor:'#617AA6'}],mainColor:'#617AA6',shipDate,closeDate,openDate,openTime,domesticShipping,noFreeShipping,secondShipping:'',footer:'',storefrontNote:'',cardColumns:8,items:[],revision:''};launchDirty=true;document.getElementById('launchDialog').close();launchMessage='正在建立尚未上架的新團…';launchRenderEditor();launchRun(launchPersist);}
+function launchCreateNew(e){e.preventDefault();const form=new FormData(e.target),name=String(form.get('name')||'').trim(),shipDate=String(form.get('shipDate')||'').trim(),closeDate=String(form.get('closeDate')||'').trim(),openDate=launchNormalizeOpenDateInput(form.get('openDate')),openTime=launchNormalizeOpenTime(form.get('openTime')),domesticShipping=String(form.get('domesticShipping')||'').trim(),noFreeShipping=form.get('noFreeShipping')==='on';if(openDate===null){alert('請輸入有效開團日期，例如 1023');return;}if(openTime===null){alert('請輸入有效時間，例如 10 或 1030（24小時制）');return;}if(!name)return;launchLoad++;launchPanelIndex=0;launchCurrent={id:launchId(),status:'尚未上架',name,images:[],panels:[{image:'',mainColor:'#617AA6'}],mainColor:'#617AA6',shipDate,closeDate,openDate,openTime,domesticShipping,noFreeShipping,secondShipping:'',footer:'',storefrontNote:'',cardColumns:8,items:[],revision:''};launchDirty=true;document.getElementById('launchDialog').close();launchMessage='正在建立尚未上架的新團…';launchRenderEditor();launchRun(launchPersist);}
 function launchApplyZoom(){const editor=document.querySelector('.launchEditor');if(editor)editor.style.zoom=String(launchZoom);}
 function launchAdjustZoom(delta){launchZoom=Math.max(.7,Math.min(1.5,Math.round((launchZoom+delta)*10)/10));sessionStorage.setItem(LAUNCH_ZOOM_KEY,String(launchZoom));launchApplyZoom();requestAnimationFrame(launchFitCards);}
 function launchSyncDrawImages(group){
@@ -10472,7 +10483,7 @@ function launchOpenNewAnnouncement(){
  launchDialog('');session.dialog=document.getElementById('launchDialog');launchURLImportSession=session;
  session.dialog.addEventListener('close',()=>{if(launchURLImportSession===session)launchURLImportSession=null;},{once:true});launchRenderURLImport();
 }
-function launchReadURLGroupForm(form){const values=new FormData(form),group={};for(const field of ['name','openDate','openTime','closeDate','closeTime','shipDate','domesticShipping','secondShipping','tags','storefrontNote'])group[field]=String(values.get(field)||'');group.noFreeShipping=values.has('noFreeShipping');group.needsSecondPayment=values.has('needsSecondPayment');return group;}
+function launchReadURLGroupForm(form){const values=new FormData(form),group={};for(const field of ['name','openDate','openTime','closeDate','closeTime','shipDate','domesticShipping','secondShipping','tags','storefrontNote'])group[field]=String(values.get(field)||'');const parsed=launchNormalizeOpenDateInput(group.openDate,launchURLImportSession?.group?.openDate);if(parsed!==null)group.openDate=parsed;group.noFreeShipping=values.has('noFreeShipping');group.needsSecondPayment=values.has('needsSecondPayment');return group;}
 function launchOpenCanvasMunyuImport(form,url){
  const destination={group:launchCurrent,panel:launchPanelIndex,canvas:launchCurrent.panels?.[launchPanelIndex]};
  const values=new FormData(form);
@@ -10908,9 +10919,9 @@ function launchToggleURLImportShipping(button,name){
 }
 function launchURLImportGroupFields(session){
  const group=session.group;
- const field=(name,label,placeholder='')=>`<label><span>${label}</span><input name="${name}" aria-label="匯入${label}" value="${esc(group[name])}" placeholder="${esc(placeholder)}" ${name==='name'?(session.newGroup?'required oninput="launchOdmUpdateToggle(this);launchPreviewIpTags(this.form)"':'required'):name==='tags'&&session.newGroup?'oninput="launchEditIpTags(this)"':''}></label>`;
+ const field=(name,label,placeholder='')=>`<label><span>${label}</span><input name="${name}" aria-label="匯入${label}" value="${esc(name==='openDate'?launchOpenDateDisplay(group[name]):group[name])}" ${name==='openDate'?'inputmode="numeric" maxlength="4"':''} placeholder="${esc(placeholder)}" ${name==='name'?(session.newGroup?'required oninput="launchOdmUpdateToggle(this);launchPreviewIpTags(this.form)"':'required'):name==='tags'&&session.newGroup?'oninput="launchEditIpTags(this)"':''}></label>`;
  const shipping=(name,label,flag,symbol,aria,title)=>`<label><span>${label}</span><div style="display:flex;align-items:center;gap:6px"><input name="${name}" aria-label="匯入${label}" value="${esc(group[name])}" placeholder="選填" style="min-width:0;flex:1"><input name="${flag}" type="checkbox" ${group[flag]?'checked':''} hidden style="display:none"><button type="button" class="launchURLShippingToggle" aria-label="${aria}" title="${title}" aria-pressed="${!!group[flag]}" style="border:0;background:transparent;padding:6px;font-size:20px;cursor:pointer;color:${group[flag]?'#d9544d':'#777'}" onclick="launchToggleURLImportShipping(this,'${flag}')">${symbol}</button></div></label>`;
- const openDate=field('openDate','開團日期','例如 1105 或 2026-11-05');
+ const openDate=field('openDate','開團日期','例如 0115');
  const closeDate=field('closeDate','收單日期','選填');
  const shipDate=field('shipDate','出荷日期','選填');
  const openTime=field('openTime','開賣時間','例如 10、1030');
@@ -11194,7 +11205,7 @@ function launchRobotStageDraftCheck(event){
  const url=String(form.elements.urls.value||'').trim();
  if(url&&(!session.hasRead||url!==String(session.urls).trim()||!session.selected.size)){status.textContent='請先讀取網址並至少勾選一件商品。';return;}
  if(!url&&session.items.length){status.textContent='請恢復商品網站網址或取消重新建立。';return;}
- for(const [v,valid,label] of [[group.openDate,launchNormalizeOpenDate,'開團日期'],[group.openTime,launchNormalizeOpenTime,'開賣時間'],[group.closeTime,launchNormalizeOpenTime,'收單時間']]){
+ for(const [v,valid,label] of [[group.openDate,v=>launchNormalizeOpenDateInput(v,session.group.openDate),'開團日期'],[group.openTime,launchNormalizeOpenTime,'開賣時間'],[group.closeTime,launchNormalizeOpenTime,'收單時間']]){
   if(valid(v)===null){status.textContent='請先更正'+label+'。';return;}
  }
  const selected=launchURLImportSelectedProducts(session,status);if(!selected)return;if(selected.length>200){status.textContent='每團最多 200 項，請減少選取。';return;}
@@ -11272,7 +11283,7 @@ async function launchRobotStageSave(button){
    status.textContent='上傳已預覽圖片 '+i+'/'+queue.length+'…';
    const batch=queue.slice(i,i+6),saved=await launchGitHubImages(batch,{signal:controller.signal});
    if(!active())return;
-   if(!Array.isArray(saved)||saved.length!==batch.length||saved.some(u=>!launchCutoutGitHubURL(u)))throw Error('圖片尚未完成上傳；未建立草稿。');
+   if(!Array.isArray(saved)||saved.length!==batch.length||saved.some((u,j)=>!launchCutoutGitHubURL(u,cover&&batch[j]===cover.preview?null:'png')))throw Error('圖片尚未完成上傳；未建立草稿。');
    batch.forEach((value,index)=>upload.set(value,saved[index]));
   }
   if(!active())return;
@@ -11380,7 +11391,7 @@ async function launchConfirmURLImport(event){
  for(const field of ['name','closeDate','shipDate','domesticShipping','secondShipping','tags','storefrontNote'])groupInfo[field]=String(values.get(field)||'').trim();
  groupInfo.websiteUrl=String((session.newGroup?session.group.websiteUrl:values.get('websiteUrl'))||'').trim();
  if(!session.newGroup)groupInfo.shortUrl=String(values.get('shortUrl')||'').trim();
- groupInfo.openDate=launchNormalizeOpenDate(values.get('openDate'),(session.newGroup?session.seed:session.destination.group).openDate||session.group.openDate);groupInfo.openTime=launchNormalizeOpenTime(values.get('openTime'));
+ groupInfo.openDate=launchNormalizeOpenDateInput(values.get('openDate'),session.group.openDate||(session.newGroup?session.seed:session.destination.group).openDate);groupInfo.openTime=launchNormalizeOpenTime(values.get('openTime'));
  groupInfo.closeTime=launchNormalizeOpenTime(values.get('closeTime'));
  if(!groupInfo.name){error.textContent='請填寫團名';return;}
  if(groupInfo.openDate===null){error.textContent='請輸入有效開團日期，例如 1105';return;}
