@@ -2064,6 +2064,12 @@ function jiwuFillCatalogRows(grid,cardSelector,minTrack,fixedCount,watch=false){
  #launchDialog [data-talking-xxl] .launchProductFields>label:has(>input:is([data-talking-field=original],[data-talking-field=price]))>span{display:block;flex:none;font-size:12px;white-space:normal}
 }
 </style>
+<style id="purchase-japan-history-pill">
+.purchaseJapanHistoryHeading{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#purchaseJapanHistoryToggle{display:inline-grid;place-items:center;box-sizing:border-box;min-width:0;min-height:0;height:1.25em;border:1px solid #594537;border-radius:999px;padding:0 .55em;background:transparent;color:#594537;font:600 .8em/1 system-ui;white-space:nowrap;cursor:pointer;touch-action:manipulation}
+#purchaseJapanHistoryToggle[aria-pressed="true"]{background:#594537;color:#fff}
+#purchaseJapanHistoryToggle:focus-visible{outline:2px solid #594537;outline-offset:2px}
+</style>
 </head>
 <body>
 <main id="loginScreen" class="loginScreen">
@@ -12145,26 +12151,38 @@ function purchaseItemSignature(item){return JSON.stringify([item.code||'',item.n
 function purchaseCheckSignature(order){return JSON.stringify([order.contents||'',order.items.map(purchaseItemSignature)]);}
 function purchaseKindsComplete(order){const counts=purchaseContentCounts(order.contents),keys=Object.keys(counts),signature=purchaseCheckSignature(order);return keys.length>0&&keys.every(key=>order.checkedKinds?.[key]?.count===counts[key]&&order.checkedKinds[key].signature===signature);}
 // A category rename must not undo a completed count of the exact same items.
+function purchaseSameCountedItem(saved,current){
+ if(saved===current)return true;
+ try{
+  const [code,name,original,role,qty]=JSON.parse(saved),next=JSON.parse(current);
+  // Only a display-name change with a known identical code and quantity.
+  return !!code&&code===next[0]&&original===next[2]&&role===next[3]&&qty===next[4]&&qty>0;
+ }catch{return false;}
+}
 function purchaseReconcileJapanChecks(order){
  const saved=order.checkedKinds;
  if(!saved||!Object.keys(saved).length)return;
- const signature=purchaseCheckSignature(order),entries=Object.values(saved);
- if(entries.every(entry=>entry?.signature===signature))return;
- const current=purchaseContentCounts(order.contents),previous=entries[0]?.signature;
- // Never combine evidence from different versions, or infer a new check from a partial one.
- if(!previous||!entries.every(entry=>entry?.signature===previous))return;
- let snapshot;
- try{snapshot=JSON.parse(previous);}catch{return;}
- if(!Array.isArray(snapshot)||typeof snapshot[0]!=='string'||!Array.isArray(snapshot[1]))return;
- if(previous!==purchaseCheckSignature({...order,contents:snapshot[0]}))return;
- const old=purchaseContentCounts(snapshot[0]),keys=Object.keys(old);
- const verified=kind=>old[kind]>0&&saved[kind]?.count===old[kind];
+ const signature=purchaseCheckSignature(order),current=purchaseContentCounts(order.contents),currentItems=order.items.map(purchaseItemSignature);
+ const originals=new Map();
+ const matchingCounts=previous=>{
+  if(originals.has(previous))return originals.get(previous);
+  let counts=null;
+  try{
+   const [text,items]=JSON.parse(previous);
+   if(typeof text==='string'&&Array.isArray(items)&&items.length===currentItems.length&&items.every((item,i)=>purchaseSameCountedItem(item,currentItems[i])))counts=purchaseContentCounts(text);
+  }catch{}
+  originals.set(previous,counts);return counts;
+ };
  const total=counts=>Object.values(counts).reduce((sum,n)=>sum+n,0);
- const complete=keys.length>0&&keys.every(verified)&&total(old)===total(current)&&
-   total(current)===order.items.reduce((sum,item)=>sum+Number(item.quantity),0);
- order.checkedKinds=Object.fromEntries(Object.entries(current)
-   .filter(([kind,count])=>complete||(verified(kind)&&count===old[kind]))
-   .map(([kind,count])=>[kind,{count,signature}]));
+ const previous=Object.values(saved)[0]?.signature,old=matchingCounts(previous);
+ const oldKeys=old?Object.keys(old):[];
+ const complete=oldKeys.length>0&&Object.values(saved).every(entry=>entry?.signature===previous)&&oldKeys.every(key=>saved[key]?.count===old[key])&&
+    total(old)===total(current)&&total(current)===order.items.reduce((sum,item)=>sum+Number(item.quantity),0);
+ // Never let an outdated category snapshot discard another still-valid one.
+ order.checkedKinds=Object.fromEntries(Object.entries(current).filter(([kind,count])=>{
+  const entry=saved[kind];
+  return complete||(entry?.count===count&&matchingCounts(entry.signature)?.[kind]===count);
+ }).map(([kind,count])=>[kind,{count,signature}]));
 }
 function purchasePrepareJapanChecks(order){
  if(purchaseOrderRegion(order)==='')purchaseReconcileJapanChecks(order);
@@ -12214,12 +12232,34 @@ function purchaseJapanPackingSummary(date,visible){
  const freight=[...totals].map(([currency,amount])=>(currency==='TWD'?'NT$':currency==='CNY'?'R':currency+' ')+money(amount)).join('、')||'未填';
  return `<div class="purchaseBatchSummary" style="display:flex;align-items:center;column-gap:16px;flex-wrap:nowrap;white-space:nowrap;overflow-x:auto"><span>重量：${weight}</span><span>${members.length}筆訂單</span><button type="button" class="purchaseBatchFreight" style="appearance:none;background:transparent;border:0;padding:0;color:inherit;font:inherit;cursor:pointer" data-packing-date="${esc(date)}" aria-label="編輯打包運費" onclick="purchaseJapanFreightDialog(this.dataset.packingDate)">運費：${esc(freight)}</button></div>${purchaseJapanBatchContents(members)}`;
 }
-function purchasePackingGroups(){
- const groups=new Map();for(const order of purchaseVisibleOrders()){const date=purchasePackingDate(order);if(!groups.has(date))groups.set(date,[]);groups.get(date).push(order);}
+let purchaseJapanHistory=false;
+function purchaseJapanHistoryBatches(orders=purchaseOrders,pending=purchaseCheckJobs){
+ const batches=new Map(),busy=new Set(pending.flatMap(job=>(job.orders||[]).map(target=>target.number)));
+ for(const o of orders){
+  if(purchaseOrderRegion(o)!==''||!['已到貨','已完成'].includes(o.status))continue;
+  const date=purchasePackingDate(o);if(!date)continue;
+  if(!batches.has(date))batches.set(date,[]);
+  batches.get(date).push(o);
+ }
+ return new Set([...batches].filter(([,members])=>members.every(order=>!busy.has(order.number)&&purchaseKindsComplete(order))).map(([date])=>date));
+}
+function purchaseToggleJapanHistory(){
+ if(!purchaseJapanChecking())return;
+ purchaseJapanHistory=!purchaseJapanHistory;
+ purchaseRefreshChecks();
+ document.getElementById('purchaseJapanHistoryToggle')?.focus({preventScroll:true});
+}
+function purchaseJapanHistoryView(){
+ const history=purchaseJapanHistoryBatches(),visible=purchaseVisibleOrders(),inside=o=>history.has(purchasePackingDate(o))===purchaseJapanHistory;
+ const count=visible.filter(inside).length,list=purchasePackingGroups(history);
+ return `<h3 class="purchaseJapanHistoryHeading"><span>訂單記錄 (${count})</span><button id="purchaseJapanHistoryToggle" type="button" aria-pressed="${purchaseJapanHistory}" onclick="purchaseToggleJapanHistory()">歷史訂單</button></h3>${list||`<p>${purchaseJapanHistory?'尚無符合的歷史訂單':'尚無待點貨的訂單'}</p>`}`;
+}
+function purchasePackingGroups(history=null){
+ const groups=new Map();for(const order of purchaseVisibleOrders()){const date=purchasePackingDate(order);if(history&&history.has(date)!==purchaseJapanHistory)continue;if(!groups.has(date))groups.set(date,[]);groups.get(date).push(order);}
  return [...groups].sort(([a],[b])=>a&&b?b.localeCompare(a):a?-1:b?1:0).map(([date,orders])=>{
   const label=date?esc(purchaseDateLabel(date))+' 打包':'未填打包日期';
   if(!purchaseJapanChecking())return `<section class="purchasePackingDateGroup"><h3>${label}</h3>${purchaseOrderCards(orders)}</section>`;
-  const expanded=purchaseExpandedPackingDates.has(date);const members=purchaseOrders.filter(o=>purchaseOrderRegion(o)===''&&purchasePackingDate(o)===date&&['已到貨','已完成'].includes(o.status));const done=purchaseJapanBatchComplete(members.length?members:orders);
+  const expanded=purchaseExpandedPackingDates.has(date);const members=purchaseOrders.filter(o=>purchaseOrderRegion(o)===''&&purchasePackingDate(o)===date&&['已到貨','已完成'].includes(o.status));const done=history?history.has(date):purchaseJapanBatchComplete(members.length?members:orders);
   return `<section class="purchasePackingDateGroup purchaseBatchCard ${done?'isChecked':''}"><header class="purchaseBatchHeading"><button type="button" class="purchaseBatchDate" style="display:inline-flex;align-items:center;gap:7px" data-packing-date="${esc(date)}" aria-expanded="${expanded}" onclick="purchaseTogglePackingDate(this)">${label}<span aria-hidden="true">${expanded?'▾':'◂'}</span></button>${purchaseJapanPackingSummary(date,orders)}</header><div class="purchasePackingDateItems" ${expanded?'':'hidden'}>${expanded?purchaseOrderCards(orders):''}</div></section>`;
  }).join('');
 }
@@ -12234,11 +12274,54 @@ function purchaseContentSummary(){
 }
 const purchaseCheckJobs=[];let purchaseCheckRunning=false;
 try{purchaseCheckJobs.push(...JSON.parse(sessionStorage.getItem('jiwu_supabase_test_purchase_checks')||'[]'));}catch(_){}
+const purchaseRecoveredChecks=new Set(purchaseCheckJobs.map(job=>job.id)),purchaseRecoveredReview=new Map();
+function purchaseRecoverCheckStatus(job,orders){
+ const byNumber=new Map(orders.map(o=>[o.number,o]));
+ const lines=(job.orders||[]).map(t=>[t,byNumber.get(t.number)]);
+ if(!lines.length||lines.every(([,o])=>o&&purchaseOrderRegion(o)!==''))return 'unrelated';
+ if(lines.some(([t,o])=>!o||purchaseOrderRegion(o)!==''||!purchaseJapanCheckSnapshotMatches(t.signature,purchaseCheckSignature(o))))return 'conflict';
+ if(job.checked!==true)return 'confirm';
+ const saved=lines.every(([t,o])=>{
+  if(job.type==='items')return Array.isArray(t.indexes)&&t.indexes.length>0&&t.indexes.every(i=>Number.isInteger(i)&&Number(o.items[i]?.checkedAt)>0);
+  if(job.type!=='kind')return false;
+  const count=purchaseContentCounts(o.contents)[job.kind],entry=o.checkedKinds?.[job.kind];
+  return count>0&&entry?.count===count&&entry.signature===purchaseCheckSignature(o);
+ });
+ return saved?'alreadySaved':'confirm';
+}
+function purchaseReviewRecoveredChecks(authoritative){
+ purchaseRecoveredReview.clear();
+ for(const job of purchaseCheckJobs)if(purchaseRecoveredChecks.has(job.id))purchaseRecoveredReview.set(job.id,purchaseRecoverCheckStatus(job,authoritative));
+ while(purchaseCheckJobs.length&&purchaseRecoveredReview.get(purchaseCheckJobs[0].id)==='alreadySaved'){
+  const job=purchaseCheckJobs.shift();purchaseRecoveredChecks.delete(job.id);purchaseRecoveredReview.delete(job.id);purchaseKeepChecks();
+ }
+}
+function purchasePromptRecoveredCheck(job,status){
+ if(!status||status==='alreadySaved'){purchaseEditToast('請先重新整理，核對這筆舊點貨確認是否已儲存',true);const retry=document.querySelector('#purchaseEditToast button');if(retry)retry.onclick=()=>purchaseLoad();return;}
+ const conflict=status==='conflict';
+ purchaseEditToast(conflict?'這筆舊點貨的訂單內容已變更，請核對後重新勾選':'這筆舊點貨尚未儲存，請重新確認',true);
+ const retry=document.querySelector('#purchaseEditToast button');if(!retry)return;
+ retry.textContent=conflict?'捨棄舊確認':'重新確認';
+ retry.onclick=()=>{
+  if(purchaseCheckJobs[0]!==job||purchaseCheckRunning)return;
+  if(!confirm(conflict?'捨棄這筆未儲存的舊確認？已儲存的點貨不會變更。':(job.checked?'確定儲存這筆舊的點貨確認？':'確定取消這筆原本的點貨確認？')))return;
+  purchaseRecoveredChecks.delete(job.id);purchaseRecoveredReview.delete(job.id);
+  if(conflict){purchaseCheckJobs.shift();purchaseKeepChecks();void purchaseLoad();}
+  else{purchaseApplyCheck(job);void purchaseDrainChecks();}
+ };
+}
 function purchaseKeepChecks(){try{sessionStorage.setItem('jiwu_supabase_test_purchase_checks',JSON.stringify(purchaseCheckJobs));}catch(_) {}}
+function purchaseJapanCheckSnapshotMatches(saved,current){
+ if(saved===current)return true;
+ try{
+  const old=JSON.parse(saved),next=JSON.parse(current);
+  return Array.isArray(old)&&old.length===2&&typeof old[0]==='string'&&old[0]===next[0]&&Array.isArray(old[1])&&old[1].length===next[1].length&&old[1].every((item,i)=>purchaseSameCountedItem(item,next[1][i]));
+ }catch{return false;}
+}
 function purchaseApplyCheck(job){
- job.orders.forEach(target=>{const order=purchaseOrders.find(o=>o.number===target.number);if(!order||purchaseCheckSignature(order)!==target.signature)return;
+ job.orders.forEach(target=>{const order=purchaseOrders.find(o=>o.number===target.number);if(!order)return;const signature=purchaseCheckSignature(order);if(signature!==target.signature&&(purchaseOrderRegion(order)!==''||!purchaseJapanCheckSnapshotMatches(target.signature,signature)))return;
  if(job.type==='items')target.indexes.forEach(index=>{if(order.items[index])order.items[index].checkedAt=job.checked?job.at:0;});
- else{order.checkedKinds={...(order.checkedKinds||{})};if(purchaseContentCounts(order.contents)[job.kind]){if(job.checked)order.checkedKinds[job.kind]={count:purchaseContentCounts(order.contents)[job.kind],signature:target.signature};else delete order.checkedKinds[job.kind];}}
+ else{order.checkedKinds={...(order.checkedKinds||{})};if(purchaseContentCounts(order.contents)[job.kind]){if(job.checked)order.checkedKinds[job.kind]={count:purchaseContentCounts(order.contents)[job.kind],signature};else delete order.checkedKinds[job.kind];}}
  });
  if(job.type==='kind'){const orders=job.orders.map(x=>purchaseOrders.find(o=>o.number===x.number)).filter(Boolean);const complete=orders.length>0&&orders.every(purchaseKindsComplete);orders.filter(o=>purchaseOrderRegion(o)!=='').forEach(o=>o.items.forEach(item=>item.checkedAt=complete?job.at:0));}
 }
@@ -12261,7 +12344,7 @@ function purchaseCheckOrderCard(event,orderIndex){
 function purchaseCheckKind(kind){const orders=purchaseVisibleOrders().filter(o=>purchaseContentCounts(o.contents)[kind]>0);if(!orders.length)return;const checked=!orders.every(o=>o.checkedKinds?.[kind]?.count===purchaseContentCounts(o.contents)[kind]&&o.checkedKinds[kind].signature===purchaseCheckSignature(o));purchaseQueueCheck({type:'kind',kind,checked,orders:purchaseVisibleOrders().map(o=>({number:o.number,signature:purchaseCheckSignature(o)}))});}
 async function purchaseDrainChecks(){
  if(purchaseCheckRunning)return;purchaseCheckRunning=true;
- try{while(purchaseCheckJobs.length){const job=purchaseCheckJobs[0];launchMoveProgress(job.id,'點貨確認','傳送中','','儲存點貨');try{await launchPost('purchaseCheck',{job:JSON.stringify(job),requestId:job.id},job.id);purchaseCheckJobs.shift();purchaseKeepChecks();launchMoveProgress(job.id,'點貨確認','完成','','儲存點貨');}catch(e){launchMoveProgress(job.id,'點貨確認','失敗',e.message,'儲存點貨');purchaseEditToast('點貨確認尚未儲存：'+e.message,true);const retry=document.querySelector('#purchaseEditToast button');if(retry)retry.onclick=()=>purchaseDrainChecks();break;}}}finally{purchaseCheckRunning=false;purchaseRefreshChecks();}
+ try{while(purchaseCheckJobs.length){const job=purchaseCheckJobs[0];if(purchaseRecoveredChecks.has(job.id)&&purchaseRecoveredReview.get(job.id)!=='unrelated'){purchasePromptRecoveredCheck(job,purchaseRecoveredReview.get(job.id));break;}launchMoveProgress(job.id,'點貨確認','傳送中','','儲存點貨');try{await launchPost('purchaseCheck',{job:JSON.stringify(job),requestId:job.id},job.id);purchaseCheckJobs.shift();purchaseRecoveredChecks.delete(job.id);purchaseRecoveredReview.delete(job.id);purchaseKeepChecks();launchMoveProgress(job.id,'點貨確認','完成','','儲存點貨');}catch(e){launchMoveProgress(job.id,'點貨確認','失敗',e.message,'儲存點貨');purchaseEditToast('點貨確認尚未儲存：'+e.message,true);const retry=document.querySelector('#purchaseEditToast button');if(retry)retry.onclick=()=>purchaseDrainChecks();break;}}}finally{purchaseCheckRunning=false;purchaseRefreshChecks();}
 }
 setInterval(()=>{if(document.body.dataset.page==='purchase'&&purchaseClickChecking()&&!document.getElementById('appDialog')&&!backendInputFocused()){const box=document.getElementById('purchaseManagement');if(box)box.innerHTML=purchaseDailyView();}},10000);
 function purchasePackingPlan(orders){
@@ -12921,6 +13004,7 @@ function purchaseRecordFilters(){return purchaseView==='manage'?`<span class="pu
 function purchaseFilterRecords(status){purchaseRecordStatus=purchaseRecordStatus===status?'':status;purchaseSelectedDate='';purchaseDateCollapsed=false;renderPurchase();purchaseLoadImages();}
 function purchaseRecordsTitle(){return purchaseView==='packed'||purchaseView==='arrived'?`訂單記錄 (${purchaseVisibleOrders().length})`:'訂單記錄';}
 function purchaseDailyView(){
+ if(purchaseJapanChecking())return purchaseJapanHistoryView();
  const allDays=purchaseDailyTotals(purchaseFilteredOrders());if(!allDays.length)return (purchaseView==='packed'||purchaseView==='arrived'?'<h3>訂單記錄 (0)</h3>':`<h3 class="purchaseRecordsHeading">訂單記錄 ${purchaseRecordFilters()}</h3>`)+(purchaseRegion==='cn'&&purchaseView==='manage'?'<div class="purchaseDateTabs"><button type="button" class="btn" aria-label="手動登記訂單" onclick="purchaseManualDialog()">＋</button></div>':'')+'<p>尚無訂購紀錄</p>';
  if(purchaseNoMonths())return `${purchaseContentSummary()}<h3>${purchaseRecordsTitle()}</h3>${purchasePackingGroups()}${purchaseJapanChecking()?'':purchaseProductCards(purchaseVisibleProducts())}`;
  const months=[...new Set(allDays.map(d=>purchaseMonthKey(d.date)))];
@@ -13988,7 +14072,7 @@ async function purchaseLoad(){
  const epoch=backendSyncPageEpochs.get('purchase')||0;if(purchaseLoadPromise&&purchaseLoadEpoch===epoch)return purchaseLoadPromise;
  purchaseLoadEpoch=epoch;const task=purchaseLoadData(epoch).finally(()=>{if(purchaseLoadPromise===task)purchaseLoadPromise=null;});purchaseLoadPromise=task;return task;
 }
-async function purchaseLoadData(epoch=backendSyncPageEpochs.get('purchase')||0){const auth=authToken,valid=()=>epoch===(backendSyncPageEpochs.get('purchase')||0)&&auth===authToken&&!backendSyncPageBusy('purchase');try{const r=await api('purchaseOrders');if(!valid()){backendSyncDirty.add('purchase');return;}if(backendDeferRead('purchase',purchaseOrdersLoaded))return;purchaseOrders=r.orders||[];purchaseRegistrationQueue.forEach((p,number)=>{if(!purchaseOrders.some(o=>o.number===number))purchaseOrders.unshift({number,region:p.region,date:p.date,tracking:p.tracking||'',weight:p.weight??'',payCurrency:p.payCurrency,shipping:p.shipping??'',contents:p.contents||'',note:p.note||'',channel:p.channel||'',orderURL:p.orderURL,status:p.status||'未出貨',items:JSON.parse(p.items)});});purchaseOverlayPending();purchaseOrders.forEach(purchasePrepareJapanChecks);purchaseSyncSharedNames();purchaseCheckJobs.forEach(purchaseApplyCheck);purchaseDrainChecks();purchaseDrainEdits();purchaseDrainRegistrations();purchaseMessage='';purchaseOrdersLoaded=true;}catch(e){if(!valid()){backendSyncDirty.add('purchase');return;}purchaseMessage=jiwuErrorText(e,'data');}if(document.body.dataset.page==='purchase'){if(backendInputFocused()){backendDeferPaint('purchase');const input=document.getElementById('purchaseSearch');if(input===document.activeElement&&input.value.trim())afterInputPaint(()=>{if(input.isConnected&&!purchaseSearchComposing)purchaseRunSearch(input.value);});}else renderPurchase();}purchaseLoadImages();}
+async function purchaseLoadData(epoch=backendSyncPageEpochs.get('purchase')||0){const auth=authToken,valid=()=>epoch===(backendSyncPageEpochs.get('purchase')||0)&&auth===authToken&&!backendSyncPageBusy('purchase');try{const r=await api('purchaseOrders');if(!valid()){backendSyncDirty.add('purchase');return;}if(backendDeferRead('purchase',purchaseOrdersLoaded))return;purchaseOrders=r.orders||[];purchaseOrders.forEach(purchasePrepareJapanChecks);purchaseReviewRecoveredChecks(purchaseOrders);purchaseRegistrationQueue.forEach((p,number)=>{if(!purchaseOrders.some(o=>o.number===number))purchaseOrders.unshift({number,region:p.region,date:p.date,tracking:p.tracking||'',weight:p.weight??'',payCurrency:p.payCurrency,shipping:p.shipping??'',contents:p.contents||'',note:p.note||'',channel:p.channel||'',orderURL:p.orderURL,status:p.status||'未出貨',items:JSON.parse(p.items)});});purchaseOverlayPending();purchaseOrders.forEach(purchasePrepareJapanChecks);purchaseSyncSharedNames();purchaseCheckJobs.filter(job=>!purchaseRecoveredChecks.has(job.id)||purchaseRecoveredReview.get(job.id)==='unrelated').forEach(purchaseApplyCheck);purchaseDrainChecks();purchaseDrainEdits();purchaseDrainRegistrations();purchaseMessage='';purchaseOrdersLoaded=true;}catch(e){if(!valid()){backendSyncDirty.add('purchase');return;}purchaseMessage=jiwuErrorText(e,'data');}if(document.body.dataset.page==='purchase'){if(backendInputFocused()){backendDeferPaint('purchase');const input=document.getElementById('purchaseSearch');if(input===document.activeElement&&input.value.trim())afterInputPaint(()=>{if(input.isConnected&&!purchaseSearchComposing)purchaseRunSearch(input.value);});}else renderPurchase();}purchaseLoadImages();}
 function purchasePaintProductCards(restoreFocus=false){
  const grid=document.querySelector('#purchaseManagement .purchaseProductScroll');
  if(!grid)return;
