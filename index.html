@@ -986,6 +986,7 @@ button.inventoryScanProduct::after{content:'›';font-size:22px;color:#999}
 .inventoryPriceDivider{color:#bbb;font-size:9px}
 .inventorySale{color:#F2A000;font-size:11px;font-weight:700}
 .inventorySaleButton{border:0;background:transparent;padding:0;color:#F2A000;font-size:11px;font-weight:700;line-height:13px;cursor:pointer}
+.inventorySaleButton.inventoryHistoryPrice{color:#647c96}
 .inventoryInlinePriceInput{width:58px;min-width:0;border:1px solid #d8c9ed;border-radius:4px;padding:2px 3px;text-align:center;font-size:10px;line-height:14px}
 .inventoryAvailability:disabled{opacity:.65;cursor:wait}
 .inventoryStockLine{width:100%;min-height:13px;display:flex;align-items:center;justify-content:center;gap:4px;color:#777;font-size:11px;line-height:13px;white-space:nowrap;font-weight:400;margin-top:1px}
@@ -1431,6 +1432,23 @@ body[data-page="online"] .topStarButton{display:inline-flex}
 .inventoryEditDialog .inventoryCommonEditor .inventoryCommonExtra>label[data-edit-field]{grid-column:1/-1!important}
 .inventoryEditDialog .inventoryCommonEditor .inventoryCommonExtra>label[data-edit-field=japanesename]>div{display:flex!important;flex:1 1 0!important;width:0!important;min-width:0!important}
 .inventoryEditDialog .inventoryCommonEditor .inventoryCommonExtra>label[data-edit-field=japanesename]>div>button{flex:none;white-space:nowrap}
+
+/* Left-hand field labels use the same four-character measure on desktop.
+   Give type and role more room rather than squeezing selected values. */
+@media(min-width:601px){
+ .inventoryEditDialog .inventoryCommonEditor .inventoryCommonTop{grid-template-columns:minmax(0,1.45fr) minmax(0,1.3fr) minmax(0,2.25fr)}
+ .inventoryEditDialog .inventoryCommonEditor .inventoryCommonNumbers{grid-template-columns:minmax(0,1.35fr) repeat(4,minmax(0,1fr))}
+ .inventoryEditDialog.isMermaidInventoryEdit .inventoryCommonEditor .inventoryCommonNumbers{grid-template-columns:minmax(0,1.35fr) repeat(3,minmax(0,1fr))}
+ .inventoryEditDialog .inventoryCommonEditor .dialogGrid :is(.inventoryCommonTop,.inventoryCommonNumbers)>label:first-child,
+ .inventoryEditDialog .inventoryCommonEditor .dialogGrid .inventoryCommonExtra>label,
+ .inventoryEditDialog .inventoryCommonEditor .dialogGrid>label[data-edit-field],
+ .inventoryEditDialog .inventoryCommonEditor .dialogGrid .inventoryCommonSingleSpec>label:is([data-edit-field=url],[data-edit-field=code],[data-edit-field=size]){gap:4px!important}
+ .inventoryEditDialog .inventoryCommonEditor .dialogGrid :is(.inventoryCommonTop,.inventoryCommonNumbers)>label:first-child>.inventoryCommonLabel,
+ .inventoryEditDialog .inventoryCommonEditor .dialogGrid .inventoryCommonExtra>label>.inventoryCommonLabel,
+ .inventoryEditDialog .inventoryCommonEditor .dialogGrid>label[data-edit-field]>.inventoryCommonLabel,
+ .inventoryEditDialog .inventoryCommonEditor .dialogGrid .inventoryCommonSingleSpec>label:is([data-edit-field=url],[data-edit-field=code],[data-edit-field=size])>.inventoryCommonLabel{flex:0 0 4em!important;min-width:4em}
+}
+
 
 #inventoryGrid .inventoryStockLine .inventoryCountFull{display:none}
 #inventoryGrid .inventoryStockLine .inventoryCountShort{display:inline}
@@ -15737,7 +15755,7 @@ function inventoryEditorResponsive(form,row,item,group){
   const node=field(key);if(!node)continue;
   const text=node.querySelector('.inventoryMobileLabel')?.textContent;
   node.querySelectorAll('.inventoryDesktopLabel,.inventoryMobileLabel').forEach(n=>n.remove());
-  const title=document.createElement('span');title.className='inventoryCommonLabel';title.textContent=key==='nonstock'?'預訂':key==='url'?'商品網址':key==='size'&&group?'實際尺寸':({image:'圖　　片',code:'貨　　號',size:'尺　　寸',japanesename:'原　　名',kind:'種　　類'}[key]||text);
+  const title=document.createElement('span');title.className='inventoryCommonLabel';title.textContent=key==='nonstock'?'預訂':key==='url'?'商品網址':key==='size'&&group?'實際尺寸':({image:'圖　　片',code:'貨　　號',size:'尺　　寸',japanesename:'原　　名',kind:'種　　類',original:'原　　價'}[key]||text);
   node.prepend(title);if(key==='format'&&group)title.classList.add('inventoryCommonSizeFormat');
  }
  grid.prepend(wrap('inventoryCommonTop',[field('kind'),field('role'),field('name')]),wrap('inventoryCommonNumbers',[field('original'),field('price'),field('stock'),field('store'),field('nonstock')]));
@@ -16298,21 +16316,38 @@ function inventoryHistoryItem(item){
   return {kind:String(inventoryValue(item,['種類','類型','商品種類','品項'])||''),original:inventoryValue(item,['原價','定價','原售價','牌價'])};
 }
 function inventoryPaintPriceHistory(){
-  document.querySelectorAll('.inventoryHistoryPrice').forEach(node=>node.remove());
+  document.querySelectorAll('#appDialog .inventoryHistoryPrice').forEach(node=>node.remove());
+  const historyTitle=references=>references.slice(0,10).map(ref=>`${ref.date||''} ${ref.group}：$${money(ref.price)}`).join('\n');
   const paint=(target,item,apply)=>{
     if(!target||!item)return;
     const references=inventoryHistoryState.prices[launchHistoryKey(item)]||[];
     if(!references.length)return;
     const button=document.createElement('button');button.type='button';button.className='launchHistoryPrice inventoryHistoryPrice';
     button.textContent='('+money(references[0].price)+')';button.style.cssText='border:0;background:none;padding:2px 3px;cursor:pointer';
-    button.title=references.slice(0,10).map(ref=>`${ref.date||''} ${ref.group}：$${money(ref.price)}`).join('\n');
+    button.title=historyTitle(references);
     button.setAttribute('aria-label','套用過往開價 '+money(references[0].price));
     button.onclick=event=>{event.preventDefault();event.stopPropagation();apply(references[0].price,button);};target.appendChild(button);
   };
   document.querySelectorAll('#inventoryGrid .inventoryCard[data-row]').forEach(card=>{
     const row=Number(card.dataset.row),item=inventoryRows.find(item=>Number(item.row)===row);
     if(!item||String(inventoryValue(item,['售價','價格','銷售價'])??'').trim()!=='')return;
-    paint(card.querySelector('.inventoryPrices'),inventoryHistoryItem(item),(value,button)=>inventoryApplyHistoryPrice(row,value,button));
+    const button=card.querySelector('.inventorySaleButton');
+    if(!button)return; // Leave an active inline edit alone.
+    const references=inventoryHistoryState.prices[launchHistoryKey(inventoryHistoryItem(item))]||[];
+    const price=Math.ceil(Number(references[0]?.price));
+    if(!Number.isFinite(price)||price<=0){
+      if(button.classList.contains('inventoryHistoryPrice')){
+        button.classList.remove('inventoryHistoryPrice');
+        button.textContent='—';button.title='點擊修改售價';button.removeAttribute('aria-label');
+        button.onclick=()=>beginInventoryPriceEdit(row,button);
+      }
+      return;
+    }
+    const display='$'+money(price);
+    button.classList.add('inventoryHistoryPrice');
+    button.textContent=display;button.title=historyTitle(references);
+    button.setAttribute('aria-label','確認預估售價 '+display);
+    button.onclick=event=>{event.preventDefault();event.stopPropagation();inventoryApplyHistoryPrice(row,price,button);};
   });
   const form=document.querySelector('#appDialog .inventoryEditDialog form');
   if(form&&String(form.querySelector('#inventoryEditPrice')?.value??'').trim()===''){
@@ -16357,9 +16392,11 @@ function inventoryBindPriceHistory(form){
 async function inventoryApplyHistoryPrice(row,value,button){
   const item=inventoryRows.find(item=>Number(item.row)===Number(row)),price=String(Math.ceil(Number(value)));
   if(!item||String(inventoryValue(item,['售價','價格','銷售價'])??'').trim()!==''||inventoryProductSaves.has(Number(row)))return;
-  button.disabled=true;inventoryProductSaves.set(Number(row),true);
+  button.disabled=true;
   try{
-    await apiBackground('setInventoryPrice',{row,price});
+    const pending=apiBackground('setInventoryPrice',{row,price});
+    inventoryProductSaves.set(Number(row),pending);
+    await pending;
     const index=inventoryHeaderIndex(['售價','價格','銷售價']);
     if(index>=0){item.values[index]=Number(price);if(item.display)item.display[index]=price;}
     inventoryLoadedAt=Date.now();saveInventorySessionCache();renderInventoryContent();
