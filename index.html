@@ -3123,12 +3123,12 @@ function launchRecentReference(action){
  if(!backendPushClient?.status().connected||backendSyncNeedsRevision||backendSyncWrites||Date.now()-entry.at>=30000)return null;
  return Promise.resolve(entry.value);
 }
-function launchReadReference(action){
+function launchReadReference(action,read=api){
  const recent=launchRecentReference(action);
  if(recent)return recent;
  const entry={scope:launchReferenceScope(action)};
  launchReferenceReads.set(action,entry);
- entry.pending=api(action,action==='online'?{compact:'0',fresh:'1'}:{}).then(data=>{
+ entry.pending=read(action,action==='online'?{compact:'0',fresh:'1'}:{}).then(data=>{
   if(action==='online'){
    const headers=data.headers||[],rows=data.format==='online-matrix-v1'?(data.rows||[]).map((r,index)=>({row:r[0],itemId:data.rowIds?.[index],orderTime:data.orderTimes?.[index],data:Object.fromEntries(headers.map((h,i)=>[h,r[i+1]]))})):(data.rows||[]);
    const groups=new Map();
@@ -3155,7 +3155,7 @@ function launchPaintOrderBadges(){
   if(group&&badges)badges.outerHTML=launchAvailabilityBadges(group);
  });
 }
-function launchLoadOrderBadges(){
+function launchLoadOrderBadges(read=backendPaintRead){
  if(launchStatus!=='最新開團'||launchCurrent||!launchGroups.length)return Promise.resolve();
  const scope=launchReferenceScope('online');
  if(launchOrderBadgeScope===scope){
@@ -3163,10 +3163,10 @@ function launchLoadOrderBadges(){
   if(Date.now()-launchOrderBadgeLoadedAt<30000)return Promise.resolve();
  }
  launchOrderBadgeScope=scope;launchOrderBadgeLoadedAt=0;
- const pending=(launchRecentReference('online')||api('online',{compact:'1',fresh:'1'})).then(data=>{
+ const pending=(launchRecentReference('online')||read('online',{compact:'1',fresh:'1'})).then(data=>{
   if(launchOrderBadgePending!==pending)return;
   if(scope!==launchReferenceScope('online')){
-   if(authToken&&appStarted&&document.body.dataset.page==='launch')void launchLoadOrderBadges().catch(()=>{});
+   if(authToken&&appStarted&&document.body.dataset.page==='launch')void launchLoadOrderBadges(read).catch(()=>{});
    return;
   }
   const headers=data.headers||[],header=findHeader(headers,['團名','開團名稱']),column=headers.indexOf(header)+1,groups=new Set();
@@ -4715,6 +4715,7 @@ function launchPaintPriceHistory(){
  const form=document.querySelector('#launchDialog [data-launch-product-form]');if(form?.elements.price)show(form.elements.price,launchHistoryFormItem());
 }
 function launchLoadPriceHistory(){
+ const read=backendPaintRead;
  if(!launchCurrent||launchExportRendering)return;
  clearTimeout(launchHistoryTimer);launchHistoryTimer=setTimeout(async()=>{
   const group=launchCurrent;if(!group)return;
@@ -4724,7 +4725,7 @@ function launchLoadPriceHistory(){
   if(launchHistoryState.groupId!==group.id)launchHistoryState={groupId:group.id,signature:'',time:0,prices:{}};
   if(launchHistoryState.signature===signature&&Date.now()-launchHistoryState.time<60000){launchPaintPriceHistory();return;}
   if(!request.length){launchHistoryState.prices={};launchPaintPriceHistory();return;}
-  try{const data=await api('launchPriceHistory',{groupId:group.id,items:JSON.stringify(request)});if(launchCurrent!==group)return;
+  try{const data=await read('launchPriceHistory',{groupId:group.id,items:JSON.stringify(request)});if(launchCurrent!==group)return;
    launchHistoryState={groupId:group.id,signature,time:Date.now(),prices:data.prices||{}};launchPaintPriceHistory();
   }catch(error){console.warn('過往開價暫時無法讀取',error.message);}
  },200);
@@ -6551,7 +6552,7 @@ let launchKindsRead=null;
 function launchReadProductKinds(){
  const key=JSON.stringify([authToken,backendSyncPageVersions.get('inventory')||'',backendSyncPageEpochs.get('inventory')||0]);
  if(launchKindsRead?.key===key&&Date.now()-launchKindsRead.at<300000)return launchKindsRead.promise;
- const entry={key,at:Date.now(),promise:api('launchAuxSheet',{kind:'product-kinds'})};launchKindsRead=entry;
+ const entry={key,at:Date.now(),promise:backendPaintRead('launchAuxSheet',{kind:'product-kinds'})};launchKindsRead=entry;
  entry.promise.catch(()=>{if(launchKindsRead===entry)launchKindsRead=null;});
  return entry.promise;
 }
@@ -12363,7 +12364,7 @@ const apiReadActions=new Set(['inventoryPhotoSearch','launchUsdReferenceRate','l
 const apiPendingReads=new Map();
 function api(action,params={},progressId){
 if(!apiReadActions.has(action)){const snapshot=backendPrepareWrite(action,params);return backendTrackWrite(action,()=>apiRequest(action,snapshot),snapshot,progressId);}
-const key=JSON.stringify([action,authToken,backendSyncEpoch,Object.entries(params).filter(([name,value])=>name!=='ifRevision'||value!=='').sort(([a],[b])=>a.localeCompare(b))]);
+const key=JSON.stringify([action,authToken,backendSyncEpoch,params[backendAutoRoute]||'',Object.entries(params).filter(([name,value])=>name!=='ifRevision'||value!=='').sort(([a],[b])=>a.localeCompare(b))]);
 if(apiPendingReads.has(key))return apiPendingReads.get(key);
 const request=apiRequest(action,params).finally(()=>{if(apiPendingReads.get(key)===request)apiPendingReads.delete(key);});
 apiPendingReads.set(key,request);
@@ -12455,18 +12456,19 @@ if(browserHost==='munyugurumi.jp'&&['launchProductInfo','launchScrape'].includes
 }
 
 const requestAuth=authToken,requestId=params.requestId||crypto.randomUUID(),controller=new AbortController();
-const timer=setTimeout(()=>controller.abort(),['authCheck','launchGet'].includes(action)?20000:action==='launchAnnouncementPreview'?120000:90000);
+const automatic=params[backendAutoRoute]?.direct===true;
+const timer=setTimeout(()=>controller.abort(),automatic?(action==='backendSync'?4500:15000):['authCheck','launchGet'].includes(action)?20000:action==='launchAnnouncementPreview'?120000:90000);
 try{
 const wire=action==='launchSave'?await launchSaveWireParams(params):params;
-const r=await fetch(API_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...(requestAuth?{token:requestAuth}:{}),...wire,requestId}),signal:controller.signal});
+const r=await fetch(automatic?backendAutoURL:API_URL,{...(automatic?{mode:'cors',credentials:'omit',redirect:'error',cache:'no-store'}:{}),method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...(requestAuth?{token:requestAuth}:{}),...wire,requestId}),signal:controller.signal});
 const retryHeader=r.status===429?r.headers.get('Retry-After'):null;
 const retryAfter=retryHeader?(Number(retryHeader)||Math.max(1,Math.ceil((Date.parse(retryHeader)-Date.now())/1000))):undefined;
 let data=window.JIWUTransport?.takeJSON?.(r);
 if(data===undefined){
 const responseText=await r.text();
-try{data=JSON.parse(responseText);}catch(_){throw Object.assign(new Error([502,503,504].includes(r.status)?'伺服器連線暫時失敗（'+r.status+'），請稍後重試；尚未儲存的修改會保留。':'伺服器回應格式異常（'+r.status+'），請稍後重試。'),{status:r.status,retryAfter});}
+try{data=JSON.parse(responseText);}catch(_){throw Object.assign(new Error([502,503,504].includes(r.status)?'伺服器連線暫時失敗（'+r.status+'），請稍後重試；尚未儲存的修改會保留。':'伺服器回應格式異常（'+r.status+'），請稍後重試。'),{status:r.status,retryAfter,invalidJSON:true});}
 }
-try{window.jiwuHostConnectionResult?.(r,data);}catch(_){}
+if(!automatic)try{window.jiwuHostConnectionResult?.(r,data);}catch(_){}
 if(!r.ok||data?.ok===false){
  if(data?.error==='登入已失效，請重新登入'&&authToken===requestAuth){
   window.jiwuForgetStoreSession?.(requestAuth);
@@ -13245,7 +13247,7 @@ function purchaseChiikawaMarketOrder(order){
  return order.orderURL?purchaseChannelFromURL(order.orderURL)==='ちいかわ官網'
   :/^(?:ちいかわマーケット|ちいかわ官網)$/.test(String(order.channel||'').normalize('NFKC').trim());
 }
-function purchaseSummaryCatalogRead(action,params){
+function purchaseSummaryCatalogRead(action,params,read=api){
  // Keep the most recent catalog per request. Editing an order doesn't change the product lists.
  const pages=action==='helperSnapshot'?['launch','inventory']:action==='inventory'?['inventory']:['launch'];
  const version=JSON.stringify([authToken,backendSyncLegacyRevision,...pages.map(page=>[backendSyncPageEpochs.get(page)||0,backendSyncPageVersions.get(page)||backendSyncRevision])]);
@@ -13253,7 +13255,7 @@ function purchaseSummaryCatalogRead(action,params){
  const cached=purchaseSummaryCatalogCache.get(key);
  if(cached?.version===version&&cached.expires>Date.now())return cached.promise;
  for(const [oldKey,entry] of purchaseSummaryCatalogCache)if(entry.expires<=Date.now())purchaseSummaryCatalogCache.delete(oldKey);
- const promise=api(action,params).catch(error=>{if(purchaseSummaryCatalogCache.get(key)?.promise===promise)purchaseSummaryCatalogCache.delete(key);throw error;});
+ const promise=read(action,params).catch(error=>{if(purchaseSummaryCatalogCache.get(key)?.promise===promise)purchaseSummaryCatalogCache.delete(key);throw error;});
  purchaseSummaryCatalogCache.set(key,{promise,version,expires:Date.now()+120000});
  return promise;
 }
@@ -13273,7 +13275,7 @@ function purchaseVerifiedNameMatch(order,item){
  return (sku?purchaseVerifiedByCode.get(sku)||purchaseVerifiedByCode.get(purchaseStatisticsPreorderCode(item,sku)):purchaseVerifiedByName.get(purchaseJapaneseMatchName(item)))||null;
 }
 
-async function purchaseReadSummaryCatalogMatches(orders,publish=()=>{},current=()=>true){
+async function purchaseReadSummaryCatalogMatches(orders,publish=()=>{},current=()=>true,read=api){
  const official=orders.filter(order=>purchaseChiikawaMarketOrder(order)&&!launchSummaryCancelled(order.status));
  const needsCatalog=official.filter(order=>order.items.some(item=>!launchSummaryCancelled(item.status)&&(launchPurchaseSku(item)||purchaseJapaneseMatchName(item))));
  // Verified aliases already take precedence in both the detail labels and the totals.
@@ -13283,7 +13285,7 @@ async function purchaseReadSummaryCatalogMatches(orders,publish=()=>{},current=(
  const groups=new Set(purchaseOrders.filter(order=>purchaseChiikawaMarketOrder(order)&&dates.has(purchaseDateSortKey(order.date)))
   .flatMap(order=>[order.groupName,...order.items.map(item=>item.group)]).map(launchOrderSummaryGroupKey).filter(Boolean));
  const statuses=['最新開團','已收單'];
- const lists=await Promise.allSettled(statuses.map(status=>purchaseSummaryCatalogRead('launchList',{status})));
+ const lists=await Promise.allSettled(statuses.map(status=>purchaseSummaryCatalogRead('launchList',{status},read)));
  if(!current())return null;
  const candidates=lists.flatMap((result,index)=>result.status==='fulfilled'?(result.value.groups||[]).map(group=>({...group,status:statuses[index]})):[])
   .filter(group=>groups.has(launchOrderSummaryGroupKey(group.name))||
@@ -13312,7 +13314,7 @@ async function purchaseReadSummaryCatalogMatches(orders,publish=()=>{},current=(
   await Promise.all(Array.from({length:Math.min(list.length,6)},async()=>{
    while(next<list.length&&current()){
     const g=list[next++];
-    try{const result=await purchaseSummaryCatalogRead('launchGet',{id:g.id,status:g.status});if(current())indexGroup(result.group);}catch(_){}
+    try{const result=await purchaseSummaryCatalogRead('launchGet',{id:g.id,status:g.status},read);if(current())indexGroup(result.group);}catch(_){}
    }
   }));
  }
@@ -13326,7 +13328,7 @@ async function purchaseReadSummaryCatalogMatches(orders,publish=()=>{},current=(
  if(stillMissing()){
   publish(buildMatches());
   try{
-   const inventory=await purchaseSummaryCatalogRead('inventory',{compact:'1',productMasters:'1'});
+   const inventory=await purchaseSummaryCatalogRead('inventory',{compact:'1',productMasters:'1'},read);
    if(!current())return null;
    indexGroup({id:'purchase-inventory',name:'商品庫存',items:launchInventoryImportProject(inventory).filter(p=>{
     if(p.url){try{return new URL(p.url).hostname.replace(/^www\./,'')==='chiikawamarket.jp';}catch(_){}}
@@ -13414,7 +13416,7 @@ function purchasePaintOrderContentNames(orders){
   });
  });
 }
-async function purchasePaintSummaryCatalog(orders,ticket){
+async function purchasePaintSummaryCatalog(orders,ticket,read=api){
  const auth=authToken;
  const paint=matches=>{
   if(!matches||ticket!==purchaseImageTicket||auth!==authToken||document.body.dataset.page!=='purchase'||purchaseRegion!==''||purchaseView!=='manage')return;
@@ -13422,7 +13424,7 @@ async function purchasePaintSummaryCatalog(orders,ticket){
   purchasePaintOrderContentNames(orders);
   purchasePaintProductCards();
  };
- paint(await purchaseReadSummaryCatalogMatches(orders,paint,()=>ticket===purchaseImageTicket&&auth===authToken));
+ paint(await purchaseReadSummaryCatalogMatches(orders,paint,()=>ticket===purchaseImageTicket&&auth===authToken,read));
 }
 function purchasePackingProductKey(item,sku){
  const normalize=value=>String(value??'').normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
@@ -14059,8 +14061,8 @@ function purchaseFindFormat(catalog,label,item={},group=''){
  return hits.length===1?hits[0]:null;
 }
 const purchaseFormatCatalogCache=new WeakMap();
-async function purchaseReadFormatCatalog(){
- const result=await purchaseSummaryCatalogRead('helperSnapshot',{sheets:['最新開團','商品庫存'],helperView:'pending'});
+async function purchaseReadFormatCatalog(read=api){
+ const result=await purchaseSummaryCatalogRead('helperSnapshot',{sheets:['最新開團','商品庫存'],helperView:'pending'},read);
  if(purchaseFormatCatalogCache.has(result))return purchaseFormatCatalogCache.get(result);
  const products=[];
  for(const sheet of ['最新開團','商品庫存']){
@@ -14085,10 +14087,10 @@ function purchaseCardFormat(item){
  const info=purchaseFormatCards.get(item);
  return info&&info.label===purchaseEditProductName(item)?info:null;
 }
-async function purchaseResolveFormats(orders,ticket){
+async function purchaseResolveFormats(orders,ticket,read=api){
  const targets=orders.flatMap(order=>(order.items||[]).filter(item=>item.name&&(!item.image||item.code)).map(item=>({item,order})));
  if(!targets.length)return;
- const catalog=await purchaseReadFormatCatalog();
+ const catalog=await purchaseReadFormatCatalog(read);
  if(ticket!==purchaseImageTicket||document.body.dataset.page!=='purchase')return;
  let repaint=false;
  for(const {item,order} of targets){
@@ -14646,13 +14648,14 @@ function purchasePaintProductCards(restoreFocus=false){
  next.scrollLeft=left;
  if(focusedIndex>=0)next.querySelectorAll('.purchaseProductCard')[focusedIndex]?.querySelector('img:not([hidden]),.purchaseNoImage:not([hidden])')?.focus({preventScroll:true});
 }
-async function purchaseLoadImages(){
+async function purchaseLoadImages(read=api){
+ if(typeof read!=='function')read=api;
  const ticket=++purchaseImageTicket,orders=purchaseVisibleOrders();
  // Resolve exact formats before the generic SKU fallback, including products without a SKU.
- try{await purchaseResolveFormats(orders,ticket);}catch(_){/* Keep order editing and SKU lookups available offline. */}
+ try{await purchaseResolveFormats(orders,ticket,read);}catch(_){/* Keep order editing and SKU lookups available offline. */}
  if(ticket!==purchaseImageTicket)return;
  if(document.body.dataset.page==='purchase'&&purchaseRegion===''&&purchaseView==='manage')
-  void purchasePaintSummaryCatalog(orders,ticket).catch(()=>{});
+  void purchasePaintSummaryCatalog(orders,ticket,read).catch(()=>{});
  const items=orders.flatMap(o=>o.items),missing=new Map();
  for(const item of items){
   if(!item.code||item.image||purchaseCardFormat(item))continue;
@@ -14665,7 +14668,7 @@ async function purchaseLoadImages(){
  const pendingImages=new Map();
  try{for(let start=0;start<codes.length;start+=100){
   const batch=codes.slice(start,start+100);
-  const response=await api('purchaseMatch',{codes:JSON.stringify(batch)});if(ticket!==purchaseImageTicket)return;
+  const response=await read('purchaseMatch',{codes:JSON.stringify(batch)});if(ticket!==purchaseImageTicket)return;
   for(const code of batch)missing.get(code).forEach(item=>{
    if(item.image||purchaseCardFormat(item))return;
    const candidates=response.matches?.[item.code];if(!candidates)return;
@@ -14928,7 +14931,7 @@ return JSON.stringify(items.map(x=>({code:String(x.code||''),name:String(x.name|
 /*
  * 從 資料庫 取得共用購物車
  */
-async function loadStoreCart(push=false){
+async function loadStoreCart(push=false,read=api){
 if(!salesperson){
 storeCart=[];
 renderCart();
@@ -14939,7 +14942,7 @@ const requestUser=salesperson,requestAuth=authToken;
 const requestRevision=cartRevision;
 storeCartLoading=true;
 try{
-const d=await api(
+const d=await read(
 'storeCart',
 {salesperson:requestUser}
 );
@@ -14953,6 +14956,7 @@ renderCart();
 }
 return true;
 }catch(e){
+if(push&&read===backendAutoRead&&e?.syncRetryAt)throw e;
 console.error('讀取購物車失敗',e);
 return false;
 }finally{
@@ -14985,15 +14989,17 @@ async function storeCartPushRead(){
  if(storeCartPushBusy||storeCartPushScope!==storeCartPushCurrentScope()||!storeCartPushCanRead())return;
  const scope=storeCartPushScope,target=storeCartPushTarget,revision=cartRevision;
  storeCartPushBusy=true;
- let applied=false;
- try{applied=await loadStoreCart(true);}finally{storeCartPushBusy=false;}
+ let applied=false,retryAt=0;
+ try{applied=await loadStoreCart(true,backendAutoRead);}
+ catch(error){retryAt=error?.syncRetryAt||0;}
+ finally{storeCartPushBusy=false;}
  if(scope!==storeCartPushScope||scope!==storeCartPushCurrentScope()){storeCartPushResume();return;}
  const deferred=revision!==cartRevision||!storeCartPushCanRead();
  if(applied){storeCartPushApplied=target;storeCartPushFailures=0;}
  else if(!deferred&&target===storeCartPushTarget)storeCartPushFailures++;
  if(storeCartPushTarget!==target)storeCartPushFailures=0;
  if(storeCartPushTarget!==storeCartPushApplied&&storeCartPushFailures<3&&storeCartPushCanRead()){
-  const delay=applied||deferred||target!==storeCartPushTarget?0:1000*2**(storeCartPushFailures-1);
+  const delay=applied||deferred||target!==storeCartPushTarget?0:Math.max(retryAt-performance.now(),1000*2**(storeCartPushFailures-1));
   storeCartPushTimer=setTimeout(()=>{storeCartPushTimer=null;void storeCartPushRead();},delay);
  }
 }
@@ -16034,6 +16040,7 @@ function inventoryPaintPriceHistory(){
   }
 }
 function inventoryLoadPriceHistory(){
+ const read=backendPaintRead;
   clearTimeout(inventoryHistoryTimer);
   inventoryHistoryTimer=setTimeout(async()=>{
     const unique=new Map(),add=item=>{const key=launchHistoryKey(item);if(key)unique.set(key,item);};
@@ -16049,7 +16056,7 @@ function inventoryLoadPriceHistory(){
     try{
       const prices={};
       for(let offset=0;offset<request.length;offset+=200){
-        const result=await api('launchPriceHistory',{groupId:'',items:JSON.stringify(request.slice(offset,offset+200))});
+        const result=await read('launchPriceHistory',{groupId:'',items:JSON.stringify(request.slice(offset,offset+200))});
         if(inventoryHistoryState.signature!==signature)return;
         Object.assign(prices,result.prices||{});
       }
@@ -17814,16 +17821,16 @@ function applyOrderChanges(base,data,cursor=onlineOrderCursor){
  }
  return version===data.orderVersion?rows:null;
 }
-async function readOnlineSnapshot(params,incremental=true,fromSync=null){
+async function readOnlineSnapshot(params,incremental=true,fromSync=null,read=api){
  const cursor=onlineOrderCursor;
- const data=(incremental&&fromSync)||await api('online',{...params,...orderSyncParams(incremental)});
+ const data=(incremental&&fromSync)||await read('online',{...params,...orderSyncParams(incremental)});
  if(data.orderChanges){
   const rows=applyOrderChanges(onlineRows,data,cursor);
   if(rows)return {...data,headers:onlineHeaders,rows};
  }else if(!data.notModified||!data.orderScope||
    (cursor&&cursor===onlineOrderCursor&&cursor.orderVersion===data.orderVersion&&cursor.orderScope===data.orderScope))return data;
  // A missing or stale base can only be repaired by a complete read.
- return api('online',{compact:'1',fresh:'1',orderSync:'v1'});
+ return read('online',{compact:'1',fresh:'1',orderSync:'v1'});
 }
 async function commitOnlineRemoval(result,requestCursor){
  const rows=applyOrderChanges(onlineEditBase,result,requestCursor);
@@ -20056,26 +20063,32 @@ function backendApplyPageRead(read,data){
   backendSyncReadVersions.set(JSON.stringify([auth,backendSyncViewKey(),epoch]),data._readRevision);
  }
 }
+// Only set while rendering synchronously. Never keep a route override across await.
+let backendPaintRead=api;
 async function backendSyncRefreshCurrent(page,manual=false,fromSync=null){
+ const read=manual?api:backendAutoRead;
+ const signal=backendPushSignalVersion;
  if(document.body.dataset.page!==page||(!manual&&backendManualTabRefresh.get(page)?.navigation===backendTabNavigation)||!backendSyncCanApply(page,manual))return false;
  const epoch=backendSyncPageEpochs.get(page)||0,key=backendSyncViewKey(),navigation=backendTabNavigation,auth=authToken;
  const serial=(backendPageReadOrder.get(page)||0)+1;backendPageReadOrder.set(page,serial);
  const readKey=JSON.stringify([auth,key,epoch]),ifRevision=manual||backendSyncPendingPaint.has(page)?'':backendSyncReadVersions.get(readKey)||'';
- const valid=()=>authToken===auth&&document.body.dataset.page===page&&backendTabNavigation===navigation&&backendPageReadOrder.get(page)===serial&&(backendSyncPageEpochs.get(page)||0)===epoch&&backendSyncViewKey()===key&&backendSyncCanApply(page,manual);
+ const valid=()=>(manual||signal===backendPushSignalVersion)&&authToken===auth&&document.body.dataset.page===page&&backendTabNavigation===navigation&&backendPageReadOrder.get(page)===serial&&(backendSyncPageEpochs.get(page)||0)===epoch&&backendSyncViewKey()===key&&backendSyncCanApply(page,manual);
  let data;
- if(page==='purchase')data=await api('purchaseOrders',{ifRevision});
- else if(page==='online')data=await readOnlineSnapshot({compact:'1',fresh:'1',ifRevision},!manual&&!backendSyncPendingPaint.has(page),fromSync);
- else if(page==='inventory')data=await api('inventory',{compact:'1',fresh:'1',ifRevision});
- else if(page==='ship')data=await api('ship',{ifRevision});
- else if(page==='store')data=await api('storeSales',{ifRevision});
- else if(page==='launch')data=await api(launchAuxPage?'launchAuxSheet':launchCurrent?'launchGet':'launchList',{...(launchAuxPage?{kind:launchAuxPage}:launchCurrent?{id:launchCurrent.id,status:launchCurrent.status}:{status:launchStatus}),ifRevision});
+ if(page==='purchase')data=await read('purchaseOrders',{ifRevision});
+ else if(page==='online')data=await readOnlineSnapshot({compact:'1',fresh:'1',ifRevision},!manual&&!backendSyncPendingPaint.has(page),fromSync,read);
+ else if(page==='inventory')data=await read('inventory',{compact:'1',fresh:'1',ifRevision});
+ else if(page==='ship')data=await read('ship',{ifRevision});
+ else if(page==='store')data=await read('storeSales',{ifRevision});
+ else if(page==='launch')data=await read(launchAuxPage?'launchAuxSheet':launchCurrent?'launchGet':'launchList',{...(launchAuxPage?{kind:launchAuxPage}:launchCurrent?{id:launchCurrent.id,status:launchCurrent.status}:{status:launchStatus}),ifRevision});
  if(!valid())return false;
  if(data._readRevision){if(backendSyncReadVersions.size>100)backendSyncReadVersions.clear();backendSyncReadVersions.set(readKey,data._readRevision);}
  if(page==='store')document.getElementById('storeSalesRefresh')?.setAttribute('hidden','');
  if(data.notModified){if(page==='online')onlineLoadedAt=Date.now();return true;}
- const scroll=backendSyncScrollSnapshot();
+ const scroll=backendSyncScrollSnapshot(),previousRead=backendPaintRead;
+ backendPaintRead=read;
+ try{
  if(page==='purchase'){
-  const orders=data.orders||[];if(backendSyncPendingPaint.has(page)||JSON.stringify(orders)!==JSON.stringify(purchaseOrders)){purchaseOrders=orders;purchaseOrders.forEach(purchasePrepareJapanChecks);purchaseOrdersLoaded=true;purchaseSyncSharedNames();const box=document.getElementById('purchaseManagement');if(box)box.innerHTML=purchaseDailyView();else renderPurchase();purchaseLoadImages();}
+  const orders=data.orders||[];if(backendSyncPendingPaint.has(page)||JSON.stringify(orders)!==JSON.stringify(purchaseOrders)){purchaseOrders=orders;purchaseOrders.forEach(purchasePrepareJapanChecks);purchaseOrdersLoaded=true;purchaseSyncSharedNames();const box=document.getElementById('purchaseManagement');if(box)box.innerHTML=purchaseDailyView();else renderPurchase();purchaseLoadImages(read);}
  }else if(page==='online'){
   const headers=data.headers||[],rows=data.format==='online-matrix-v1'?(data.rows||[]).map((r,index)=>({row:r[0],itemId:(data.rowIds||[])[index]||null,data:Object.fromEntries(headers.map((h,i)=>[h,r[i+1]])),orderTime:(data.orderTimes||[])[index],orderMergeKey:(data.mergeKeys||[])[index]||'',depositMergeKey:(data.mergeKeys||[])[index]||''})):(data.rows||[]);
   const comparable=items=>items.map(({editKey,...item})=>item);
@@ -20101,6 +20114,7 @@ async function backendSyncRefreshCurrent(page,manual=false,fromSync=null){
   else{const groups=data.groups||[],changed=launchListVisualSignature(groups)!==launchListVisualSignature(launchGroups);launchGroups=groups;launchSaveListCache(launchStatus,launchGroups);launchPaintAvailabilityTime();if(backendSyncPendingPaint.has(page)||changed)launchRenderList();}
  }
  backendSyncRestoreScroll(scroll);backendSyncPendingPaint.delete(page);return true;
+ }finally{backendPaintRead=previousRead;}
 }
 // jiwu-push-invalidation:start
 /* Jiwu's public, content-free invalidation channel. No periodic database reads.
@@ -20248,8 +20262,50 @@ async function backendSyncRefreshCurrent(page,manual=false,fromSync=null){
 
 // These are PUBLIC browser settings. A service_role/secret key is rejected by the client.
 const backendPushDefaults=Object.freeze({"runtimeSupabaseURL":"https://jiwu-mac-relay.jiwusales.workers.dev","runtimeSupabaseAnonKey":"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6InN1cGFiYXNlIiwiaWF0IjoxNzkyNzExMjc2LCJleHAiOjE4MjQyNDcyNzZ9.M3rL4u8tO_PQN-qW4kP8mkmIxI6Vdd4FgkhsuNPoxqk"});
-// The public relay shares its quota with LINE. Coalesce bursts of stock changes into one refresh.
+// Use the existing second route to the same M4 only for automatic reads.
+// A Symbol never enters the JSON body. Foreground reads and writes keep their transport.
+const backendAutoRoute=Symbol('jiwu-auto-read');
+const backendAutoURL='https://jiwu-api.eu1.netbird.services/functions/v1/jiwu-admin-test';
 const backendPushRefreshInterval=location.hostname==='jiwusales.github.io'?30000:0;
+const backendRelayDue=new Map(),backendReadBackoff=new Map(),backendReadRetry=new Map();
+const backendAutoActions=new Set(['backendSync','online','inventory','purchaseOrders','ship','storeSales','storeCart','launchAuxSheet','launchGet','launchList','purchaseMatch','helperSnapshot','launchPriceHistory','paymentCardStatus']);
+async function backendAutoRead(action,params={}){
+ if(!backendAutoActions.has(action)||Object.hasOwn(params,'action'))throw Error('非同步讀取項目');
+ const read=action==='paymentCardStatus'?apiRequest:api;
+ if(!backendPushRefreshInterval)return read(action,params);
+ const auth=authToken,signal=backendPushSignalVersion;
+ const run=direct=>read(action,{...params,[backendAutoRoute]:{direct,signal}});
+ const lane=action==='backendSync'||action==='paymentCardStatus'||action==='storeCart'?action:'page';
+ const active=()=>auth&&auth===authToken&&appStarted&&!document.hidden&&navigator.onLine;
+ const retryable=error=>!error?.status||error.invalidJSON||error.status===408||error.status===429||error.status>=500;
+ const waitUntil=due=>Object.assign(Error('等待備援同步'),{syncRetryAt:due});
+ const pause=backendReadBackoff.get(lane)||0;
+ if(performance.now()<pause)throw waitUntil(pause);
+ const validate=result=>{
+  if(action==='backendSync'&&typeof result?.revision!=='string')throw Error('版本回應不完整');
+  return result;
+ };
+ try{return validate(await run(true));}
+ catch(error){
+  if(!active()||!retryable(error))throw error;
+  // One direct retry per signal after rate limiting or failure on both routes.
+  // An unresolved change stays pending for reconnect. Never retry a write.
+  const deferOnce=failure=>{
+   if(!active()||!retryable(failure))throw failure;
+   const until=performance.now()+Math.max(1,Number(failure.retryAfter)||2)*1000;
+   if(failure.status===429)backendReadBackoff.set(lane,until);
+   if(backendReadRetry.get(lane)===signal)throw failure;
+   backendReadRetry.set(lane,signal);
+   throw waitUntil(until);
+  };
+  if(error.status===429||backendReadRetry.get(lane)===signal)return deferOnce(error);
+  // The Worker shares its allowance with LINE. Keep one fallback per lane per 30 s.
+  const now=performance.now(),due=backendRelayDue.get(lane)||0;
+  if(now<due)throw waitUntil(due);
+  backendRelayDue.set(lane,now+backendPushRefreshInterval);
+  try{return validate(await run(false));}catch(failure){return deferOnce(failure);}
+ }
+}
 let backendPushClient=null,backendPushTimer=null,backendPushNextRevisionAt=0,backendPushSignalVersion=0,backendSyncNeedsRevision=false,backendPushReady=false;
 function backendPushSchedule(){
  if(backendPushTimer!==null)return;
@@ -20266,6 +20322,8 @@ function backendPushWake(reconnect=false){
  if(!backendPushClient){
   const runtime=window.JIWU_RUNTIME_CONFIG||{};
   backendPushClient=createJiwuBackendPush({...backendPushDefaults,...runtime},()=>{
+   // A fresh event may use a recovered direct route without waiting for the relay.
+   if(backendPushNextRevisionAt){clearTimeout(backendPushTimer);backendPushTimer=null;backendPushNextRevisionAt=0;}
    backendPushReady=true;backendSyncNeedsRevision=true;backendPushSignalVersion++;backendPushSchedule();
   });
  }
@@ -20275,16 +20333,17 @@ function backendPushWake(reconnect=false){
 async function backendSyncPoll(){
  if(backendSyncRunning||!authToken||!appStarted||document.hidden||!navigator.onLine)return;
  if(!backendSyncNeedsRevision&&!backendSyncDirty.has(document.body.dataset.page))return;
- if(backendSyncNeedsRevision&&performance.now()<backendPushNextRevisionAt){backendPushSchedule();return;}
- const signalAtStart=backendPushSignalVersion;
+ if(performance.now()<backendPushNextRevisionAt){backendPushSchedule();return;}
+ const signalAtStart=backendPushSignalVersion,authAtStart=authToken;
  let orderUpdate=null;
  backendSyncRunning=true;
  try{
   if(backendSyncNeedsRevision){
-  backendPushNextRevisionAt=performance.now()+backendPushRefreshInterval;
+  backendPushNextRevisionAt=0;
   const cursor=document.body.dataset.page==='online'&&backendSyncCanApply('online')?onlineOrderCursor:null;
-  const state=await api('backendSync',cursor&&cursor.auth===authToken?{...orderSyncParams(),orderPage:backendSyncPageVersions.get('online')||''}:{});
-  if(cursor&&cursor===onlineOrderCursor&&cursor.auth===authToken&&signalAtStart===backendPushSignalVersion)orderUpdate=state.orderUpdate;
+  const state=await backendAutoRead('backendSync',cursor&&cursor.auth===authToken?{...orderSyncParams(),orderPage:backendSyncPageVersions.get('online')||''}:{});
+  if(authAtStart!==authToken||!appStarted||signalAtStart!==backendPushSignalVersion)return;
+  if(cursor&&cursor===onlineOrderCursor&&cursor.auth===authToken)orderUpdate=state.orderUpdate;
 
   if(state.pageRevisions&&Object.hasOwn(state.pageRevisions,'store'))storeCartPushSignal(state.pageRevisions.store);
   if(signalAtStart===backendPushSignalVersion)backendSyncNeedsRevision=false;
@@ -20295,8 +20354,14 @@ async function backendSyncPoll(){
   }
   }
   const page=document.body.dataset.page;
-  if(backendSyncDirty.has(page)){const revision=backendSyncRevision;if(await backendSyncRefreshCurrent(page,false,orderUpdate)){if(revision===backendSyncRevision)backendSyncDirty.delete(page);backendSyncLastRead.set(page,Date.now());}}
- }catch(_){/* Retain the snapshot and pending signal. Retry on another notification or user resume. */}
+  if(backendSyncDirty.has(page)){const revision=backendSyncRevision;if(await backendSyncRefreshCurrent(page,false,orderUpdate)){if(authAtStart===authToken&&signalAtStart===backendPushSignalVersion&&revision===backendSyncRevision)backendSyncDirty.delete(page);backendSyncLastRead.set(page,Date.now());}}
+ }catch(error){
+  // Only a deferred fallback gets a timer. No periodic refresh or idle retry loop.
+  if(error?.syncRetryAt&&authAtStart===authToken&&signalAtStart===backendPushSignalVersion&&appStarted){
+   backendPushNextRevisionAt=error.syncRetryAt;
+   backendPushSchedule();
+  }
+ }
  finally{backendSyncRunning=false;if(signalAtStart!==backendPushSignalVersion&&backendSyncNeedsRevision)backendPushSchedule();}
 }
 function backendSyncStart(){
@@ -21944,7 +22009,7 @@ function launchCatalogCardHTML(group,entry,position,index=launchLegacyCoverIndex
   </article>`;
 }
 function launchCatalogRows(){
- const group=launchCurrent;queueMicrotask(()=>{void launchLoadCatalogReferences(group);if(launchCurrent===group)launchPaintCatalogSuggestedPrices();});
+ const group=launchCurrent,read=backendPaintRead;queueMicrotask(()=>{void launchLoadCatalogReferences(group,read);if(launchCurrent===group)launchPaintCatalogSuggestedPrices();});
  const cards=launchCatalogEntries(group).map((entry,position)=>launchCatalogCardHTML(group,entry,position));
  return `<div class="launchAllGrid inventoryGrid launchCatalogGrid">${cards.join('')}</div>`;
 }
@@ -22101,7 +22166,7 @@ function launchPaintCatalogReferences(group,entry){
   node.title=entry.error?'參考差額暫時無法讀取，重新整理可重試':'購買量減喊單量，僅供參考；點擊輸入預購數量';
  });
 }
-async function launchLoadCatalogReferences(group){
+async function launchLoadCatalogReferences(group,read=api){
  if(launchIsPrizeGroup(group)||launchCurrent!==group)return;
  const key=launchCatalogReferenceKey(group),scope=launchReferenceScope('online')+launchReferenceScope('purchaseOrders');
  let entry=launchCatalogReferenceCache.get(key);
@@ -22109,7 +22174,7 @@ async function launchLoadCatalogReferences(group){
   // Keep only the active group. The raw tables are shared while their versions match.
   launchCatalogReferenceCache.clear();
   entry={scope};launchCatalogReferenceCache.set(key,entry);
-  entry.pending=Promise.all([launchReadReference('online'),launchReadReference('purchaseOrders')]).then(([online,orders])=>{
+  entry.pending=Promise.all([launchReadReference('online',read),launchReadReference('purchaseOrders',read)]).then(([online,orders])=>{
    entry.headers=online.headers;entry.rows=online.groups.get(launchOrderSummaryGroupKey(group.name))||[];
    entry.orders=orders;entry.loadedAt=Date.now();
   }).catch(()=>{entry.error=true;}).finally(()=>{entry.pending=null;});
@@ -22117,7 +22182,7 @@ async function launchLoadCatalogReferences(group){
  if(entry.pending)await entry.pending;
  if(launchCatalogReferenceCache.get(key)!==entry||!launchCurrent||launchCatalogReferenceKey(launchCurrent)!==key)return;
  if(scope!==launchReferenceScope('online')+launchReferenceScope('purchaseOrders')){
-  if(authToken&&appStarted&&document.body.dataset.page==='launch'&&document.querySelector('.launchCatalogGrid'))void launchLoadCatalogReferences(launchCurrent);
+  if(authToken&&appStarted&&document.body.dataset.page==='launch'&&document.querySelector('.launchCatalogGrid'))void launchLoadCatalogReferences(launchCurrent,read);
   return;
  }
  launchPaintCatalogReferences(group,entry);
@@ -23032,7 +23097,7 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
   if(!force&&stamp===reportStamp&&now<reportDue){scheduleReports(reportDue-now);return;}
   pending=true;
   try{
-   const data=await api('paymentCardStatus',{itemIds}),next=new Map();
+   const data=await (force?api('paymentCardStatus',{itemIds}):backendAutoRead('paymentCardStatus',{itemIds,requestId:nonce()})),next=new Map();
    if(token!==authToken)return;
    for(const c of data.cards){const k=keyOf(c.order_item_ids||[]);if(c.send_state==='sent')sentOrders.add(k);if(c.reported_at){if(!next.has(k))next.set(k,[]);next.get(k).push(c);}}
    reportStamp=stamp;reportDue=now+reportPeriod;
