@@ -4214,7 +4214,7 @@ function launchRenderEditor(){
 function launchPrepareCanvas(group,paper){
  if(!group||group!==launchCurrent||!paper||paper!==document.getElementById('launchPaper'))return false;
  launchRefreshCanvasTitle(group,paper);
- const emptyBanner=paper.querySelector('.launchBannerEmpty');if(emptyBanner)emptyBanner.textContent='貼上首圖網址';
+ const emptyBanner=paper.querySelector('.launchBannerEmpty');if(emptyBanner)emptyBanner.textContent='貼上首圖網址或圖片';
  launchApplyCardPresentation();launchDraftOriginals();launchApplyZoom();launchFitCards();launchLoadPriceHistory();return true;
 }
 function launchGroupTitle(name,canvas=true){
@@ -9620,11 +9620,29 @@ async function launchProcessProductForm(form,index,mode,preparedItems=null){
 
 }
 function launchDirectBannerField(input){
- return `<div class="launchDirectBannerField" data-direct-banner>${input}<div class="launchDirectBannerActions"><button class="btn light" type="button" onclick="this.closest('[data-direct-banner]').querySelector('input[type=file]').click()">選擇圖片</button><input type="file" accept="image/png,image/jpeg,image/webp" aria-label="從相簿選擇首圖" hidden onchange="launchDirectBannerFile(this.closest('[data-direct-banner]'),this.files[0]);this.value=''"><button class="btn light" type="button" data-direct-retry hidden onclick="launchDirectBannerFile(this.closest('[data-direct-banner]'))">重試上傳</button><span data-direct-banner-status role="status">可直接貼圖，或貼圖片網址</span></div></div>`;
+ return `<div class="launchDirectBannerField" data-direct-banner onpaste="launchDirectBannerPaste(event)" ondragover="launchCoverDragOver(event)" ondrop="launchDirectBannerDrop(event)">${input}<div class="launchDirectBannerActions"><button class="btn light" type="button" onclick="this.closest('[data-direct-banner]').querySelector('input[type=file]').click()">選擇圖片</button><input type="file" accept="image/png,image/jpeg,image/webp" aria-label="從相簿選擇首圖" hidden onchange="launchDirectBannerAccept(this.closest('[data-direct-banner]'),this.files[0]);this.value=''"><button class="btn light" type="button" data-direct-retry hidden onclick="launchDirectBannerFile(this.closest('[data-direct-banner]'))">重試上傳</button><span data-direct-banner-status role="status">可直接貼圖，或貼圖片網址</span></div></div>`;
+}
+function launchClipboardCover(data){
+ return [...(data?.items||[])].find(x=>x.kind==='file'&&x.type.startsWith('image/'))?.getAsFile()||[...(data?.files||[])].find(x=>x.type.startsWith('image/'))||null;
+}
+function launchCoverDragOver(event){
+ if([...event.dataTransfer?.types||[]].includes('Files'))event.preventDefault();
+}
+function launchDirectBannerAccept(field,file){
+ if(!field||!file)return;
+ if(field.closest('.launchRobotStage'))void launchRobotCoverChoose(file);
+ else void launchDirectBannerFile(field,file);
 }
 function launchDirectBannerPaste(event){
- const img=[...(event.clipboardData?.items||[])].find(x=>x.kind==='file'&&x.type.startsWith('image/'))?.getAsFile()||[...(event.clipboardData?.files||[])].find(x=>x.type.startsWith('image/'));
- if(!img)return;event.preventDefault();void launchDirectBannerFile(event.currentTarget.closest('[data-direct-banner]'),img);
+ if(event.defaultPrevented)return;
+ const img=launchClipboardCover(event.clipboardData);if(!img)return;
+ const field=event.currentTarget.closest('[data-direct-banner]');if(!field)return;
+ event.preventDefault();launchDirectBannerAccept(field,img);
+}
+function launchDirectBannerDrop(event){
+ if(event.defaultPrevented)return;
+ const img=launchClipboardCover(event.dataTransfer);if(!img)return;
+ event.preventDefault();launchDirectBannerAccept(event.currentTarget.closest('[data-direct-banner]'),img);
 }
 async function launchDirectBannerFile(field,file){
  if(!field?.isConnected||field.dataset.uploading)return;
@@ -9661,7 +9679,7 @@ async function launchDirectBannerFile(field,file){
 }
 
 function launchBannerURLs(){const current=launchCurrent.panels?.[launchPanelIndex]?.image??launchCurrent.images?.[launchPanelIndex]??'';launchDialog(`<form onsubmit="launchSetBannerURL(event)"><h2>首圖網址</h2><label>首圖網址${launchDirectBannerField(`<input name="url" type="url" value="${esc(current)}" required onpaste="launchDirectBannerPaste(event)">`)}</label><div class="launchTools"><button class="btn light" type="button" onclick="document.getElementById('launchDialog').close()">取消</button><button class="btn" type="submit">下一步：選主色</button></div></form>`);}
-async function launchSetBannerURL(e){e.preventDefault();const url=String(new FormData(e.target).get('url')||'');if(!launchSafeURL(url)){alert('請填有效圖片網址');return;}if(!Array.isArray(launchCurrent.panels))launchCurrent.panels=[];if(!launchCurrent.panels[launchPanelIndex])launchCurrent.panels[launchPanelIndex]={image:'',mainColor:launchCurrent.mainColor};launchCurrent.panels[launchPanelIndex].image=url;launchCurrent.images=launchCurrent.panels.map(x=>x.image).filter(Boolean);launchMark();document.getElementById('launchDialog').close();launchRenderEditor();const group=launchCurrent,panel=launchPanelIndex;let colors=await launchBannerColors(url);if(!colors.length){try{const data=await launchFetchExportImage(url);colors=await launchBannerColors(data.dataUrl);}catch(_){}}if(launchCurrent===group&&launchPanelIndex===panel&&group.panels[panel].image===url)launchPickBannerColor(colors);}
+async function launchSetBannerURL(e){e.preventDefault();if(e.target.querySelector('[data-direct-banner][data-uploading]'))return;const url=String(new FormData(e.target).get('url')||'');if(!launchSafeURL(url)){alert('請填有效圖片網址');return;}if(!Array.isArray(launchCurrent.panels))launchCurrent.panels=[];if(!launchCurrent.panels[launchPanelIndex])launchCurrent.panels[launchPanelIndex]={image:'',mainColor:launchCurrent.mainColor};launchCurrent.panels[launchPanelIndex].image=url;launchCurrent.images=launchCurrent.panels.map(x=>x.image).filter(Boolean);launchMark();document.getElementById('launchDialog').close();launchRenderEditor();const group=launchCurrent,panel=launchPanelIndex;let colors=await launchBannerColors(url);if(!colors.length){try{const data=await launchFetchExportImage(url);colors=await launchBannerColors(data.dataUrl);}catch(_){}}if(launchCurrent===group&&launchPanelIndex===panel&&group.panels[panel].image===url)launchPickBannerColor(colors);}
 async function launchBannerColors(source){
  return await new Promise(resolve=>{
   const image=new Image();let finished=false;
@@ -9697,16 +9715,28 @@ const hex=raw.length===3?[...raw].map(c=>c+c).join(''):raw;
 launchSetMainColor('#'+hex.toUpperCase());
 }
 function launchSetMainColor(color){const next=launchColor(color);launchCurrent.mainColor=next;if(launchCurrent.panels?.[launchPanelIndex])launchCurrent.panels[launchPanelIndex].mainColor=next;launchMark();document.getElementById('launchDialog')?.close();launchRenderEditor();}
-async function launchFileData(file){if(!['image/png','image/jpeg','image/webp'].includes(file.type))throw new Error('請使用 PNG、JPEG 或 WebP 圖片');if(file.size>3*1024*1024)throw new Error('每張圖片請小於 3 MB');return await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(new Error('圖片讀取失敗'));r.readAsDataURL(file);});}
+async function launchFileData(file,max=3*1024*1024){if(!['image/png','image/jpeg','image/webp'].includes(file.type))throw new Error('請使用 PNG、JPEG 或 WebP 圖片');if(file.size>max)throw new Error('每張圖片請小於 '+Math.round(max/1024/1024)+' MB');return await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(new Error('圖片讀取失敗'));r.readAsDataURL(file);});}
 function launchUploadFiles(files){const file=Array.from(files)[0];if(!file)return;launchRun(async()=>{launchNotice('上傳 '+file.name+'…');const group=launchCurrent,panel=launchPanelIndex;
- const dataUrl=await launchFileData(file),colors=await launchBannerColors(dataUrl);
+ const dataUrl=await launchFileData(file,10*1024*1024),colors=await launchBannerColors(dataUrl);
+ await launchRobotSaveBackup({id:"cover-"+launchId(),name:group?.name||"畫布首圖",created:new Date().toISOString(),cover:dataUrl,coverName:file.name,originals:[],products:[]});
+ if(launchCurrent!==group||launchPanelIndex!==panel)throw Error("畫布已變更，已保留原圖。");
  const urls=await launchGitHubImages([dataUrl]);
  const ext={'image/png':'png','image/jpeg':'jpg','image/webp':'webp'}[file.type];
  if(!Array.isArray(urls)||urls.length!==1||!launchCutoutGitHubURL(urls[0],ext))throw Error('GitHub 未回傳有效的 Banner 圖片網址，已保留原圖。');
  if(launchCurrent!==group||launchPanelIndex!==panel)throw Error('畫布已變更，已保留原圖。');
  if(!Array.isArray(launchCurrent.panels))launchCurrent.panels=[];if(!launchCurrent.panels[launchPanelIndex])launchCurrent.panels[launchPanelIndex]={image:'',mainColor:launchCurrent.mainColor};launchCurrent.panels[launchPanelIndex].image=urls[0];launchCurrent.images=launchCurrent.panels.map(x=>x.image).filter(Boolean);launchMark();launchMessage='Banner 已上傳，請選擇主色系';launchRenderEditor();launchPickBannerColor(colors);});}
 function launchFileDrop(e){e.preventDefault();if(e.dataTransfer.files.length)launchUploadFiles(e.dataTransfer.files);}
-window.addEventListener('paste',e=>{if(document.body.dataset.page!=='launch'||!launchCurrent||e.target.closest('input,textarea,dialog'))return;const files=Array.from(e.clipboardData.items).filter(x=>x.kind==='file').map(x=>x.getAsFile()).filter(Boolean);if(files.length){e.preventDefault();launchUploadFiles(files);}});
+// Preserve direct canvas paste (upload, apply, pick main color), but only on the actual canvas.
+function launchCanvasCoverReady(){return document.body.dataset.page==='launch'&&!!launchCurrent&&!!document.getElementById('launchPaper')&&!document.querySelector('dialog[open]');}
+window.addEventListener('paste',e=>{
+ if(e.defaultPrevented||!launchCanvasCoverReady()||e.target?.closest?.('input,textarea,dialog,[contenteditable]:not([contenteditable="false"])'))return;
+ const file=launchClipboardCover(e.clipboardData);if(file){e.preventDefault();launchUploadFiles([file]);}
+});
+document.addEventListener('dragover',e=>{if(launchCanvasCoverReady()&&e.target?.closest?.('#launchPaper .launchBanners'))launchCoverDragOver(e);});
+document.addEventListener('drop',e=>{
+ if(e.defaultPrevented||!launchCanvasCoverReady()||!e.target?.closest?.('#launchPaper .launchBanners'))return;
+ const file=launchClipboardCover(e.dataTransfer);if(file){e.preventDefault();launchUploadFiles([file]);}
+});
 let launchPressConsumed=false;
 function launchTakePress(){const consumed=launchPressConsumed;launchPressConsumed=false;return consumed;}
 function launchPressStart(e,kind,index){
@@ -11015,7 +11045,7 @@ window.launchRobotMountGaze=()=>{
 function launchRobotStageData(session){return session.robotStage??={photos:new Map(),sourceImages:new Map(),priceBasis:new Map(),controller:null,cover:null,busy:false,count:0,total:0,issues:[]};}
 function launchRobotStageContent(session){
  const state=launchRobotStageData(session),c=state.cover;
- return `<section class="launchRobotStage" aria-label="機器人整理預覽"><strong>首圖預覽</strong><label>首圖網址</label>${launchDirectBannerField(`<input type="url" name="coverUrl" aria-label="首圖網址" placeholder="貼網址或圖片" value="${esc(state.directCover||'')}" onpaste="launchDirectBannerPaste(event)" onchange="launchRobotStageData(launchURLImportSession).directCover=this.value">`)}<div class="launchRobotCoverDrop" tabindex="0" onpaste="launchRobotCoverPaste(event)" ondragover="event.preventDefault()" ondrop="launchRobotCoverDrop(event)"><span>可在這裡貼上首圖</span><input type="file" aria-label="選擇首圖" accept="image/png,image/jpeg,image/webp" onchange="launchRobotCoverChoose(this.files[0])"></div><label>首圖修改需求<textarea name="robotCoverInstruction" placeholder="例：1080×400，只延伸背景，人和文字不變形" rows="2" oninput="launchRobotCoverInstruction(this.value)">${esc(state.instruction||'')}</textarea></label><p data-robot-cover-status role="status">${esc(c?.message||'支援不變形、依原圖邊緣補背景；不會自行重畫。')}</p><div data-robot-cover-image>${c?.preview?'<img class="launchRobotBanner" alt="1080×400 首圖預覽" src="'+esc(c.preview)+'">':''}</div><label><input type="checkbox" name="robotApplyCover" checked>使用已預覽首圖</label><label><input type="checkbox" name="robotApplyCutouts" checked>使用檢查通過的去背圖（失敗的保留原圖）</label><p data-robot-products-status role="status">${esc(state.status||'商品圖片預設自動去背，原圖保留供核對。壓在商品上的 SAMPLE 或字樣需人工檢查。')}</p></section>`;
+ return `<section class="launchRobotStage" aria-label="機器人整理預覽" onpaste="launchRobotCoverPaste(event)"><strong>首圖預覽</strong><label>首圖網址</label>${launchDirectBannerField(`<input type="url" name="coverUrl" aria-label="首圖網址" placeholder="貼網址或圖片" value="${esc(state.directCover||'')}" onpaste="launchDirectBannerPaste(event)" onchange="launchRobotStageData(launchURLImportSession).directCover=this.value;launchRobotStagePaint(launchURLImportSession)">`)}<div class="launchRobotCoverDrop" tabindex="0" onpaste="launchRobotCoverPaste(event)" ondragover="event.preventDefault()" ondrop="launchRobotCoverDrop(event)"><span>可在這裡貼上首圖</span><input type="file" aria-label="選擇首圖" accept="image/png,image/jpeg,image/webp" onchange="launchRobotCoverChoose(this.files[0])"></div><label>首圖修改需求<textarea name="robotCoverInstruction" placeholder="例：1080×400，只延伸背景，人和文字不變形" rows="2" oninput="launchRobotCoverInstruction(this.value)">${esc(state.instruction||'')}</textarea></label><p data-robot-cover-status role="status">${esc(c?.message||'支援不變形、依原圖邊緣補背景；不會自行重畫。')}</p><div data-robot-cover-image>${(launchSafeURL(state.directCover)||c?.preview)?'<img class="launchRobotBanner" alt="首圖預覽" src="'+esc(launchSafeURL(state.directCover)||c.preview)+'">':''}</div><label><input type="checkbox" name="robotApplyCover" checked>使用已預覽首圖</label><label><input type="checkbox" name="robotApplyCutouts" checked>使用檢查通過的去背圖（失敗的保留原圖）</label><p data-robot-products-status role="status">${esc(state.status||'商品圖片預設自動去背，原圖保留供核對。壓在商品上的 SAMPLE 或字樣需人工檢查。')}</p></section>`;
 }
 function launchRobotStageRow(item,session){
  const state=launchRobotStageData(session),urls=state.sourceImages.get(item)?.urls||launchRobotImageURLs(item),rows=urls.map(url=>state.photos.get(url)),basis=state.priceBasis.get(item);
@@ -11041,8 +11071,8 @@ function launchRobotStagePaint(session){
  const comp=root.querySelector('[data-robot-photo-comparison]');
  if(comp&&comp.parentElement.open){comp.innerHTML=launchRobotCompareRows(state);}
  const summary=comp?.previousElementSibling;if(summary)summary.textContent='檢查處理後商品圖（'+state.photos.size+'）';
- const cover=root.querySelector('[data-robot-cover-image]'),c=state.cover;
- if(cover){const img=cover.querySelector('img');if(c?.preview&&img?.src!==c.preview){const i=new Image();i.className='launchRobotBanner';i.alt='1080×400 首圖預覽';i.src=c.preview;cover.replaceChildren(i);}else if(!c?.preview)cover.replaceChildren();}
+ const cover=root.querySelector('[data-robot-cover-image]'),c=state.cover,preview=launchSafeURL(state.directCover)||c?.preview;
+ if(cover){const img=cover.querySelector('img');if(preview&&img?.getAttribute('src')!==preview){const i=new Image();i.className='launchRobotBanner';i.alt='首圖預覽';i.src=preview;cover.replaceChildren(i);}else if(!preview)cover.replaceChildren();}
  const coverStatus=root.querySelector('[data-robot-cover-status]');if(coverStatus)coverStatus.textContent=c?.message||'支援不變形、依原圖邊緣補背景；不會自行重畫。';
 }
 function launchRobotCoverInstruction(value){
@@ -11050,8 +11080,8 @@ function launchRobotCoverInstruction(value){
  const state=launchRobotStageData(session);state.instruction=String(value).slice(0,500);
  clearTimeout(state.coverTimer);if(state.cover?.source)state.coverTimer=setTimeout(()=>launchRobotPrepareCover(session),240);
 }
-function launchRobotCoverPaste(event){const image=[...(event.clipboardData?.files||[])].find(f=>f.type.startsWith('image/'));if(!image)return;event.preventDefault();void launchRobotCoverChoose(image);}
-function launchRobotCoverDrop(event){event.preventDefault();const image=event.dataTransfer?.files?.[0];if(image)void launchRobotCoverChoose(image);}
+function launchRobotCoverPaste(event){if(event.defaultPrevented)return;const image=launchClipboardCover(event.clipboardData);if(!image)return;event.preventDefault();void launchRobotCoverChoose(image);}
+function launchRobotCoverDrop(event){const image=launchClipboardCover(event.dataTransfer);if(!image)return;event.preventDefault();void launchRobotCoverChoose(image);}
 function launchRobotCoverCommand(input){
  const t=String(input||'').normalize('NFKC').replace(/[，。、！,;；\s]/g,'');
  if(!t)return true;
@@ -11059,9 +11089,15 @@ function launchRobotCoverCommand(input){
 }
 async function launchRobotCoverChoose(file){
  const session=launchURLImportSession;if(!session?.newGroup||!file)return;
- const state=launchRobotStageData(session),run=state.coverFileRun=(state.coverFileRun||0)+1;
- try{const source=await launchFileData(file);if(!launchURLImportActive(session)||state.coverFileRun!==run)return;state.cover={source,fileName:file.name};await launchRobotPrepareCover(session);}
- catch(error){if(!launchURLImportActive(session)||state.coverFileRun!==run)return;if(!state.cover)state.cover={};state.cover.message=String(error.message||error);launchRobotStagePaint(session);}
+ const state=launchRobotStageData(session),run=state.coverFileRun=(state.coverFileRun||0)+1,previous=state.cover,oldDirect=state.directCover||'';
+ state.coverReading=true;
+ try{const source=await launchFileData(file,10*1024*1024);if(!launchURLImportActive(session)||state.coverFileRun!==run)return;state.cover={source,fileName:file.name};await launchRobotPrepareCover(session);
+  if(launchURLImportActive(session)&&state.coverFileRun===run&&state.cover?.preview&&(state.directCover||'')===oldDirect){
+   state.directCover='';const input=session.dialog.querySelector('input[name="coverUrl"]');if(input)input.value='';launchRobotStagePaint(session);
+  }
+ }
+ catch(error){if(!launchURLImportActive(session)||state.coverFileRun!==run)return;state.cover=previous||{};state.cover.message=String(error.message||error);launchRobotStagePaint(session);}
+ finally{if(state.coverFileRun===run)state.coverReading=false;}
 }
 async function launchRobotPrepareCover(session){
  const state=launchRobotStageData(session),c=state.cover;if(!c?.source)return;
@@ -11163,7 +11199,7 @@ async function launchRobotStageProducts(session){
 function launchRobotStageDraftCheck(event){
  event.preventDefault();const session=launchURLImportSession,form=event.currentTarget;if(!session?.newGroup||!launchURLImportActive(session)||session.loading)return;
  const state=launchRobotStageData(session),status=form.querySelector('[data-url-import-validation]');
- if(state.busy){status.textContent='商品圖處理中，請等檢查完成。';return;}
+ if(state.coverReading||form.querySelector('[data-direct-banner][data-uploading]')){status.textContent='首圖處理中，請稍候。';return;}if(state.busy){status.textContent='商品圖處理中，請等檢查完成。';return;}
  const directCover=String(form.elements.coverUrl.value||'').trim();if(directCover&&!launchSafeURL(directCover)){status.textContent='首圖網址格式不正確。';return;}
  const group=launchReadURLGroupForm(form),name=String(group.name||'').trim();
  if(!name){status.textContent='請確認團名。';return;}
@@ -11221,7 +11257,7 @@ function launchRobotApprovedProduct(session,source,copy,originalImages){
 async function launchRobotStageSave(button){
  const session=launchURLImportSession,form=button.form;if(!session?.newGroup||!launchURLImportActive(session)||session.loading||!form?.isConnected)return;
  const state=launchRobotStageData(session),draft=state.draftPreview,status=form.querySelector('[data-url-import-validation]');
- if(!draft||state.saving||state.busy||draft.signature!==launchRobotDraftSignature(session,form)){status.textContent='內容已變更，請先重新檢查草稿。';return;}
+ if(!draft||state.saving||state.busy||state.coverReading||form.querySelector('[data-direct-banner][data-uploading]')||draft.signature!==launchRobotDraftSignature(session,form)){status.textContent='內容已變更，請先重新檢查草稿。';return;}
  if(session.failures?.length){status.textContent='仍有網址未讀完，請更正或移除未完成網址，再預覽。';return;}
  const trim=String(form.elements.urls.value||'').trim();if(trim&&(!session.hasRead||trim!==String(session.urls).trim())){status.textContent='網址已變更，需重新讀取商品。';return;}
  state.saving=true;button.disabled=true;
