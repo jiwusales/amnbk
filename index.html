@@ -16865,10 +16865,10 @@ async function readInventoryBarcodeState(values,includeProducts=false,previous=n
   const id=String(item.itemId??rowIds?.[index]??''),row=Number(item.row);
   if(!/^[1-9]\d*$/.test(id)||ids.has(id)||!Number.isSafeInteger(row)||row<2){incomplete=true;continue;}
   ids.add(id);
-  const role=text(roleCol),spec=[text(formatCol),text(sizeCol)].filter(Boolean).join(' · '),storeCode=text(store[0]);
-  const detail=[ip,role,spec].filter(Boolean).join(' · ');
+  const role=text(roleCol),spec=[text(formatCol),text(sizeCol)].filter(Boolean).join(' · '),storeCode=text(store[0]),stock=String(raw[stockCol]??'');
+  const detail=[ip,role,spec,'庫存 '+(text(stockCol)||'0')].filter(Boolean).join(' · ');
   const search=[name,detail,storeCode,text(kindCol),text(jpCol)].join(' ').normalize('NFKC').toLowerCase();
-  products.push({id,row,name,detail,storeCode,search,image:inventoryImageUrl(item,imageCol)});
+  products.push({id,row,name,role,detail,stock,storeCode,search,image:inventoryImageUrl(item,imageCol)});
  }
  return {matches:[...matches],products,incomplete,matchedProducts,matchIncomplete,scope,login,revision:response._readRevision};
 }
@@ -16951,7 +16951,7 @@ function inventoryScanOffer(dialog,code,state){
   </div>
   <input type="file" data-product-photo accept="image/*" capture="environment" hidden>
   <div data-review hidden><div class="inventoryScanProduct"></div>
-   <button type="button" class="btn" data-confirm>確認指定貨號</button>
+   <button type="button" class="btn" data-confirm>指定貨號並入庫 +1</button>
   </div>`;
  const get=selector=>panel.querySelector(selector);
  const choice=get('[data-choice]'),picker=get('[data-picker]'),review=get('[data-review]'),search=get('input[type=search]'),list=get('.inventoryScanList'),confirm=get('[data-confirm]');
@@ -17052,17 +17052,28 @@ function inventoryScanOffer(dialog,code,state){
    if(fresh.incomplete||!target||target.name!==selected.name||target.detail!==selected.detail||target.storeCode!==selected.storeCode||target.image!==selected.image){
     reset('商品資料已變更，請重新查詢後再指定',code);return;
    }
-   close.disabled=true;status.textContent='正在指定貨號…';
+   const old=String(target.stock??'').normalize('NFKC').trim().toLowerCase();
+   const before=/^\d+$/.test(old)?Number(old):['','x','-'].includes(old)?0:NaN;
+   if(!Number.isSafeInteger(before)||before<0||before>=Number.MAX_SAFE_INTEGER)throw Error('此商品庫存數量不明，請先確認庫存再入庫');
+   close.disabled=true;status.textContent='指定貨號及入庫中…';
    const {id,row}=target;
-   const result=await api('updateInventoryProduct',{row,assignBarcode:code,_rowRefs:[{row,id}]},{silent:true});
-   if(!result?.ok||result.assignedCode!==code)throw Error('無法確認貨號是否已儲存，請重新查詢');
-   reset('已將 '+code+' 指定給「'+target.name+'」');
-   // Refresh only this cell, preserving filters, pending order changes and draft positions.
-   const cached=inventoryRows.find(item=>String(item.itemId)===id);
-   const col=inventoryHeaderIndex(['貨號','商品貨號','條碼','SN']);
-   if(cached&&col>=0){
-    cached.values[col]=code;if(cached.display)cached.display[col]=code;
-    prepareInventoryRows();saveInventorySessionCache();renderInventoryContent();
+   const cached=inventoryRows.find(item=>String(item.itemId)===id),lockRow=Number(cached?.row??row);
+   if(inventoryProductSaves.has(lockRow))throw Error('此商品正在背景儲存，請稍候再掃描');
+   const task=Promise.resolve().then(()=>api('updateInventoryProduct',{row,assignBarcode:code,receiveBarcode:'1',expectedStock:target.stock,_rowRefs:[{row,id}]},{silent:true}));
+   inventoryProductSaves.set(lockRow,task);
+   let result;
+   try{result=await task;}finally{inventoryProductSaves.delete(lockRow);}
+   if(!result?.ok||result.assignedCode!==code||Number(result.previousStock)!==before||Number(result.stock)!==before+1)throw Error('未確認指定貨號及入庫，請先核對庫存，勿重複入庫');
+   reset('已入庫 '+[target.name,target.role].filter(Boolean).join(' ')+'（'+before+' → '+result.stock+'）'+(result.preorderDeducted?'，訂 -'+result.preorderDeducted:''));
+   // Refresh affected cells while retaining local draft order.
+   const current=inventoryRows.find(item=>String(item.itemId)===id);
+   if(current){
+    const updateCell=(names,value)=>{const index=inventoryHeaderIndex(names);if(index>=0){current.values[index]=value;if(current.display)current.display[index]=String(value);}};
+    if(result.shortageCol!==undefined)inventoryApplyShortageResult(current,result);
+    updateCell(['貨號','商品貨號','條碼','SN'],code);updateCell(['庫存','總庫存','數量'],result.stock);updateCell(['狀態'],'');
+    if(result.listingStatus!==undefined)updateCell(['目錄狀態'],result.listingStatus);
+    if(result.nonstock!==undefined)updateCell(inventoryNonstockHeaders,result.nonstock);
+    prepareInventoryRows();inventoryLoadedAt=Date.now();saveInventorySessionCache();renderInventoryContent();
    }else{inventoryLoadedAt=0;void loadInventory(true,true);}
   }catch(error){
    if(dialog.open)status.textContent=jiwuErrorText(error,'system');
