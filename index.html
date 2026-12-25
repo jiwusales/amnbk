@@ -18354,7 +18354,7 @@ function onlineOrderGroupLink(row){
  return name?'<button type="button" class="groupLink" data-group-name="'+esc(name)+'" onclick="openGroup(this.dataset.groupName)">'+esc(name)+'</button>｜':'';
 }
 function onlineGroupSearchMatches(row,query){
- const group=onlineGroupPresentation(row),normalized=onlineGroupWhitespaceKey(String(query).toLowerCase());
+ const group=onlineGroupRaw(row),normalized=onlineGroupWhitespaceKey(String(query).toLowerCase());
  return !!normalized&&onlineGroupWhitespaceKey(group.name.toLowerCase()).includes(normalized);
 }
 function onlineGroupRestockHeading(summary,rows){
@@ -18903,10 +18903,6 @@ onlineSearchRefresh=()=>backendDeferPaint('online');
 input.addEventListener('pointerdown',()=>{onlineInputFocusUntil=Date.now()+1000;cancel();},{passive:true});
 input.addEventListener('focus',()=>{onlineInputFocusUntil=Date.now()+1000;cancel();});
 input.addEventListener('blur',()=>{onlineInputFocusUntil=0;});
-input.addEventListener('click',()=>{
-if(composing||!input.value)return;
-input.value='';pasting=false;schedule(0);
-});
 input.addEventListener('compositionstart',()=>{composing=true;cancel();});
 input.addEventListener('compositionend',()=>{composing=false;schedule(400);});
 input.addEventListener('paste',()=>{pasting=true;schedule(0);});
@@ -18939,16 +18935,11 @@ if(!onlineRows.length){
 }else{
  refresh=needRead;
 }
-const entered=onlineSearchText,matched=!isFaceToFaceView?onlineResolveGroupSearch(entered):null;
-if(matched){openGroup(matched.name);if(refresh)await loadOnline(!onlineLoadPromise);return;}
+// Search the entered text without opening a related group automatically.
 onlineSelectedGroupId='';
 applyOnlineFilter();
-if(refresh){
- await loadOnline(!onlineLoadPromise);
- if(!isGroupView&&!isCustomerView&&!isStarredView&&!isFaceToFaceView&&onlineSearchText===entered){
-  const found=onlineResolveGroupSearch(entered);if(found)openGroup(found.name);
- }
-}
+if(refresh){await loadOnline(!onlineLoadPromise);}
+
 }
 function filterCargo(){
 if(isGroupView){onlineCargo=document.getElementById('cargoFilter').value;showOnlineCurrentView();return;}
@@ -19291,8 +19282,7 @@ function showOnlineCurrentView(){
  if(isCustomerView)showOrderCards(onlineRows.filter(row=>String(getCustomerName(row)||'').trim()===onlineSearchText),onlineSearchText);
  else if(isGroupView){
   const group=onlineResolveGroup(onlineSearchText);
-  onlineSearchText=group.name;onlineSelectedGroupId=group.id;
-  const input=document.getElementById('customerSearch');if(input&&document.activeElement!==input)input.value=group.name;
+  onlineSelectedGroupId=group.id;
   const rows=onlineGroupRows(onlineRows,onlineHeaders,group.name);
   showOrderCards(onlineCargo?rows.filter(onlineGroupCargoRowMatches):rows,group.name);
  }
@@ -19450,8 +19440,7 @@ function onlineSourceMatches(row,query){
  const data=row?.data||{},normalize=value=>String(value??'').normalize('NFKC').trim().toLowerCase();
  const source=normalize(['來源','通路','平台'].map(name=>data[name]).find(value=>String(value??'').trim()));
  const key=normalize(query);if(!source||!key)return false;
- const aliases=[['ig','哀居','instagram'],['脆','@','threads','脆(@)']];
- return source.includes(key)||aliases.some(group=>group.includes(source)&&group.includes(key));
+ return source.includes(key);
 }
 function isTruthy(v){
 if(v===true)return true;
