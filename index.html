@@ -13673,6 +13673,84 @@ async function purchasePaintSummaryCatalog(orders,ticket,read=api){
  };
  paint(await purchaseReadSummaryCatalogMatches(orders,paint,()=>ticket===purchaseImageTicket&&auth===authToken,read));
 }
+// Match Japanese invoice titles whose series, product type and character
+// appear in a different order from the catalog's Japanese title.
+function purchaseJapaneseCatalogKey(value){
+ return String(value||'').normalize('NFKC').toLowerCase()
+  .replace(/デザインシリーズ/g,'').replace(/[\s（）()【】〖〗・]/g,'').trim();
+}
+function purchaseJapaneseCatalogHits(title,products){
+ const key=purchaseJapaneseCatalogKey(title);
+ if(!/[ぁ-ゖァ-ヺ一-龯]/.test(key))return [];
+ const hits=[];
+ for(const product of products){
+  const jp=String(product.japaneseName||'').normalize('NFKC').trim();
+  if(!jp)continue;
+  const exact=purchaseJapaneseCatalogKey(jp);
+  if(key===exact){hits.push(product);continue;}
+  const parts=jp.split(/\s+/).filter(Boolean);
+  if(parts.length<3)continue;
+  const role=purchaseJapaneseCatalogKey(parts.pop()),type=purchaseJapaneseCatalogKey(parts.pop());
+  const series=purchaseJapaneseCatalogKey(parts.join(' '));
+  if(!role||!type||!series||!key.includes(role)||!key.includes(type))continue;
+  const rest=key.replace(role,'').replace(type,'');
+  if(rest===series)hits.push(product);
+ }
+ return hits;
+}
+async function purchaseReadJapaneseCatalogMatches(orders,current){
+ const targets=orders.flatMap(order=>purchaseOrderRegion(order)===''&&!launchSummaryCancelled(order.status)
+  ?(order.items||[]).filter(item=>!launchSummaryCancelled(item.status)&&/[ぁ-ゖァ-ヺ一-龯]/.test(item.originalName||item.name||'')):[]);
+ const matches=new WeakMap();
+ if(!targets.length)return matches;
+ let result;
+ try{result=await purchaseSummaryCatalogRead('helperSnapshot',{sheets:['最新開團'],helperView:'pending'},api);}catch(_){result={};}
+ if(!current())return matches;
+ const table=result.tables?.['最新開團']?.table,headers=(table?.cols||[]).map(col=>col.label);
+ const products=[];let group='';
+ for(const row of table?.rows||[]){
+  const item=Object.fromEntries(headers.map((header,index)=>[header,row.c?.[index]?.v??'']));
+  group=String(item['團名']||group).trim();
+  const name=String(item['名稱']||item['商品名稱']||'').trim();
+  if(name&&item['日文名'])products.push({name,role:String(item['角色']||''),group,
+   japaneseName:String(item['日文名']),image:launchSummaryImageURLs(item['圖片']||item['圖片網址'])[0]||'',
+   code:String(item['貨號']||''),url:String(item['商品網址']||'')});
+ }
+ // Closed groups are still valid sources after a launch moves out of 最新開團.
+ const unresolved=targets.filter(item=>!purchaseJapaneseCatalogHits(item.originalName||item.name,products).length);
+ if(unresolved.length&&current()){
+  try{
+   const list=await purchaseSummaryCatalogRead('launchList',{status:'已收單'},api);
+   const relevant=orders.filter(order=>(order.items||[]).some(item=>unresolved.includes(item)));
+   const dates=new Set(relevant.map(order=>purchaseDateSortKey(order.date)).filter(Boolean));
+   const groups=new Set(relevant.flatMap(order=>[order.groupName,...order.items.map(item=>item.group)]).map(launchOrderSummaryGroupKey).filter(Boolean));
+   const candidates=(list.groups||[]).filter(group=>groups.has(launchOrderSummaryGroupKey(group.name))||
+    dates.has(purchaseDateSortKey(launchNormalizeOpenDate(launchDateFieldValue(group,'openDate')))));
+   let next=0;
+   await Promise.all(Array.from({length:Math.min(6,candidates.length)},async()=>{
+    while(next<candidates.length&&current()){
+     const group=candidates[next++];
+     try{
+      const detail=await purchaseSummaryCatalogRead('launchGet',{id:group.id,status:'已收單'},api);
+      for(const product of detail.group?.items||[])products.push({name:product.name,role:product.role||'',group:group.name,
+       japaneseName:product.japaneseName||product.originalName||'',code:product.code||'',url:product.url||'',
+       image:launchSummaryImageURLs(product.images?.length?product.images:product.image)[0]||''});
+     }catch(_){}
+    }
+   }));
+  }catch(_){}
+ }
+ if(!current())return matches;
+ for(const item of targets){
+  const hits=purchaseJapaneseCatalogHits(item.originalName||item.name,products);
+  const unique=new Map(hits.map(product=>[JSON.stringify([product.group,product.name,product.role,product.url]),product]));
+  if(unique.size!==1)continue;
+  const product=unique.values().next().value;
+  matches.set(item,{key:JSON.stringify(['catalog',product.group,product.name,product.role,product.url]),
+   name:purchaseNameWithRole(product.name,product.role),image:product.image,code:product.code||item.code||''});
+ }
+ return matches;
+}
 async function purchaseReadSummaryCatalogMatches(orders,publish=()=>{},current=()=>true,read=api){
  const matches=new WeakMap();
  const merge=source=>{
@@ -13682,9 +13760,13 @@ async function purchaseReadSummaryCatalogMatches(orders,publish=()=>{},current=(
   }
   if(current())publish(matches);
  };
+ // Start the Japanese catalog lookup independently of format and Chiikawa reads.
+ const japanese= purchaseReadJapaneseCatalogMatches(orders,current).then(source=>{if(current())merge(source);return source;}).catch(()=>null);
  const special=await purchaseReadChiikawaSummaryCatalogMatches(orders,merge,current,read).catch(()=>null);
  if(!current())return null;
  merge(special);
+ await japanese;
+ if(!current())return null;
  const items=orders.filter(order=>!launchSummaryCancelled(order.status))
   .flatMap(order=>(order.items||[]).filter(item=>!matches.has(item)&&!launchSummaryCancelled(item.status)&&
    (item.code||item.originalName||item.name)));
@@ -14981,11 +15063,11 @@ function purchasePaintProductCards(restoreFocus=false){
 async function purchaseLoadImages(read=api){
  if(typeof read!=='function')read=api;
  const ticket=++purchaseImageTicket,orders=purchaseVisibleOrders();
- // Resolve exact formats before the generic SKU fallback, including products without a SKU.
- try{await purchaseResolveFormats(orders,ticket,read);}catch(_){/* Keep order editing and SKU lookups available offline. */}
- if(ticket!==purchaseImageTicket)return;
+ // Catalog names and images can load while the format catalog is being read.
  if(document.body.dataset.page==='purchase'&&purchaseRegion===''&&purchaseView==='manage')
   void purchasePaintSummaryCatalog(orders,ticket,read).catch(()=>{});
+ try{await purchaseResolveFormats(orders,ticket,read);}catch(_){/* Keep order editing and SKU lookups available offline. */}
+ if(ticket!==purchaseImageTicket)return;
  const items=orders.flatMap(o=>o.items),missing=new Map();
  for(const item of items){
   if(!item.code||item.image||purchaseCardFormat(item))continue;
