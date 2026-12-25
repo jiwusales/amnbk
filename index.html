@@ -11669,6 +11669,7 @@ function launchImportIntoCanvas(items,sourceName,groupInfo=null){
 let launchImportTarget='launch';
 let launchImportSource=null,launchImportGroups=[],launchImportCategories=[],launchImportCategory='吉伊&白熊',launchImportSearch='',launchImportSearchTimer=null;
 async function launchImportClosedProducts(target='launch'){
+ clearTimeout(launchImportSearchTimer);
  launchImportTarget=target;
  launchImportSource=null;launchImportGroups=[];launchImportCategories=[];launchImportCategory='吉伊&白熊';launchImportSearch='';
  launchDialog('<h2>已結單商品</h2><p class="launchHelp">正在讀取已結單團…</p>');const importDialog=document.getElementById('launchDialog');
@@ -11682,23 +11683,32 @@ async function launchImportClosedProducts(target='launch'){
  }catch(error){const dialog=document.getElementById('launchDialog');if(dialog)dialog.innerHTML=`<p>${esc(jiwuErrorText(error,'data'))}</p><button class="btn light" type="button" onclick="document.getElementById('launchDialog').close()">關閉</button>`;}
 }
 function launchSetImportCategory(index){launchImportCategory=launchImportCategories[index]||'吉伊&白熊';launchRenderImportGroups();}
-function launchSetImportSearch(value){
+function launchSetImportSearch(value,composing=false){
  launchImportSearch=String(value||'').trim();
  clearTimeout(launchImportSearchTimer);
- if(matchMedia('(pointer:coarse)').matches)launchImportSearchTimer=setTimeout(launchRenderImportGroups,220);
+ if(!composing)launchImportSearchTimer=setTimeout(launchRenderImportResults,180);
 }
 function launchImportSearchKeydown(event,value){
- if(event.key!=='Enter')return;
+ if(event.key!=='Enter'||event.isComposing||event.keyCode===229)return;
  event.preventDefault();
- clearTimeout(launchImportSearchTimer);launchImportSearch=String(value||'').trim();launchRenderImportGroups();
+ clearTimeout(launchImportSearchTimer);launchImportSearch=String(value||'').trim();launchRenderImportResults();
 }
 function launchRenderImportGroups(){
  const dialog=document.getElementById('launchDialog');if(!dialog)return;
+ const category=launchImportCategory;
+ dialog.innerHTML=`<h2>已結單商品</h2><div class="launchTabs" role="tablist">${launchImportCategories.map((name,index)=>`<button class="btn light" type="button" aria-selected="${name===category}" onclick="launchSetImportCategory(${index})">${esc(name)}</button>`).join('')}</div><label style="display:flex;align-items:center;gap:8px"><span style="white-space:nowrap">搜尋</span><input aria-label="搜尋團名" value="${esc(launchImportSearch)}" placeholder="輸入團名關鍵字" style="flex:1;min-width:0" oninput="launchSetImportSearch(this.value,event.isComposing)" onkeydown="launchImportSearchKeydown(event,this.value)"></label><div class="launchImportGroupGrid"></div><div class="launchTools">${launchImportTarget==='launch'?'<button class="btn light" type="button" onclick="launchImportProducts()">選擇來源</button>':''}<button class="btn light" type="button" onclick="document.getElementById('launchDialog').close()">取消</button></div>`;
+ const input=dialog.querySelector('input[aria-label="搜尋團名"]');
+ input.addEventListener('compositionstart',()=>clearTimeout(launchImportSearchTimer));
+ input.addEventListener('compositionend',()=>launchSetImportSearch(input.value));
+ launchRenderImportResults();
+}
+function launchRenderImportResults(){
+ const grid=document.querySelector('#launchDialog[open] .launchImportGroupGrid');if(!grid)return;
  const category=launchImportCategory,keyword=launchImportSearch.toLocaleLowerCase(),groups=launchImportGroups.filter(group=>(category==='全部'||(category==='吉伊&白熊'?/吉伊卡哇|白熊/.test(String(group.ip||'')):String(group.ip||'').trim()===category))&&(!keyword||String(group.name||'').toLocaleLowerCase().includes(keyword)));
- dialog.innerHTML=`<h2>已結單商品</h2><div class="launchTabs" role="tablist">${launchImportCategories.map((name,index)=>`<button class="btn light" type="button" aria-selected="${name===category}" onclick="launchSetImportCategory(${index})">${esc(name)}</button>`).join('')}</div><label style="display:flex;align-items:center;gap:8px"><span style="white-space:nowrap">搜尋</span><input aria-label="搜尋團名" value="${esc(launchImportSearch)}" placeholder="輸入團名關鍵字" style="flex:1;min-width:0" oninput="launchSetImportSearch(this.value)" onkeydown="launchImportSearchKeydown(event,this.value)"></label><div class="launchImportGroupGrid">${groups.map(group=>{
+ grid.innerHTML=`${groups.map(group=>{
   const label=esc(group.name)+'（'+(Number(group.itemCount)||0)+'）';
   return `<button class="btn light" type="button" title="${label}" onclick="launchChooseImportGroup('${esc(group.id)}')"><span class="launchImportGroupLabel">${label}</span></button>`;
- }).join('')||'<p class="launchHelp">沒有符合的已結單團。</p>'}</div><div class="launchTools">${launchImportTarget==='launch'?'<button class="btn light" type="button" onclick="launchImportProducts()">選擇來源</button>':''}<button class="btn light" type="button" onclick="document.getElementById('launchDialog').close()">取消</button></div>`;
+ }).join('')||'<p class="launchHelp">沒有符合的已結單團。</p>'}`;
  launchFitImportGroupLabels();
 }
 function launchFitImportGroupLabels(){
