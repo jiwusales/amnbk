@@ -23680,10 +23680,12 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
    const pendingCard=transfer&&!transfer.posted_to_order_at&&transfer.amount_kind==='訂金'&&Number(transfer.amount)>0?transfer:null;
    const nativeDeposit=el.parentElement?.querySelector(':scope > .orderDeposit');
    const pendingDeposit=pendingCard&&!nativeDeposit?Number(pendingCard.amount):0;
-   const stamp=[c?.id,lbTransfer?.id,current.kind,current.bank,el.dataset.savedPaymentCode,transfer?.posted_to_order_at,pendingDeposit].join('|');
+   const transferAmount=transfer?.kind==='transfer'&&transfer.amount_kind==='匯款'&&Number(transfer.amount)>0?Number(transfer.amount):0;
+   const stamp=[c?.id,lbTransfer?.id,current.kind,current.bank,el.dataset.savedPaymentCode,transfer?.posted_to_order_at,pendingDeposit,transferAmount].join('|');
    if(el.dataset.painted===stamp)continue;
-   el.dataset.painted=stamp;el.replaceChildren();el.hidden=!c&&!pendingDeposit;
+   el.dataset.painted=stamp;el.replaceChildren();el.hidden=!c&&!pendingDeposit&&!transferAmount;
    const appendPendingDeposit=()=>{if(pendingDeposit)el.append(tag('span','訂金 $'+pendingDeposit.toLocaleString('zh-TW')));};
+   const appendTransferAmount=()=>{if(transferAmount)el.append(tag('span','匯款 $'+transferAmount.toLocaleString('zh-TW')));};
    if(nativeDeposit){
     if(lbTransfer||c?.kind==='cardless')nativeDeposit.before(el);
     else nativeDeposit.after(el);
@@ -23712,58 +23714,35 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
     const alreadyShowsLB=!nativeCode?.hidden&&nativeCode?.textContent.split(/\r?\n/).some(text=>validLBLast5
      ?text.trim().match(/^LB(?:🐈)?\s*([0-9]{5})$/i)?.[1]===lbLast5
      :/^LB(?=\s|[0-9]|🐈|$)/i.test(text.trim()));
-    el.hidden=!!alreadyShowsLB&&!pendingDeposit;
+    el.hidden=!!alreadyShowsLB&&!pendingDeposit&&!transferAmount;
     if(!alreadyShowsLB)el.append(tag('span',validLBLast5?'LB '+lbLast5:'LB'));
-    appendPendingDeposit();
+    appendTransferAmount();appendPendingDeposit();
     continue;
    }
-   if(!c||c.kind==='transfer'){el.hidden=!pendingDeposit;appendPendingDeposit();continue;}
+   if(!c||c.kind==='transfer'){el.hidden=!pendingDeposit&&!transferAmount;appendTransferAmount();appendPendingDeposit();continue;}
    const label=short[c.bank_code]||'',date=new Date(c.reported_at).toLocaleDateString('en-US',{timeZone:'Asia/Taipei',month:'numeric',day:'numeric'});
    if(c.kind==='cardless'){const b=tag('button',label+date+'無卡');b.type='button';b.className='paymentReceiptLink';b.onclick=()=>openReceipt(c);el.append(b);}
    appendPendingDeposit();
   }
  }
- const reportPeriod=30000;
- let reportStamp='',reportDue=0,reportQueued=false,reportForced=false;
- function checkReportAuth(){
-  if(sentAuth===authToken)return;
-  sentAuth=authToken;sentOrders.clear();reportCache.clear();reportStamp='';reportDue=0;
- }
- function scheduleReports(delay){
-  clearTimeout(observeTimer);observeTimer=null;
-  if(!document.hidden&&document.body.dataset.page==='online'&&authToken)
-   observeTimer=setTimeout(()=>void readReports(),delay);
- }
- async function readReports(force=false){
-  clearTimeout(observeTimer);observeTimer=null;
-  checkReportAuth();
-  if(document.hidden||document.body.dataset.page!=='online'||!authToken)return;
-  if(pending){reportQueued=true;reportForced=reportForced||force;return;}
+ async function readReports(){
+  if(sentAuth!==authToken){sentAuth=authToken;sentOrders.clear();reportCache.clear();paintReports();paintSentOrders();}
+  if(pending||document.body.dataset.page!=='online'||!authToken)return;
   const visibles=[...document.querySelectorAll('[data-payment-report]')].filter(e=>e.getClientRects().length||e.closest('.groupCard')?.getClientRects().length);
   const itemIds=[...new Set(visibles.flatMap(e=>refs(e.dataset.paymentReport)))].slice(0,600);
-  if(!itemIds.length){scheduleReports(reportPeriod);return;}
-  const token=authToken,stamp=JSON.stringify([keyOf(itemIds),backendSyncPageVersions.get('online'),backendSyncLegacyRevision]);
-  const now=performance.now();
-  if(!force&&stamp===reportStamp&&now<reportDue){scheduleReports(reportDue-now);return;}
+  if(!itemIds.length)return;
   pending=true;
   try{
-   const data=await (force?api('paymentCardStatus',{itemIds}):backendAutoRead('paymentCardStatus',{itemIds,requestId:nonce()})),next=new Map();
-   if(token!==authToken)return;
+   const data=await api('paymentCardStatus',{itemIds}),next=new Map();
    for(const c of data.cards){const k=keyOf(c.order_item_ids||[]);if(c.send_state==='sent')sentOrders.add(k);if(c.reported_at){if(!next.has(k))next.set(k,[]);next.get(k).push(c);}}
-   reportStamp=stamp;reportDue=now+reportPeriod;
    reportCache=next;paintReports();paintSentOrders();
-  }catch{reportStamp='';reportDue=0;}
-  finally{
-   pending=false;
-   const queued=reportQueued,forced=reportForced;reportQueued=reportForced=false;
-   if(queued)void readReports(forced);
-   else if(observeTimer==null)scheduleReports(reportDue?Math.max(1000,reportDue-performance.now()):reportPeriod);
-  }
+  }catch{ /* Existing online workflow can operate if the payment service is unavailable. */ }
+  finally{pending=false;}
  }
  document.addEventListener('click',e=>{const b=e.target.closest?.('[data-payment-items]');if(b){e.preventDefault();void openCard(b);}});
- window.jiwuPaymentCardRender=()=>{init();checkReportAuth();paintReports();paintSentOrders();scheduleReports(reportDue?Math.max(0,Math.min(400,reportDue-performance.now())):400);};
- window.jiwuRefreshPaymentCards=()=>void readReports(true);
- document.addEventListener('visibilitychange',()=>scheduleReports(0));
+ window.jiwuPaymentCardRender=()=>{init();paintReports();paintSentOrders();clearTimeout(observeTimer);observeTimer=setTimeout(readReports,400);};
+ setInterval(()=>{if(!document.hidden)void readReports();},30000);
+ window.jiwuRefreshPaymentCards=()=>void readReports();
 })();
 
 </script>
