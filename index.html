@@ -3,7 +3,113 @@
 <!-- Calendar registration reuses the shared iCloud connection. -->
 <html lang="zh-Hant">
 <head>
-<script src="jiwu-image-gateway.js?v=20261212-public-3" data-refresh></script>
+<script id="jiwu-image-gateway" data-refresh>
+// Resolve stored JIWU image links locally. Public reads go straight to GitHub Raw.
+(() => {
+ 'use strict';
+ const prefix='https://raw.githubusercontent.com/jiwusales/imgh/';
+ const versions=new Map();
+ // The seven public product photos have verified, byte-identical GitHub copies.
+ const publicPhotos=Object.freeze({
+  "9b8ac8a8-44a6-4b93-bc08-568ea608f28f": "images/odm_591aaf9069e4ffb8.png",
+  "d9830bab-df6d-4c83-ba02-aabc5253851b": "images/odm_23239336e342ffd4.png",
+  "975e752c-d1b6-467c-92ef-9b214a9157bc": "images/odm_14f3414089d1ac29.png",
+  "030200a1-addd-4080-b45a-bad7e8b83996": "images/odm_d96b23702497e219.png",
+  "61311189-eaac-4994-b793-d179990c693d": "images/odm_8ca5757946a73081.png",
+  "e2c433ff-3875-4d33-9a71-75a4d2f05056": "images/odm_0db9869558468f94.png",
+  "611bf0a8-28a5-454b-aa3a-202930f84dc5": "images/odm_ce0b42a8ecdfd204.png"
+});
+ const photoIDs=new Map(Object.entries(publicPhotos).map(([id,path])=>[prefix+'main/'+path,id]));
+ const databaseHost='jiwu-api.eu1.netbird.services';
+ const relayHost='jiwu-mac-relay.jiwusales.workers.dev';
+ const assetBase='/functions/v1/jiwu-admin-test/assets/';
+ const assetPath=/^\/functions\/v1\/jiwu-admin-test\/assets\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/i;
+ const localSite=location.protocol==='http:'&&location.port==='7791';
+ const mirror=id=>publicPhotos[id]?prefix+'main/'+publicPhotos[id]:'';
+ function databaseImage(u){
+  // Only route an exact, unsigned public asset path. Never forward API parameters.
+  if(u.protocol!=='https:'||u.port||![relayHost,databaseHost].includes(u.hostname)||u.search||u.hash)return '';
+  const match=assetPath.exec(u.pathname);
+  if(!match)return '';
+  return localSite?location.origin+u.pathname:mirror(match[1])||'https://'+databaseHost+u.pathname;
+ }
+ // Identifiers refer to the official Odaiba catalogue, in which the same name
+ // occurs on several different designs. Never substitute by name or position.
+ function odaibaProduct(u){
+  if(u.origin!=='https://fujitv.itembox.cloud')return '';
+  const m=u.pathname.match(/^\/product\/(106|107)\/(0000000(?:1069[89]|1070\d|1071[012]))\/\2-01\.jpg$/);
+  if(!m||Math.floor(Number(m[2])/100)!==Number(m[1]))return '';
+  return 'https://jiwusales.github.io/amnbk/assets/products/odaiba-2026.svg#sku'+Number(m[2]);
+ }
+ // The browser's fetch failover does not run for img. Retry known sources in
+ // order and leave final failures to the product gallery's own handler.
+ document.addEventListener('error',event=>{
+  const image=event.target;
+  if(image?.tagName!=='IMG'||!image.src||image.srcset)return;
+  let u;
+  try{u=new URL(image.src);}catch{return;}
+  if(u.search||u.hash||u.username||u.password)return;
+  const copyID=photoIDs.get(u.href),dbID=assetPath.exec(u.pathname)?.[1];
+  let backup='';
+  if(copyID)backup='https://'+databaseHost+assetBase+copyID;
+  else if(dbID&&localSite&&u.origin===location.origin)backup=mirror(dbID)||'https://'+databaseHost+u.pathname;
+  else if(dbID&&u.origin==='https://'+databaseHost)backup='https://'+relayHost+u.pathname;
+  if(!backup)return;
+  event.stopImmediatePropagation();
+  image.src=backup;
+ },true);
+ function libraryURL(value) {
+  if(typeof value!=='string'||!/^https?:\/\//i.test(value))return '';
+  let u;
+  try{u=new URL(value);}catch{return '';}
+  if(u.username||u.password)return '';
+  const database=databaseImage(u)||odaibaProduct(u);
+  if(database)return database;
+  if(u.protocol==='http:'&&!u.port&&['chiikawamogumogu.shop','chiikawamarket.jp','nagano-market.jp'].includes(u.hostname))return 'https://'+u.host+u.pathname+u.search;
+  let path,ref='main';
+  if(u.origin==='https://img88.jiwusales.workers.dev'&&u.pathname.startsWith('/media/'))path=u.pathname.slice(7);
+  else if(u.hostname==='jiwusales.github.io'&&u.pathname.startsWith('/imgh/'))path=u.pathname.slice(6);
+  else if(u.origin===location.origin&&u.pathname.startsWith('/jiwu-images/media/'))path=u.pathname.slice('/jiwu-images/media/'.length);
+  else{
+   if(u.port)return '';
+   const match=u.hostname==='raw.githubusercontent.com'
+     ? u.pathname.match(/^\/jiwusales\/imgh\/(?:refs\/heads\/)?(main|[\da-f]{40})\/(.+)$/i)
+     : ['cdn.jsdelivr.net','fastly.jsdelivr.net','testingcf.jsdelivr.net','gcore.jsdelivr.net'].includes(u.hostname)
+       ? u.pathname.match(/^\/gh\/jiwusales\/imgh(?:@(main|[\da-f]{40}))?\/(.+)$/i)
+       : u.hostname==='github.com'&&u.pathname.match(/^\/jiwusales\/imgh\/(?:raw|blob)\/(?:refs\/heads\/)?(main|[\da-f]{40})\/(.+)$/i);
+   if(!match)return '';
+   ref=match[1]||'main';path=match[2];
+  }
+  if(!/^(?:images|images_1350)\/.+\.(?:png|jpe?g|gif|webp|avif|ico)$/i.test(path))return '';
+  let key;try{key=decodeURIComponent(path);}catch{return '';}
+  if(key.split('/').some(part=>!part||part==='..'||part==='.'||/[\x00-\x1f\\]/.test(part)))return '';
+  const updated=versions.get(key),v=updated||u.searchParams.get('v');
+  return prefix+(updated?'main':ref)+'/'+path+(v&&/^[a-z0-9._-]{1,80}$/i.test(v)?'?v='+v:'');
+ }
+ window.jiwuProtectedImage=libraryURL;
+ window.jiwuImageURL=value=>libraryURL(value)||value;
+ function refresh(){
+  try{
+   const change=JSON.parse(localStorage.getItem('jiwu_image_updated')||'null');
+   if(!change?.path||!/^[a-f0-9]{40}$/i.test(change.sha)||versions.get(change.path)===change.sha)return;
+   versions.set(change.path,change.sha);
+   for(const image of document.images){
+    const src=image.getAttribute('src'),next=libraryURL(src);
+    if(next&&src!==next)image.src=next;
+   }
+   window.dispatchEvent(new Event('jiwu-images-updated'));
+  }catch{}
+ }
+ window.jiwuRefreshImages=async()=>refresh();
+ if(document.currentScript?.hasAttribute('data-refresh')){
+  window.addEventListener('pageshow',refresh);
+  window.addEventListener('focus',refresh);
+  window.addEventListener('storage',e=>{if(e.key==='jiwu_image_updated')refresh();});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();});
+  refresh();
+ }
+})();
+</script>
 <!-- JIWU_FAILOVER:BEGIN -->
 <script id="jiwu-failover-config">window.JIWU_FAILOVER_CONFIG={"primaryOrigin":"https://jiwu-mac-relay.jiwusales.workers.dev","backupOrigin":"https://jiwu-api.eu1.netbird.services","preferredRoute":"primary"};</script>
 <script id="jiwu-failover-transport" src="jiwu-transport.js?v=20261223-read-once-1"></script>
@@ -996,6 +1102,7 @@ button.inventoryScanProduct::after{content:'›';font-size:22px;color:#999}
 .inventorySale{color:#F2A000;font-size:11px;font-weight:700}
 .inventorySaleButton{border:0;background:transparent;padding:0;color:#F2A000;font-size:11px;font-weight:700;line-height:13px;cursor:pointer}
 .inventorySaleButton.inventoryHistoryPrice{color:#647c96}
+@media(max-width:360px){#inventoryGrid .inventoryPrices{gap:0}#inventoryGrid .inventoryOriginal{font-size:8px}}
 .inventoryInlinePriceInput{width:58px;min-width:0;border:1px solid #d8c9ed;border-radius:4px;padding:2px 3px;text-align:center;font-size:10px;line-height:14px}
 .inventoryAvailability:disabled{opacity:.65;cursor:wait}
 .inventoryStockLine{width:100%;min-height:13px;display:flex;align-items:center;justify-content:center;gap:4px;color:#777;font-size:11px;line-height:13px;white-space:nowrap;font-weight:400;margin-top:1px}
@@ -2140,6 +2247,158 @@ function jiwuFillCatalogRows(grid,cardSelector,minTrack,fixedCount,watch=false){
  #launchDialog [data-talking-xxl] .launchProductFields>label:has(>input:is([data-talking-field=original],[data-talking-field=price]))>span{display:block;flex:none;font-size:12px;white-space:normal}
 }
 </style>
+<script>if(new URL(location.href).searchParams.get('jiwuRobot')==='1'){
+ document.title='吉物開團機器人';
+ const shortTitle=document.createElement('meta');shortTitle.name='apple-mobile-web-app-title';shortTitle.content='吉物開團';document.head.append(shortTitle);
+
+(()=>{'use strict';
+const hosts=new Set('chiikawamarket.jp nagano-market.jp chiikawamogumogu.shop chiikawa-pocket-goods-store.com shop.talking.design odm-shop.talking.design linefriendssquare.jp online.premiumshop.tokyo team-ec.jp shinchan-cinema.com eeo.today munyugurumi.jp'.split(' '));
+function link(s){try{const u=new URL(s);if(u.protocol==='https:'&&hosts.has(u.hostname)&&!u.username&&!u.password&&!u.port&&u.pathname!=='/'&&u.href.length<2001){u.hash='';return u.href}}catch{} return ''}
+function mount(){
+ const h=document.getElementById('app');if(!h||!document.body.classList.contains('isAuthenticated'))return false;
+ document.body.classList.add('jiwu-robot-mode');
+ const E=esc, origin=location.pathname, id=cryptoid;
+ function cryptoid(){if(crypto.randomUUID)return crypto.randomUUID();const a=crypto.getRandomValues(new Uint8Array(16));a[6]=(a[6]&15)|64;a[8]=(a[8]&63)|128;const t=Array.from(a,n=>n.toString(16).padStart(2,'0')).join('');return [t.slice(0,8),t.slice(8,12),t.slice(12,16),t.slice(16,20),t.slice(20)].join('-')}
+ h.innerHTML=`<style>body.jiwu-robot-mode{overflow:auto!important;min-height:100dvh;height:auto!important;margin:0!important;padding:0!important;background:#f8f5ef!important;color:#382e26}body.jiwu-robot-mode .top,body.jiwu-robot-mode .nav{display:none!important}body.jiwu-robot-mode #app.page{height:auto!important;min-height:100dvh;overflow:visible!important;padding:0!important}.jr,.jr *{box-sizing:border-box}.jr{max-width:1100px;margin:auto;padding:28px 38px 48px;font-size:15px;color:#382e26}.jr-bar{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #e6ddd0;padding-bottom:14px}.jr-brand{display:flex;align-items:center;gap:10px;font-weight:650;letter-spacing:.08em}.jr .jr-brand img{width:38px;height:38px;border-radius:10px}.jr-bar a{min-height:44px;display:inline-flex;align-items:center;color:#6b5441;text-decoration:none;font-size:13px}.jr-intro{padding:36px 0 20px}.jr-kicker{color:#80664d;font-weight:650;letter-spacing:.14em;font-size:12px;margin:0 0 10px}.jr h1{font-size:clamp(28px,4vw,42px);line-height:1.19;letter-spacing:-.035em;margin:0 0 10px}.jr h2{font-size:clamp(20px,3vw,27px);line-height:1.3;margin:0;overflow-wrap:anywhere}.jr p{line-height:1.65;margin:0}.jr-intro p:last-child,.jr small{color:#756557}.jr #jr-search,.jr-review{padding:22px;border-radius:20px;border:1px solid #e7ddd0;background:#fffdf9;box-shadow:0 5px 20px #49321b08}.jr-fields{display:grid;gap:12px;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr) auto;align-items:end}.jr label{display:block;font-size:13px;color:#5f4c3c;font-weight:600;min-width:0}.jr input:not([type=checkbox]){width:100%;min-height:44px;padding:10px 12px;border:1px solid #d9cbbd;border-radius:10px;margin-top:6px;background:#fff;color:#382e26;font-size:16px}.jr input[type=checkbox]{accent-color:#785a43;width:17px;height:17px;vertical-align:middle;margin-right:7px}.jr button.btn,.jr a.btn{min-height:44px;border-radius:10px;background:#765842;color:#fff;padding:9px 16px;font-size:14px;font-weight:650;border:1px solid transparent;white-space:nowrap}.jr button.light{background:#f3ece4;color:#604934;border-color:#e7ddd0}.jr :focus-visible{outline:2px solid #765842;outline-offset:2px}.jr button[disabled]{opacity:.55}.jr-status{display:block;margin:12px 0 20px!important;padding:10px 13px;border-left:2px solid #b49b82;background:#f1eae1;color:#6b5441;border-radius:0 8px 8px 0;font-size:13px}.jr-review{display:grid;gap:14px}.jr-metrics{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.jr-metrics span{background:#f2eae0;border-radius:20px;padding:4px 10px;font-size:12px}.jr-details{border-top:1px solid #eee4da;padding-top:12px;color:#6f5e4e;font-size:13px}.jr summary{cursor:pointer;min-height:35px;font-weight:650}.jr-details p,.jr-details ul{margin:6px 0 10px}.jr-details button{white-space:normal}.jr-shipping{display:flex;align-items:end;gap:12px}.jr-shipping label:first-child{max-width:150px}.jr-shipping label:last-child,.jr-verify{min-height:44px;display:flex;align-items:center}.jr table{width:100%;border-collapse:collapse;margin:10px 0}.jr td,.jr th{text-align:left;padding:9px;border-bottom:1px solid #eee4da;vertical-align:middle;font-size:13px}.jr th{background:#f7f1e8;color:#6a5340;font-weight:650}.jr .jr-item{display:flex;align-items:center;gap:8px}.jr img{width:44px;height:44px;object-fit:contain;flex-shrink:0;vertical-align:middle}.jr td input:not([type=checkbox]){margin-top:0}.jr small{display:block;font-size:12px;overflow-wrap:anywhere}.jr input.jr-pending{color:#647c96}.jr .jr-table{overflow:auto}.jr .jr-foot{margin-top:10px}.jr #jr-cover-preview canvas{max-width:100%;height:auto}.jr .jr-file{margin-top:10px}@media(max-width:650px){.jr{padding:15px 17px 35px}.jr-intro{padding:27px 0 16px}.jr #jr-search,.jr-review{padding:15px;border-radius:16px}.jr-fields{grid-template-columns:1fr;gap:12px}.jr-fields button{width:100%}.jr-shipping{align-items:start;flex-direction:column;gap:2px}.jr-shipping label:first-child{max-width:none;width:100%}.jr table,.jr tbody,.jr tr,.jr td{display:block}.jr thead{display:none}.jr tr{position:relative;border:1px solid #ede1d5;border-radius:12px;margin:0 0 8px;padding:8px 10px}.jr td{border:0;padding:4px 0}.jr td:first-child{position:absolute;top:12px;right:4px}.jr td:nth-child(2){padding-right:28px}.jr td:nth-child(4):before{content:'原價　';color:#756557}.jr td:nth-child(5):before{content:'建議售價';display:block;margin-bottom:2px;color:#647c96}.jr .jr-foot button{width:100%}}</style>
+ <section class="jr"><header class="jr-bar"><div class="jr-brand"><img alt="" src="https://jiwusales.github.io/amnbk/icons/jiwu-admin-20261105.png">吉物販售</div><a href="${E(origin)}?jiwuTab=launch">‹ 回開團後台</a></header><div class="jr-intro"><p class="jr-kicker">JIWU / 開團工具</p><h1>吉物開團機器人</h1><p>貼上供應商連結，整理商品後再儲存草稿。</p></div>
+ <form id="jr-search"><div class="jr-fields"><label>團名<input name="title" maxlength="120" placeholder="輸入開團名稱" required></label><label>官網商品或系列網址<input name="source" type="url" placeholder="https://" required></label><button class="btn" type="submit">讀取並整理</button></div></form><p id="jr-progress" class="jr-status" role="status">只建立草稿，不會上架或發文。</p><div id="jr-preview"></div></section>`;
+ const f=h.querySelector('#jr-search'), p=h.querySelector('#jr-progress'), v=h.querySelector('#jr-preview'); let job=0, writing=false;
+ const status=s=>{p.textContent=s};
+ f.addEventListener('input',()=>{if(!writing){job++;v.replaceChildren();status('輸入已變更，請重新讀取。')}});
+ f.addEventListener('submit',async e=>{
+  e.preventDefault();if(writing)return;const j=++job, alive=()=>job===j&&h.contains(f);v.replaceChildren();
+  const title=f.elements.title.value.trim(), src=link(f.elements.source.value.trim());
+  if(!src||!title){status('請用支援站點的 HTTPS 商品／系列網址。其他網站請用後台人工匯入。');return}
+  const btn=f.querySelector('button');btn.disabled=true;
+  try{
+   status('正在讀取供應商商品…');
+   const data=await launchReadAllAnnouncement(src,(_page,n)=>{if(alive())status('已讀取 '+n+' 個來源項目，正在整理…')},alive,{retryConnection:false,expandMunyuVariants:true});
+   if(!alive())return;
+   if(!Array.isArray(data.items)||!data.items.length||data.items.length>200)throw Error('沒有讀到可處理的商品，或超過本次200項上限。');
+   let unavailable=0,duplicates=0; const seen=new Set(), items=[];
+   for(const x of data.items){
+    if(x.soldOut===true||x.stockOut===true||x.available===false){unavailable++;continue}
+    const sku=String(x.code||'').trim(), exact=JSON.stringify([link(x.url),sku,String(x.variantKey||''),String(x.format||''),String(x.role||''),String(x.japaneseName||x.name||'')]);
+    if(seen.has(exact)){duplicates++;continue} seen.add(exact);
+    const norm=launchNormalizeProductSpec(x.size,x.format,x);
+    let nm=String(x.name||x.japaneseName||'').replace(/隨機/g,'').replace(/壓克力(?=\s*(?:立牌|鑰匙圈|飾品架))/g,'').trim(); if(!nm)continue;
+    if(/立牌|飾品架/.test(nm)&&/底座|台座|組み立て/.test(String(norm.size)))norm.size='';
+    const images=[...new Set((Array.isArray(x.images)?x.images:[x.image]).filter(s=>typeof s==='string'&&s.startsWith('https://')&&launchSafeURL(s)))];
+    const kind=/ランダム|トレーディング|隨機|單抽|抱盒/.test([x.name,x.japaneseName,x.format].join(' '))?'抽抽':String(x.kind||launchInferProductKind(x,[])||'其他');
+    items.push({id:id(),name:nm,kind,code:sku,japaneseName:String(x.japaneseName||''),role:String(x.role||''),url:link(x.url),images,
+      original:String(x.original??''),size:String(norm.size||''),format:String(norm.format||''),note:'',price:'',visible:true,scale:1,stockQuantity:'',preorderQuantity:'',stockOut:false});
+   }
+   if(!items.length)throw Error('沒有可整理的品項。');
+   status('正在核對網店運費與歷史售價…');
+   const candidates=new Map(), q=new Map();
+   for(const i of items){
+    const key=launchHistoryKey(i),kind=launchHistoryProductType(i)||i.kind; if(!key)continue;
+    q.set(key,{original:i.original,kind});
+    const y=/^JPY\|(\d+)\|/.exec(key);
+    if(!y||kind==='其他'||kind==='小物')continue;
+    const n=Number(y[1]), nearest=[Math.floor(n/110)*110,Math.ceil(n/110)*110,n-110,n+110,n-220,n+220]
+      .filter(x=>x>0&&x!==n&&Math.abs(x-n)<=n*.2)
+      .sort((x,y)=>Math.abs(x-n)-Math.abs(y-n));
+    candidates.set(key,[...new Set(nearest)].map(x=>({price:x,key:launchHistoryKey({...i,original:String(x)}),kind})).filter(x=>x.key));
+   }
+   for(const c of candidates.values())for(const x of c)if(q.size<200&&!q.has(x.key))q.set(x.key,{original:String(x.price),kind:x.kind});
+   const [hist,ship]=await Promise.allSettled([api('launchPriceHistory',{groupName:title,items:JSON.stringify([...q.values()].slice(0,200))}),launchLoadShippingReferences()]);
+   if(!alive())return;
+   const reference=ship.status==='fulfilled'?launchShippingReference({name:title,websiteUrl:src},ship.value.shippingReferences,ship.value.shippingProfiles):null;
+   const basis=new Map(), prices=hist.value?.prices||{};
+   for(const row of items){
+    const key=launchHistoryKey(row), exact=prices[key]?.[0], n=Number(row.original);
+    const alt=(candidates.get(key)||[]).find(x=>Number(prices[x.key]?.[0]?.price)>0);
+    const match=exact|| (alt?prices[alt.key]?.[0]:null);
+    if(Number(match?.price)>0){
+      row.price=String(exact?Math.ceil(Number(match.price)):Math.ceil(Number(match.price)*n/alt.price/5)*5);
+      row.salePricePending=true; row.salePriceSource=exact?'history':'estimate';
+      basis.set(row.id,exact?'同類同原價｜'+String(match.group||'歷史開團'):'相近估價｜'+String(match.group||'歷史開團')+'，原價 ¥'+alt.price+'／售價 NT$'+match.price);
+    }
+   }
+   render({title,src,items,reference,j,unavailable,duplicates,basis,warnings:(data.warnings||[]).map(String)});
+  }catch(error){if(alive())status('無法產生預覽：'+String(error.message||error))}
+  finally{btn.disabled=false}
+ });
+ function render(r){
+  const missing=r.items.filter(i=>!i.code||!i.original||!i.url).length;
+  const photos=r.items.filter(i=>i.images.length).length;
+  const hist=r.items.filter(i=>i.salePriceSource==='history').length; const estimate=r.items.filter(i=>i.salePriceSource==='estimate').length;
+  const missingDims=r.items.filter(i=>!i.size).length;
+  status('預覽完成。沒有寫入草稿。');
+  v.innerHTML=`<article class="jr-review"><header><p class="jr-kicker">商品預覽</p><h2>${E(r.title)}</h2><div class="jr-metrics"><span>${r.items.length} 筆商品</span><span>${hist} 歷史價 · ${estimate} 估價</span><span>${photos} 筆有原圖</span></div></header>
+  <details class="jr-details"><summary>整理明細與圖片預覽</summary><p>${r.unavailable} 筆缺貨、${r.duplicates} 筆重複已排除；${missingDims} 筆尺寸待查。灰藍價格待確認。</p>
+  <p>境內運：${r.reference?E(r.reference.domesticShipping)+(r.reference.noFreeShipping?'（無免運門檻）':'（請核對免運條件）'):'無已知參考'}。${missing?'有 '+missing+' 筆缺貨號、原價或網址。':''}</p>
+  ${r.warnings.length?'<ul>'+r.warnings.map(w=>'<li>'+E(w)+'</li>').join('')+'</ul>':''}
+  <div><button type="button" class="btn light" id="jr-cut">試做第一張商品圖去背</button><span role="status" id="jr-cut-status"></span><div id="jr-cut-result"></div></div><p class="jr-file"><label>首圖預覽 · 1080 × 400<input type="file" id="jr-cover-file" accept="image/png,image/jpeg,image/webp"></label><span role="status" id="jr-cover-status"></span></p><div id="jr-cover-preview"></div><p>只預覽，不上傳；正式圖片仍由開團後台更新。</p></details>
+  <form id="jr-confirm"><div class="jr-shipping"><label>境內運（NT$）<input name="shipping" type="number" min="0" step="1" value="${E(r.reference?.domesticShipping||'')}"></label>
+  <label><input name="noFreeShipping" type="checkbox" ${r.reference?.noFreeShipping?'checked':''}>已確認官網沒有免運門檻</label></div>
+  <div class="jr-table"><table><thead><tr><th>選入</th><th>名稱／角色</th><th>貨號、規格、尺寸</th><th>原價</th><th>建議售價</th></tr></thead><tbody>${r.items.map((i,k)=>`<tr><td><input type="checkbox" name="pick" value="${k}" checked aria-label="選入 ${E(i.name)}"></td><td><div class="jr-item">${i.images[0]?'<img alt="" loading="lazy" src="'+E(i.images[0])+'"> ':''}<input aria-label="第 ${k+1} 筆名稱" name="name-${k}" value="${E(i.name)}" required></div>${E(i.role)}</td><td>${E([i.code,i.format,i.size].filter(Boolean).join(' · ')||'待查')}</td><td>${E(i.original||'待查')}</td><td><input name="price-${k}" aria-label="第 ${k+1} 筆售價" class="jr-pending" type="number" min="1" step="1" value="${E(i.price)}" placeholder="待確認"><small>${E(r.basis.get(i.id)||'查無可用參考，留白')}</small></td></tr>`).join('')}</tbody></table></div>
+  <label class="jr-verify"><input name="verify" type="checkbox" required>我已核對選入的品項及待確認資料</label><p class="jr-foot"><button class="btn" type="submit">建立尚未上架草稿</button></p></form></article>`;
+  const cut=h.querySelector('#jr-cut'), sc=h.querySelector('#jr-cut-status'), cutResult=h.querySelector('#jr-cut-result');
+  cut.disabled=!r.items.some(i=>i.images.length);
+  cut.addEventListener('click',async()=>{
+   if(cut.disabled||r.j!==job)return;cut.disabled=true;cutResult.replaceChildren();
+   const signal=AbortSignal.timeout(150000);func:try{
+    const row=r.items.find(i=>i.images.length);const url=row.images[0];
+    sc.textContent=' 正在讀取原圖…'; const data=await launchProductImageToolData(url,signal);
+    const png=await launchQuickPNG(data?.dataUrl,signal,true,'','',msg=>{sc.textContent=' '+msg});
+    if(!cutResult.isConnected||r.j!==job)break func;
+    if(!png){sc.textContent=' 來源已是透明圖，保持原圖。';break func;}
+    if(typeof png!=='string'||!png.startsWith('data:image/png;base64,'))throw Error('未取得透明預覽');
+    const preview=document.createElement('img');preview.src=png;preview.alt=row.name+' 去背預覽';preview.style.cssText='width:160px;height:160px;background:#eee;border-radius:10px';cutResult.append(preview);
+    sc.textContent=' 已產生預覽；未上傳、不會寫入草稿。';
+   }catch(err){sc.textContent=' 保留原圖：'+String(err.message||err)}
+   finally{cut.disabled=false}
+  });
+  const coverIn=h.querySelector('#jr-cover-file'), coverStatus=h.querySelector('#jr-cover-status'),coverPreview=h.querySelector('#jr-cover-preview');
+  coverIn.addEventListener('change',async()=>{
+   coverPreview.replaceChildren();const file=coverIn.files[0];if(!file)return;
+   if(file.size>20*1024*1024||!['image/png','image/jpeg','image/webp'].includes(file.type)){coverStatus.textContent='請選擇 20 MB 內的 PNG、JPEG 或 WebP。';return}
+   const address=URL.createObjectURL(file);
+   try{
+    const im=new Image();im.src=address;await im.decode();
+    if(!coverPreview.isConnected||r.j!==job||coverIn.files[0]!==file)return;
+    const c=document.createElement('canvas');c.width=1080;c.height=400;c.style.cssText='max-width:100%;height:auto;display:block;background:#faf7f4;';const x=c.getContext('2d');
+    if(Math.max(im.naturalWidth,im.naturalHeight)>12000)throw Error('原圖尺寸太大');
+    const scale=Math.min(1080/im.naturalWidth,400/im.naturalHeight), w=im.naturalWidth*scale,ht=im.naturalHeight*scale;
+    x.fillStyle='#faf7f4';x.fillRect(0,0,1080,400);x.drawImage(im,(1080-w)/2,(400-ht)/2,w,ht);coverPreview.append(c);
+    const dl=document.createElement('a');dl.textContent='下載首圖預覽 PNG';dl.href=c.toDataURL('image/png');dl.download='開團首圖-1080x400.png';coverPreview.append(dl);
+    coverStatus.textContent=' 原圖未修改。這是等比例排版預覽，未上傳、不會寫入草稿。';
+   }catch(err){coverStatus.textContent=' 無法製作預覽：'+String(err.message||err)}
+   finally{URL.revokeObjectURL(address)}
+  });
+  h.querySelector('#jr-confirm').addEventListener('submit',e=>void save(e,r));
+ }
+ async function save(e,r){
+  e.preventDefault();if(r.j!==job||writing)return;const form=e.currentTarget,b=form.querySelector('button'), d=new FormData(form);
+  if(!d.has('verify'))return;
+  const selected=d.getAll('pick').map(k=>{const i={...r.items[Number(k)]},price=String(d.get('price-'+k)||'').trim(), name=String(d.get('name-'+k)||'').trim();if(price!==i.price){i.salePricePending=!!price;i.salePriceSource=price?'estimate':''} i.price=price;i.name=name;return i});
+  if(!selected.length||selected.some(i=>!i.name)){status('至少選入一項商品並填寫名稱。');return}
+  if(f.elements.title.value.trim()!==r.title||link(f.elements.source.value.trim())!==r.src)return;
+  const normalize=x=>String(x||'').normalize('NFKC').replace(/\s+/g,'').toLowerCase();
+  const groupId=r.groupId??=id();writing=true;b.disabled=true;f.inert=true;
+  try{
+   status('正在檢查是否有同名團…');
+   const lists=await Promise.all(['尚未上架','最新開團','已收單'].map(s=>api('launchList',{status:s,summary:true})));
+   if(lists.some(list=>list.groups?.some(g=>g.id!==groupId&&normalize(g.name)===normalize(r.title))))throw Error('已有同名團；沒有覆蓋任何資料。');
+   const itemChunks=[];for(let j=0;j<selected.length;j++){const i=selected[j];i.panel=Math.floor(j/32);(itemChunks[i.panel]??=[]).push(i.id)}
+   const group={id:groupId,status:'尚未上架',name:r.title,websiteUrl:r.src,images:[],panels:itemChunks.map(productIds=>({image:'',mainColor:'#617AA6',productIds})),cardColumns:8,mainColor:'#617AA6',footer:'',storefrontNote:'',items:selected,domesticShipping:String(d.get('shipping')||''),noFreeShipping:d.has('noFreeShipping'),tags:typeof launchIpTagRow==='function'?launchIpTagRow({name:r.title,items:selected}):''};
+   status('正在建立未上架草稿，請勿重送…');
+   let error;
+   if(!lists.some(list=>list.groups?.some(g=>g.id===groupId)))try{await launchPost('launchSave',{group,requestId:groupId})}catch(err){error=err}
+   const res=await api('launchGet',{id:groupId,status:'尚未上架'}).catch(()=>null);
+   if(res?.group?.id!==groupId||res.group.status!=='尚未上架'||res.group.items?.length!==selected.length||res.group.items.some((i,k)=>i.id!==selected[k].id))throw error||Error('未能確認草稿，請回後台檢查，不要用另一團名重送。');
+   status('已重開確認：尚未上架，'+selected.length+' 筆商品；尚未上架或發文。');v.innerHTML='<a class="btn" href="'+E(origin)+'?jiwuTab=launch">回開團後台查看</a>';
+  }catch(error){status(String(error.message||error))}
+  finally{writing=false;f.inert=false;b.disabled=false}
+ }
+ return true;
+}
+window.jiwuMountLaunchRobot=mount;
+})();
+
+}</script>
 <style id="purchase-japan-history-pill">
 .purchaseJapanHistoryHeading{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 #purchaseJapanHistoryToggle{display:inline-grid;place-items:center;box-sizing:border-box;min-width:0;min-height:0;height:1.25em;border:1px solid #594537;border-radius:999px;padding:0 .55em;background:transparent;color:#594537;font:600 .8em/1 system-ui;white-space:nowrap;cursor:pointer;touch-action:manipulation}
@@ -2588,6 +2847,46 @@ function launchPostText(g,ig=false){
  if(ig)return `${body}${tags?`\n\n${tags}`:''}`;
  return `#代購\n${body}\n-\n下單網址：${url}\n\n🛒購物步驟：\n👉🏻點下單網址\n➡️右上角➕進購物車（點圖可放大）\n➡️點購物車按確認結帳\n➡️轉跳到官方LINE按送出\n➡️等花花回覆後就完成ㄌ🎉`;
 }
+// Automatic post receipts are shared across devices. Local manual marks remain independent.
+const launchSocialNames={ig:'IG',fb:'FB',google:'Google 地標'};
+let launchSocialJobs=[];
+function launchSocialInfo(){
+ return `<details id="launchSocialInfo" style="margin:10px 0;padding:10px 12px;background:#f3f5f0;border-radius:10px;font-size:14px">
+ <summary style="cursor:pointer;line-height:1.6"><strong>上架自動發文</strong>　<span data-social-accounts>讀取設定中…</span></summary>
+ <p style="margin:8px 0">整團從「尚未上架」移到「最新開團」時發一次。IG、FB、Google 地標皆使用所有畫布，依序放在各自同一篇貼文。IG、FB 沿用各自文案。Google 商家貼文用賴群標題，「預訂」連到下單網址。</p>
+ <span>請在 KidM4 開啟 <a href="http://127.0.0.1:7796/" target="_blank" rel="noopener noreferrer">發文授權設定</a>。設定完成後只發新上架的團。</span>
+ <button type="button" class="btn light" onclick="launchSocialRefresh(this.closest('dialog'),this.closest('dialog').querySelector('#launchURLList')?launchURLGroups:[])">更新狀態</button>
+ </details>`;
+}
+function launchSocialResult(id){
+ const labels={queued:'排隊中',preparing:'準備圖片',sending:'傳送中',posted:'已發文',pending:'待確認',partial:'部分圖片待確認',failed:'發文失敗',review:'需核對',unconfigured:'未設定，未發文',cancelled:'已取消'};
+ const jobs=launchSocialJobs.filter(job=>job.group_id===id);
+ if(!jobs.length)return '';
+ return '<div style="font-size:13px;line-height:1.6;padding:4px 12px 8px"><b>自動發文紀錄</b>'+jobs.map(job=>{
+  const color=job.state==='posted'?'#286545':['failed','review','partial'].includes(job.state)?'#a23732':'#555';
+  return `<div style="color:${color}">${esc(launchSocialNames[job.channel])}　${esc(labels[job.state]||'待確認')}${job.image_count?' · '+Number(job.image_count)+' 張':''}${job.message?'　'+esc(job.message):''}</div>`;
+ }).join('')+'</div>';
+}
+async function launchSocialRefresh(dialog,groups){
+ const info=dialog.querySelector('[data-social-accounts]');if(!info)return;
+ let active=false;
+ try{
+  const ids=groups.map(g=>g.id).filter(id=>/^(?:[A-Za-z0-9_-]{1,200}|legacy-(?:尚未上架|最新開團|已收單)-[0-9]{1,12})$/.test(id));
+  const data=await api('launchSocialStatus',{ids:ids.slice(0,100)});
+  for(let i=100;i<ids.length;i+=100)data.jobs.push(...(await api('launchSocialStatus',{ids:ids.slice(i,i+100)})).jobs);
+  if(!dialog.open||!info.isConnected)return;
+  const list=data.configured||[];
+  info.textContent=list.length?list.map(k=>launchSocialNames[k]).join('、')+' 已設定':'尚未設定平台授權';
+  if(groups===launchURLGroups){
+   launchSocialJobs=data.jobs||[];
+   active=launchSocialJobs.some(job=>['queued','preparing','sending'].includes(job.state));
+   launchRenderGroupURLs();
+  }
+ }catch{info.textContent='暫時無法讀取發文設定';}
+ clearTimeout(dialog.launchSocialTimer);
+ if(active)dialog.launchSocialTimer=setTimeout(()=>{if(dialog.open&&info.isConnected)void launchSocialRefresh(dialog,groups);},5000);
+}
+
 function launchPostChannelState(id=launchCurrent?.id){
  try{
   const state=JSON.parse(localStorage.getItem('jiwu_supabase_test_post_channels_'+id)||'{}');
@@ -2894,7 +3193,7 @@ function launchCanvasOdmSwatchHtml(colors){
  }).join('')+'</span>':'';
 }
 function launchProductColors(item){const name=launchDisplayName(item);return [...new Set(launchCurrent.items.filter(x=>launchDisplayName(x)===name).flatMap(x=>launchHexColors(x.size)))];}
-function launchThumb(g){const banner=g.images?.[0],items=g.items||[],cards=launchOdmCanvasRows(items.map((p,i)=>({p,i}))),visible=cards.slice(0,28).map(row=>row.p),more=cards.length>visible.length||g.itemCount>items.length;return `<div class="launchThumb" aria-hidden="true"><div class="launchThumbPage" style="--launch-main:${launchColor(g.mainColor)}"><div class="launchThumbHead"><img src="${window.jiwuImageURL(launchIcon)}" alt="" loading="lazy" decoding="async">${esc(g.name)}</div>${banner?`<img class="launchThumbBanner" src="${launchImage(banner)}" alt="" loading="lazy" decoding="async" fetchpriority="low">`:'<div class="launchThumbBanner"></div>'}<div class="launchThumbItems">${visible.map(p=>`<div class="launchThumbCard">${p.images?.[0]?`<img src="${launchImage(p.images[0])}" alt="" loading="lazy" decoding="async" fetchpriority="low">`:'<span class="launchThumbBlank"></span>'}<b>${launchCanvasTitleHtml(p)}</b><strong>${esc(p.price)}</strong><small class="launchThumbFormat">${esc(launchDisplayedCardFormat(p))}</small><small${launchCanvasNoteAttrs(p)}>${launchCanvasOdmSizeHtml(p)}</small></div>`).join('')}${more?'<div class="launchThumbMore">更多商品</div>':''}</div><div class="launchThumbFooter">${esc(launchFooterText(g))}</div></div></div>`;}
+function launchThumb(g){const banner=g.images?.[0],items=g.items||[],cards=launchOdmCanvasRows(items.map((p,i)=>({p,i}))),visible=cards.slice(0,28).map(row=>row.p),more=cards.length>visible.length||g.itemCount>items.length;return `<div class="launchThumb" aria-hidden="true"><div class="launchThumbPage" style="--launch-main:${launchColor(g.mainColor)}"><div class="launchThumbHead"><img src="${window.jiwuImageURL(launchIcon)}" alt="" loading="lazy" decoding="async">${esc(g.name)}</div>${banner?`<img class="launchThumbBanner" src="${launchImage(banner)}" alt="" loading="lazy" decoding="async" fetchpriority="low">`:'<div class="launchThumbBanner"></div>'}<div class="launchThumbItems">${visible.map(p=>`<div class="launchThumbCard">${p.images?.[0]?`<img src="${launchImage(p.images[0])}" alt="" loading="lazy" decoding="async" fetchpriority="low">`:'<span class="launchThumbBlank"></span>'}<b>${launchCanvasTitleHtml(p)}</b><strong>${esc(p.price)}</strong><small${launchCanvasNoteAttrs(p)}>${launchCanvasOdmSizeHtml(p)}</small><small class="launchThumbFormat">${esc(launchDisplayedCardFormat(p))}</small></div>`).join('')}${more?'<div class="launchThumbMore">更多商品</div>':''}</div><div class="launchThumbFooter">${esc(launchFooterText(g))}</div></div></div>`;}
 const launchThumbObserver=new MutationObserver(records=>records.forEach(record=>record.addedNodes.forEach(node=>{if(!(node instanceof Element))return;const nested=node.querySelectorAll?[...node.querySelectorAll('img.launchThumbBanner')]:[],banners=[...(node.matches&&node.matches('img.launchThumbBanner')?[node]:[]),...nested];banners.forEach(img=>{img.loading='eager';img.fetchPriority='high';});})));launchThumbObserver.observe(document.getElementById('app'),{childList:true,subtree:true});
 function launchMark(){launchDirty=true;const b=document.getElementById('launchSave');if(b)b.textContent='SAVE *';document.querySelectorAll('[data-launch-save]').forEach(x=>x.textContent='SAVE *');}
 // Order and storefront cover changes stay in the editor until the user presses SAVE.
@@ -3007,15 +3306,17 @@ function launchLoadURLs(force=false){
  return launchURLBatch;
 }
 function launchGroupURLs(){
+ launchSocialJobs=[];
  const cache=launchReadURLCache();
  launchURLGroups=launchGroups.map(g=>{
   const snapshot=readBackendSnapshot('launchGroup_'+g.id),meta=cache?.groups?.[g.id]||snapshot;
   const copy={...g,...meta};copy.shortUrl=meta?.shortUrl||g.shortUrl||cache?.urls?.[g.id]||'';
   copy.postReady=!!meta;launchNormalizeGroupURLs(copy);return copy;
  });
- launchDialog(`<div class="launchAllHeading"><h2>輸出</h2><button type="button" class="btn light launchURLClose" aria-label="關閉" onclick="document.getElementById('launchDialog').close()">×</button></div><p id="launchChannelMarkError" class="launchHelp" role="alert" hidden>無法儲存平台標記，請確認瀏覽器允許網站儲存資料後再試。</p><div id="launchURLList" class="launchGroupExports"></div><textarea id="launchURLCopy" aria-label="複製內容" readonly style="position:fixed;top:0;left:-9999px"></textarea><p id="launchURLMessage" role="status"></p>`);
+ launchDialog(`<div class="launchAllHeading"><h2>輸出</h2><button type="button" class="btn light launchURLClose" aria-label="關閉" onclick="document.getElementById('launchDialog').close()">×</button></div>${launchSocialInfo()}<p id="launchChannelMarkError" class="launchHelp" role="alert" hidden>無法儲存平台標記，請確認瀏覽器允許網站儲存資料後再試。</p><div id="launchURLList" class="launchGroupExports"></div><textarea id="launchURLCopy" aria-label="複製內容" readonly style="position:fixed;top:0;left:-9999px"></textarea><p id="launchURLMessage" role="status"></p>`);
  launchRenderGroupURLs();
  const dialog=document.getElementById('launchDialog'),groups=launchURLGroups;
+ void launchSocialRefresh(dialog,groups);
  void launchLoadURLs(true).then(data=>{
   if(!dialog.open||groups!==launchURLGroups)return;
   groups.forEach(g=>{const meta=data.groups[g.id];if(meta)Object.assign(g,meta,{postReady:true,urlError:false});else g.urlError=true;});
@@ -3048,7 +3349,7 @@ async function launchPrepareGroupImages(index,force=false){
 function launchRenderGroupURLs(){
  const list=document.getElementById('launchURLList');if(!list)return;
  const opened=new Set([...list.querySelectorAll('details[open]')].map(node=>node.dataset.groupIndex));
- list.innerHTML=launchURLGroups.map((g,i)=>`<details class="launchGroupExport" data-group-index="${i}" ontoggle="if(this.open)launchPrepareGroupImages(${i})" ${opened.has(String(i))?'open':''}><summary><span class="launchGroupExportTitle">${esc(g.name||'未命名')}（${launchExportProductCount(g)}）</span><span class="launchGroupChannelMarks" aria-label="發布標記">${['@','FB','IG','社團','地標'].map(channel=>`<button type="button" aria-label="標記${esc(channel)}" aria-pressed="${launchPostChannelState(g.id)[channel]===true}" onclick="launchToggleGroupChannel(event,${i},'${channel}',this)" onkeydown="event.stopPropagation()">${channel}</button>`).join('')}</span></summary><div class="launchGroupExportActions">${launchIsPrizeGroup(g)?'':`<button class="btn" type="button" onclick="launchChooseGroupImage(${i},'download',this)" ${launchGroupImagePanelCount(g)?'':'disabled'}>下載</button><button class="btn light launchCopyImage" type="button" onclick="launchChooseGroupImage(${i},'copy',this)" ${launchGroupImagePanelCount(g)?'':'disabled'}>複製</button>`}${[['line','賴群'],['community','社團'],['fb','FB'],['ig','IG']].map(([type,label])=>`<button class="btn light" type="button" onclick="launchCopyGroupPost(${i},'${type}',this)" ${g.postReady?'':'disabled'}>${label}</button>`).join('')}</div>${!launchGroupImagePanelCount(g)&&g.imagePanelError?`<small class="launchHelp">${esc(jiwuErrorText(g.imagePanelError,'data'))} <button class="btn light" type="button" onclick="launchPrepareGroupImages(${i},true)">重試</button></small>`:''}${!g.postReady?`<small class="launchHelp">${g.urlError?'資料暫時逃跑ㄌ，小法師捕捉中請稍等(๑⁼̴̀д⁼̴́๑)':'讀取文章設定中…'}</small>`:''}</details>`).join('')||'<p class="launchHelp">目前沒有團。</p>';
+ list.innerHTML=launchURLGroups.map((g,i)=>`<details class="launchGroupExport" data-group-index="${i}" ontoggle="if(this.open)launchPrepareGroupImages(${i})" ${opened.has(String(i))?'open':''}><summary><span class="launchGroupExportTitle">${esc(g.name||'未命名')}（${launchExportProductCount(g)}）</span><span class="launchGroupChannelMarks" aria-label="發布標記">${['@','FB','IG','社團','地標'].map(channel=>`<button type="button" aria-label="標記${esc(channel)}" aria-pressed="${launchPostChannelState(g.id)[channel]===true}" onclick="launchToggleGroupChannel(event,${i},'${channel}',this)" onkeydown="event.stopPropagation()">${channel}</button>`).join('')}</span></summary>${launchSocialResult(g.id)}<div class="launchGroupExportActions">${launchIsPrizeGroup(g)?'':`<button class="btn" type="button" onclick="launchChooseGroupImage(${i},'download',this)" ${launchGroupImagePanelCount(g)?'':'disabled'}>下載</button><button class="btn light launchCopyImage" type="button" onclick="launchChooseGroupImage(${i},'copy',this)" ${launchGroupImagePanelCount(g)?'':'disabled'}>複製</button>`}${[['line','賴群'],['community','社團'],['fb','FB'],['ig','IG']].map(([type,label])=>`<button class="btn light" type="button" onclick="launchCopyGroupPost(${i},'${type}',this)" ${g.postReady?'':'disabled'}>${label}</button>`).join('')}</div>${!launchGroupImagePanelCount(g)&&g.imagePanelError?`<small class="launchHelp">${esc(jiwuErrorText(g.imagePanelError,'data'))} <button class="btn light" type="button" onclick="launchPrepareGroupImages(${i},true)">重試</button></small>`:''}${!g.postReady?`<small class="launchHelp">${g.urlError?'資料暫時逃跑ㄌ，小法師捕捉中請稍等(๑⁼̴̀д⁼̴́๑)':'讀取文章設定中…'}</small>`:''}</details>`).join('')||'<p class="launchHelp">目前沒有團。</p>';
 }
 async function launchCopyGroupPost(index,type,button){
  const source=launchURLGroups[index];if(!source?.postReady)return;
@@ -4290,7 +4591,7 @@ function launchRenderEditor(){
  const mobileTools=`<div class="launchMobileEditorTools">${mobileRows}${panelButtons?`<div class="launchPanelTabs">${panelButtons}</div>`:''}</div>`;
  const latestCanvasActions=`<button class="btn light" type="button" onclick="launchOpenProductList()">商品列表</button><button class="btn light" type="button" onclick="launchAllProducts()">商品資訊</button><button class="btn light" type="button" data-launch-card-columns onclick="launchCardColumns()">卡片</button><button class="btn light" type="button" onclick="launchAds()">廣告</button>${panelOrderButton}<button class="btn light" type="button" onclick="launchGrab()">抓抓</button>${launchWebsiteButton()}<button class="btn light launchMobileOnly" type="button" aria-label="復原上一步" onclick="launchUndo()">⬅︎</button><button class="btn light" type="button" aria-label="重新整理" onclick="launchRequestRefresh()">↻</button>${launchDraftBatchButton(g)||`<button class="btn" id="launchSave" type="button" onclick="launchSaveClick()">SAVE${launchDirty?' *':''}</button>`}`;
  const desktopControls=`<div class="launchZoomControls" aria-label="畫布工具">${isDraft?'<button type="button" aria-label="移除全部原價" onclick="launchHideAllCosts()">⛁</button>':''}<button type="button" aria-label="復原上一步" onclick="launchUndo()">⬅︎</button><button type="button" aria-label="放大畫布" onclick="launchAdjustZoom(.1)">＋</button><button type="button" aria-label="縮小畫布" onclick="launchAdjustZoom(-.1)">－</button></div>`;
- document.getElementById('app').innerHTML=`<section class="launchPage ${launchBusy?'launchBusy':''} ${g.status==='最新開團'?'launchLatestCanvas':''}">${isLatest?'':`<div class="launchTools launchPrimaryTools"><span class="launchRightTools">${desktopPrimary}</span></div>`}${isLatest?`<div class="launchTools launchLatestCanvasActions">${latestCanvasActions}</div>${panelTabs}`:`<div class="launchTools launchEditorTools launchDesktopEditorTools"><span class="launchEditorToolsLeft">${editActions}</span><span class="launchEditorToolsRight">${desktopSecondary}</span></div>${mobileTools}`}<div class="launchEditor"><div class="launchPaper" id="launchPaper" style="--launch-main:${launchColor(activePanel.mainColor||g.mainColor)}"><div class="launchHeading"><img src="${window.jiwuImageURL(launchIcon)}" alt="JIWU"><div id="launchTitleWrap" class="launchTitle"><button class="launchTitle" onclick="launchEditTitle()">${esc(launchCanvasDisplayTitle(g))}</button></div></div><div class="launchBanners">${banner?`<div class="launchBanner"><button class="launchBannerEdit" aria-label="修改首圖" onclick="launchBannerURLs()"><img src="${launchImage(banner)}" alt="開團 Banner" style="${launchBannerStyle(activePanel)}"></button><button class="launchBannerPosition" aria-label="調整首圖位置與大小" onclick="launchBannerPosition(event)">調整</button><button aria-label="移除 Banner" onclick="launchRemoveActiveBanner()">×</button></div>`:`<button class="launchBannerEmpty" onclick="launchBannerURLs()">貼上 Banner 網址</button>`}</div><div class="launchCards">${panelItems.map(({p,i})=>`<article class="launchProduct ${Number(p.scale||1)>=1.5?'launchResized':''}" data-launch-index="${i}" data-launch-product-id="${esc(p.id)}" tabindex="0" role="button" aria-label="編輯 ${esc(launchCanvasProductTitle(p))}" onclick="launchProductDialog(${i})" onkeydown="if(event.key==='Enter'&&event.target===this)launchProductDialog(${i})">${launchProductImageURL(p)?`<a class="launchProductPictures" data-launch-product-link="${i}" href="${esc(launchProductImageURL(p))}" target="_blank" rel="noopener noreferrer" aria-label="開啟 ${esc(launchCanvasProductTitle(p))} 商品網址" onclick="event.stopPropagation()">`:'<div class="launchProductPictures">'}${p.images.length?p.images.slice(0,1).map(u=>`<img data-launch-image-menu src="${launchImage(u)}" alt="${esc(launchCanvasProductTitle(p))}" decoding="async">`).join(''):'<span class="launchPlaceholder">商品圖片</span>'}${launchProductImageURL(p)?'</a>':'</div>'}<h3>${launchCanvasTitleHtml(p)}</h3><p class="launchCode">${esc(p.code)}</p><p><b>${esc(String(p.price||'').replace(/^\$/,''))}</b></p><p class="launchFormat">${esc(launchDisplayedCardFormat(p))}</p><p class="launchSize"${launchCanvasNoteAttrs(p)}>${launchCanvasOdmSizeHtml(p)}</p></article>`).join('')}</div><button class="launchFooter" onclick="launchEditFooter()">官方LINE @jiwusales｜${esc(g.footer||'')}</button></div></div>${desktopControls}<p id="launchOverflowNote" class="launchHelp"></p><div id="launchNotice" class="launchNotice" role="status">${esc(launchMessage)}</div>${launchAvailabilityFooter()}</section>`;
+ document.getElementById('app').innerHTML=`<section class="launchPage ${launchBusy?'launchBusy':''} ${g.status==='最新開團'?'launchLatestCanvas':''}">${isLatest?'':`<div class="launchTools launchPrimaryTools"><span class="launchRightTools">${desktopPrimary}</span></div>`}${isLatest?`<div class="launchTools launchLatestCanvasActions">${latestCanvasActions}</div>${panelTabs}`:`<div class="launchTools launchEditorTools launchDesktopEditorTools"><span class="launchEditorToolsLeft">${editActions}</span><span class="launchEditorToolsRight">${desktopSecondary}</span></div>${mobileTools}`}<div class="launchEditor"><div class="launchPaper" id="launchPaper" style="--launch-main:${launchColor(activePanel.mainColor||g.mainColor)}"><div class="launchHeading"><img src="${window.jiwuImageURL(launchIcon)}" alt="JIWU"><div id="launchTitleWrap" class="launchTitle"><button class="launchTitle" onclick="launchEditTitle()">${esc(launchCanvasDisplayTitle(g))}</button></div></div><div class="launchBanners">${banner?`<div class="launchBanner"><button class="launchBannerEdit" aria-label="修改首圖" onclick="launchBannerURLs()"><img src="${launchImage(banner)}" alt="開團 Banner" style="${launchBannerStyle(activePanel)}"></button><button class="launchBannerPosition" aria-label="調整首圖位置與大小" onclick="launchBannerPosition(event)">調整</button><button aria-label="移除 Banner" onclick="launchRemoveActiveBanner()">×</button></div>`:`<button class="launchBannerEmpty" onclick="launchBannerURLs()">貼上 Banner 網址</button>`}</div><div class="launchCards">${panelItems.map(({p,i})=>`<article class="launchProduct ${Number(p.scale||1)>=1.5?'launchResized':''}" data-launch-index="${i}" data-launch-product-id="${esc(p.id)}" tabindex="0" role="button" aria-label="編輯 ${esc(launchCanvasProductTitle(p))}" onclick="launchProductDialog(${i})" onkeydown="if(event.key==='Enter'&&event.target===this)launchProductDialog(${i})">${launchProductImageURL(p)?`<a class="launchProductPictures" data-launch-product-link="${i}" href="${esc(launchProductImageURL(p))}" target="_blank" rel="noopener noreferrer" aria-label="開啟 ${esc(launchCanvasProductTitle(p))} 商品網址" onclick="event.stopPropagation()">`:'<div class="launchProductPictures">'}${p.images.length?p.images.slice(0,1).map(u=>`<img data-launch-image-menu src="${launchImage(u)}" alt="${esc(launchCanvasProductTitle(p))}" decoding="async">`).join(''):'<span class="launchPlaceholder">商品圖片</span>'}${launchProductImageURL(p)?'</a>':'</div>'}<h3>${launchCanvasTitleHtml(p)}</h3><p class="launchCode">${esc(p.code)}</p><p><b>${esc(String(p.price||'').replace(/^\$/,''))}</b></p><p class="launchSize"${launchCanvasNoteAttrs(p)}>${launchCanvasOdmSizeHtml(p)}</p><p class="launchFormat">${esc(launchDisplayedCardFormat(p))}</p></article>`).join('')}</div><button class="launchFooter" onclick="launchEditFooter()">官方LINE @jiwusales｜${esc(g.footer||'')}</button></div></div>${desktopControls}<p id="launchOverflowNote" class="launchHelp"></p><div id="launchNotice" class="launchNotice" role="status">${esc(launchMessage)}</div>${launchAvailabilityFooter()}</section>`;
  const paper=document.getElementById('launchPaper');
  // Retain the same display item across fitting, image loads, and PNG rendering.
  paper.querySelectorAll('.launchProduct').forEach((card,n)=>{
@@ -4834,7 +5135,7 @@ function launchApplyCardPresentation(){
  const cardsBox=document.querySelector('.launchCards');if(!cardsBox||!launchCurrent)return;const cols=launchActiveCardColumns();cardsBox.style.setProperty('--launch-cols',cols);cardsBox.style.setProperty('--launch-card-scale',8/cols);
  const hiddenPrints=launchCanvasHiddenPrints();
  document.querySelectorAll('.launchProduct').forEach(card=>{const index=Number(card.dataset.launchIndex),item=card.jiwuOdmView||launchCurrent.items[index];card.style.display=launchCanvasShown(item,launchPanelIndex,hiddenPrints)?'':'none';const remove=card.querySelector('.launchDeleteProduct');if(remove)remove.textContent='✖';card.querySelector('.launchResize')?.remove();const price=card.querySelector('b');if(price){price.innerHTML=launchCanvasPriceHtml(item);const pair=launchDrawPair(item);price.classList.toggle('launchPriceEdit',!pair);price.classList.toggle('launchCanvasPendingPrice',!pair&&launchCanvasPricePending(item));}
-  const size=card.querySelector('.launchSize'),odmColors=launchCanvasOdmSwatches(item),colors=odmColors??launchProductColors(item);
+  const size=card.querySelector('.launchSize'),odmColors=launchCanvasOdmSwatches(item),colors=odmColors??(launchCardIsApparel(item)?launchProductColors(item):[]);
   if(size){
    const note=launchCanvasProductNote(item),sizeText=note||launchDisplayedCardSize(item);
    size.toggleAttribute('data-launch-product-note',!!note);
@@ -5149,6 +5450,16 @@ async function launchSaveClick(options={}){
   if(options.publishItemIds?.some(itemId=>!d.group?.items?.some(item=>item.id===itemId&&item.isDraft!==true))){
    throw Error('資料庫尚未確認商品上架');
   }
+  let scrapeError='',scrapeMessage='';
+  if(options.airTwokyoItemId){
+   try{
+    saveProgress('抓取中');
+    const scraped=await launchPost('launchScrape',{id,itemId:options.airTwokyoItemId,revision:d.group.revision},progressId);
+    if(!scraped?.group)throw Error('未取得更新後的商品資料');
+    d=scraped;
+    scrapeMessage=scraped.message;
+   }catch(error){scrapeError=error.message;}
+  }
   if(options.previousStatus&&d.group?.status!==snapshot.status)throw new Error('資料庫尚未確認'+(options.actionLabel||'狀態變更')+'完成');
   launchClearFailedProgress(id);
   saveContext.savedRevision=d.group.revision;
@@ -5170,7 +5481,9 @@ async function launchSaveClick(options={}){
    sessionStorage.setItem(LAUNCH_OPEN_KEY,id);sessionStorage.setItem(LAUNCH_STATUS_KEY,launchCurrent.status);
    if(clean){launchDirty=false;const b=document.getElementById('launchSave');if(b)b.textContent='SAVE';document.querySelectorAll('[data-launch-save]').forEach(x=>x.textContent='SAVE');if(options.render!==false&&document.body.dataset.page==='launch'){const scroll=options.preserveScroll?launchOrderScrollState():null;launchRenderEditor();if(scroll)launchRestoreProductScroll(scroll);}}
   }
-  saveProgress('完成');if(options.onSuccess)options.onSuccess(d.group);launchCompletionToast(editorMergeError?'已儲存；'+editorMergeError.message:options.successMessage||'已完成：'+completed,!!editorMergeError);
+  saveProgress(scrapeError?'失敗':'完成',scrapeError);if(options.onSuccess)options.onSuccess(d.group);
+  const warning=editorMergeError?.message||(scrapeError?'商品資料抓取未完成，'+scrapeError:'');
+  launchCompletionToast(warning?'已儲存；'+warning:scrapeMessage||options.successMessage||'已完成：'+completed,!!warning);
  }).catch(error=>{
   if(ordinary&&progressId&&launchCurrent?.id===id&&/的「名稱」已被其他作業修改/.test(String(error?.message||''))&&launchNameOnlyChanges(launchCurrent,submittedBase)){
    launchNameSaveConflicts.set(progressId,{id,base:submittedBase,auth:authToken});
@@ -5272,7 +5585,12 @@ function jiwuMainBodySize(value){
 }
 function launchNormalizeDotstSize(url,value){if(/ø/i.test(value)||!/^https:\/\/(?:www\.)?dot-st\.com\//i.test(String(url||'')))return value;const mainBody=jiwuMainBodySize(value);if(mainBody)return mainBody;const text=String(value||'');if(!/たて|よこ/.test(text))return value;const parts=[...text.matchAll(/(?:\(本体\)|（本体）)?(?:たて|よこ)\s*(\d+(?:\.\d+)?)/g)];return parts.length>=2?parts.map(part=>String(Number((Number(part[1])*10).toFixed(3)))).join('x'):value;}
 function launchPokemonSizeFormat(value){const text=String(value||'').normalize('NFKC').trim().toUpperCase().replace(/^(?:サイズ|SIZE)\s*[:：]?\s*/,'').replace(/(?:號|号|碼|码|サイズ)$/,'').trim();return /^[ML]$/.test(text)?text:'';}
-function launchGrabNeedsData(item){const empty=value=>value==null||String(value).trim()==='';return productInfoMetalboxNeedsImages(item)||(/^https:\/\/www\.pokemoncenter-online\.com\//i.test(String(item.url||''))&&!!launchPokemonSizeFormat(item.format))||empty(item.japaneseName)||(!launchApparelHasField(item,'code')&&empty(item.code))||(!launchApparelHasField(item,'original')&&empty(item.original))||(empty(item.size)&&!launchOdmFreeSize(item))||!Array.isArray(item.images)||!item.images.some(image=>!empty(image));}
+function launchGrabNeedsData(item){
+ const empty=value=>value==null||String(value).trim()==='';
+ const airTwokyo=productInfoIsAirTwokyoURL(item.url);
+ const missingCode=empty(item.code)&&!(airTwokyo&&launchCatalogClothingSizes(item).length);
+ return productInfoMetalboxNeedsImages(item)||(/^https:\/\/www\.pokemoncenter-online\.com\//i.test(String(item.url||''))&&!!launchPokemonSizeFormat(item.format))||(airTwokyo&&empty(item.format))||empty(item.japaneseName)||(missingCode&&!launchApparelHasField(item,'code'))||(!launchApparelHasField(item,'original')&&empty(item.original))||(empty(item.size)&&!launchOdmFreeSize(item))||!Array.isArray(item.images)||!item.images.some(image=>!empty(image));
+}
 function launchGrab(){return launchRun(async()=>{
  const pending=launchCurrent.items.filter(launchGrabNeedsData),targets=pending.filter(item=>String(item.url||'').trim()),noURL=pending.length-targets.length;
  if(!targets.length){launchMessage=pending.length?'缺資料的商品尚未填商品網址，請先補上網址':'商品資料已完整，無需抓取';return;}
@@ -5861,6 +6179,15 @@ function launchTalkingPhotoMatch(mapping,url){
  const colors=new Set([...mapping].filter(([source])=>launchTalkingPhotoKey(source)===key).map(([,color])=>color));
  return colors.size===1?[...colors][0]:'';
 }
+function launchTalkingRestoreKnownPhotoOrder(state,urls){
+ const known=['白','常春藤綠','藏青','酒紅','深棕','米白','混灰','黑','酸洗藍'];
+ if(!state?.key?.endsWith('/products/ck-yukkuriyasunde-202612-521301-2')||
+    urls.length<known.length||urls.length>known.length+1||
+    known.some((color,index)=>state.colors[index]!==color)||
+    new Set(urls.slice(0,known.length)).size!==known.length)return new Map();
+ if(urls.slice(0,known.length).some((url,i)=>!url||(launchTalkingPhotoMatch(state.mapping,url)&&launchTalkingPhotoMatch(state.mapping,url)!==known[i])))return new Map();
+ return new Map(known.map((color,index)=>[urls[index],color]));
+}
 function launchTalkingSharedPhotoColor(url,colors){
  const name=launchTalkingPhotoKey(url);
  const match=name.match(/^ieh_22_\d+_(?:8888)?(22638|22651|22650|22648|22645|22642|22640|22639|31821)_(?:101|105)(?:_(?:\d+x\d*|\d*x\d+))?\.(?:png|webp|jpe?g)$/i);
@@ -5873,8 +6200,12 @@ function launchTalkingBindPhotoRows(form){
  const state=form?.jiwuTalkingPhotoColors,box=form?.querySelector('.launchProductImages');
  if(!box)return;
  if(form.jiwuMatrixColors){launchBindMatrixPhotoRows(form,box);return;}
- const used=new Set();
- for(const row of box.querySelectorAll('.launchProductImageRow')){
+ const used=new Set(),rows=[...box.querySelectorAll('.launchProductImageRow')];
+ if(state&&!state.recoveredPhotos){
+  const recovered=launchTalkingRestoreKnownPhotoOrder(state,rows.map(row=>launchSafeURL(row.querySelector('[data-product-image-url]')?.value||'')));
+  if(recovered.size){state.recoveredPhotos=recovered;for(const [url,color] of recovered)if(!state.mapping.has(url))state.mapping.set(url,color);}
+ }
+ for(const row of rows){
   const urlField=row.querySelector('[data-product-image-url]');if(!urlField)continue;
   let field=row.querySelector('[data-talking-photo-color]');
   const url=launchSafeURL(urlField.value),match=state&&!state.manualPhotos?.has(url)&&(launchTalkingPhotoMatch(state.mapping,url)||launchTalkingSharedPhotoColor(url,state.colors)||row.dataset.talkingPhotoColor);
@@ -6072,7 +6403,7 @@ function launchTalkingPaintColors(form,url,options){
  const mapping=launchTalkingVerifiedHoodieMap(url,colors,launchTalkingPhotoColorMap(options));
  if(old?.key===key){for(const [url,color] of old.mapping)if(!mapping.has(url)&&colors.includes(color))mapping.set(url,color);}
  else if(old)for(const row of form.querySelectorAll('.launchProductImageRow'))delete row.dataset.talkingPhotoColor;
- form.jiwuTalkingPhotoColors={key,colors,defaults,mapping,drafts:old?.key===key?old.drafts:new Map()};
+ form.jiwuTalkingPhotoColors={key,colors,defaults,mapping,drafts:old?.key===key?old.drafts:new Map(),recoveredPhotos:old?.key===key?old.recoveredPhotos:null};
  const state=form.jiwuTalkingPhotoColors;
  state.manualPhotos=new Set();
  for(const entry of options.manualPhotoColors||[]){
@@ -6138,7 +6469,7 @@ function launchTalkingApplyColors(product,form){
    const restored=options.colorPresentation?.[color];
    if(restored)presentation.set(color,{...presentation.get(color),...restored});
   }
-  if(state.drafts.has(color)||state.drafts.has(url)||url&&!mapped) presentation.set(color,{...presentation.get(color),...data,...(url?{image:url}:{})});
+  if(state.drafts.has(color)||state.drafts.has(url)||url&&!mapped||state.recoveredPhotos?.get(url)===color) presentation.set(color,{...presentation.get(color),...data,...(url?{image:url}:{})});
  }
  if(manual.size)options.manualPhotoColors=[...manual.values()];
  else delete options.manualPhotoColors;
@@ -6786,6 +7117,7 @@ function productInfoLaunchOriginal(item){
  if(item?.sourceKind==='public-product'&&item.currency==='USD'&&/^\d+(?:\.\d+)?$/.test(parsed))return item.original||launchOriginalForStorage('USD'+parsed);
  return item?.original;
 }
+function productInfoIsAirTwokyoURL(value){return /^https:\/\/airtwokyo\.com\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?products\/[a-z0-9][a-z0-9_-]*\/?(?:[?#]|$)/i.test(String(value||'').trim());}
 function launchProductFormURL(form){
  const read=name=>String(form.elements.namedItem(name)?.value||'').trim();
  return read('url')||(form.jiwuDrawEdit?.type==='box'&&!launchMoguDrawURLs(form.jiwuDrawEdit.group,read('drawPeerUrl'))?read('drawPeerUrl'):'');
@@ -6832,7 +7164,7 @@ function launchAutoProductInfo(form,{expandMunyu=false}={}){
   if(productInfoIsNaganoAnnouncementURL(item.url)||item.url===unsupportedURL||fromSubmit&&reportedFailure===lookupKey()&&!launchTalkingNeedsPrices(item))return null;
   item.original=launchOriginalForStorage(item.original);
   if(key!==readKey||!readPromise){
-   readKey=key;const lookup=api('launchProductInfo',{item});
+   readKey=key;const lookup=api('launchProductInfo',{item,...(productInfoIsAirTwokyoURL(item.url)?{groupSizes:true}:{})});
    const request=form.jiwuPrintEditor?lookup.then(data=>launchPrintInfoMatches(form,data)):lookup;readPromise=request;
    const clear=error=>{
     if(readPromise!==request)return;
@@ -6857,16 +7189,19 @@ function launchAutoProductInfo(form,{expandMunyu=false}={}){
   const url=launchProductFormURL(form),tmall=productInfoIsTmallURL(url),abema=/^https:\/\/contents-abema\.com\/chiikawa-christmas-market\/goods\/md\d+\/?(?:[?#]|$)/i.test(url),code=form.elements.namedItem('code'),size=form.elements.namedItem('size'),format=form.elements.namedItem('format'),original=form.elements.namedItem('original'),japaneseName=form.elements.namedItem('japaneseName'),current=++ticket;
   productInfoSyncJapanesePlaceholder(form,url);
   if(size)size.value=productInfoNormalizeEnteredSize(launchNormalizeDotstSize(url,size.value),url,productInfoFormItem(form));
-  if(form.jiwuApparelOptions&&launchApparelURLKey(form.jiwuApparelSourceURL)===launchApparelURLKey(url)&&!needsImage(url)&&!launchProductInfoMissingFields({apparelOptions:form.jiwuApparelOptions,code:code?.value,original:original?.value,size:size?.value,japaneseName:japaneseName?.value,url}).length&&String(original?.value||'').trim()&&!launchTalkingNeedsPrices({url,apparelOptions:form.jiwuApparelOptions}))return;
-  if(!/^https?:\/\//i.test(url)||(!String(code?.value||'').trim()&&!size))return;
+  const airTwokyo=productInfoIsAirTwokyoURL(url);
+  if(!/^https?:\/\//i.test(url)||(!airTwokyo&&!String(code?.value||'').trim()&&!size))return;
   if(tmall&&!launchProductInfoMissingFields({url,code:code?.value,original:original?.value}).length){form.querySelector('[data-auto-product-info]')?.remove();return;}
-  if(!needsImage(url)&&!productInfoMetalboxNeedsImages({url,images:form.elements.namedItem('images')?.value||''})&&String(code?.value||'').trim()&&String(size?.value||'').trim()&&(tmall||String(japaneseName?.value||'').trim())&&String(original?.value||'').trim()&&!launchTalkingNeedsPrices({url,apparelOptions:form.jiwuApparelOptions})&&!(/^https:\/\/www\.pokemoncenter-online\.com\//i.test(url)&&launchPokemonSizeFormat(format?.value)))return;
+  const missingImage=needsImage(url);
+  const groupedSizes=airTwokyo&&launchCatalogClothingSizes({format:format?.value,size:size?.value}).length;
+  if(!missingImage&&!productInfoMetalboxNeedsImages({url,images:form.elements.namedItem('images')?.value||''})&&(groupedSizes||String(code?.value||'').trim())&&String(size?.value||'').trim()&&(tmall||String(japaneseName?.value||'').trim())&&String(original?.value||'').trim()&&(!airTwokyo||String(format?.value||'').trim())&&!(/^https:\/\/www\.pokemoncenter-online\.com\//i.test(url)&&launchPokemonSizeFormat(format?.value)))return;
+  if(form.jiwuApparelOptions&&launchApparelURLKey(form.jiwuApparelSourceURL)===launchApparelURLKey(url)&&!needsImage(url)&&!launchProductInfoMissingFields({apparelOptions:form.jiwuApparelOptions,code:code?.value,original:original?.value,size:size?.value,japaneseName:japaneseName?.value,url}).length&&String(original?.value||'').trim()&&!launchTalkingNeedsPrices({url,apparelOptions:form.jiwuApparelOptions}))return;
   const lookup=lookupKey();
   if(reportedFailure===lookup)return;
   const request=read();
   if(!request){form.querySelector('[data-auto-product-info]')?.remove();return;}
   let message=form.querySelector('[data-auto-product-info]');if(!message){message=document.createElement('p');message.dataset.autoProductInfo='';message.setAttribute('role','status');message.style.cssText='font-size:12px;color:#666;margin:8px 0;grid-column:1/-1;';input.closest('label').after(message);}
-  message.textContent=tmall?'正在抓取貨號與原價…':'正在抓取日文名、貨號與尺寸…';
+  message.textContent=airTwokyo?'正在抓取格式與尺寸…':tmall?'正在抓取貨號與原價…':'正在抓取日文名、貨號與尺寸…';
   const requestedValues={code:code?.value||'',size:size?.value||'',images:form.elements.namedItem('images')?.value||''};
   const stillCurrent=()=>current===ticket&&form.isConnected&&launchProductFormURL(form)===url;
   const pending=request.then(async data=>{
@@ -6911,6 +7246,12 @@ function launchAutoProductInfo(form,{expandMunyu=false}={}){
     return;
    }
    if(reportedFailure===lookup)reportedFailure='';
+   if(airTwokyo&&data.item?.formatChoices?.length>1&&data.item?.format){
+    const fields=data.item.size?'格式與尺寸':'格式';
+    const selected=String(format?.value||'').trim()===data.item.format;
+    showResult(selected?'已在同一張商品卡帶入'+fields+'（'+data.item.formatChoices.join('、')+'）':'官網尺寸為 '+data.item.formatChoices.join('、'));
+    return;
+   }
    const talkingRows=launchTalkingApparelURL(url)?form.jiwuApparelOptions?.variants:null;
    const talkingPrices=Array.isArray(talkingRows)?talkingRows.map(launchApparelVariantOriginal):[];
    if(!launchApparelPricePart(form.jiwuApparelOptions)&&talkingPrices.length&&talkingPrices.every(Boolean)&&new Set(talkingPrices).size>1){
@@ -6984,7 +7325,14 @@ function launchProductImageCutoutStatus(box,message,error=false){
 }
 function launchProductImageCutoutPending(form){
  const pending=form?.jiwuImageCutouts;
- if(!pending?.size)return false;
+ if(!pending?.size){
+  if(form?.jiwuCutoutUploads?.size){
+   const box=form.querySelector('.launchProductImages');
+   if(box)launchProductImageCutoutStatus(box,'請先上傳暫存的圖片並等回填後，再按確定。');
+   return true;
+  }
+  return false;
+ }
  const job=[...pending][0];
  if(job?.box?.isConnected)launchProductImageCutoutStatus(job.box,'請先完成或取消圖片處理，再按確定。');
  return true;
@@ -7094,6 +7442,7 @@ let launchProductCutoutWindow=null,launchProductCutoutJob=null;
 const launchProductCutoutWindowName='jiwu-cutout-'+Array.from(crypto.getRandomValues(new Uint8Array(12)),value=>value.toString(16).padStart(2,'0')).join('');
 
 // Background cutouts are staged in the current group and never save unrelated edits automatically.
+function launchM4CutoutProgress(...args){if(typeof launchMoveProgress==='function')launchMoveProgress(...args);}
 const launchBackgroundCutoutJobs=new Map();
 // The editor can retry a result whose acknowledgement was lost. Never reapply a result here.
 const launchCutoutApplied=new Map();
@@ -7310,57 +7659,113 @@ window.addEventListener('beforeunload',event=>{
 
 // Only the background model runs in the sandbox. Feed it a PNG through a
 // private port. Never give it the form, the image URL or a login session.
-function launchMaskWorker(){
+function launchMaskWorker(base){
+ let model,activePort;
+ const config={
+  model:'small',output:{format:'image/png',quality:1},
+  ...(base?{publicPath:base}:{}),
+  progress(key,done,total){
+   if(!key.startsWith('fetch:')||!total)return;
+   const phase=key.startsWith('fetch:/models/')?'model':key.endsWith('.mjs')?'init':'runtime';
+   activePort?.postMessage({phase,percent:Math.floor(done*100/total)});
+  }
+ };
  window.addEventListener('message',async event=>{
-  if(event.source!==parent||!event.ports[0])return;
-  const port=event.ports[0];
+  if(event.source!==parent||!event.ports[0]||activePort)return;
+  const port=activePort=event.ports[0];
   try{
-   const {removeBackground}=await import('https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.7.0/+esm');
-   const mask=await removeBackground(event.data,{model:'small',output:{format:'image/png',quality:1}});
-   port.postMessage(mask);
+   if(!model){
+    model=await import(base?base+'background.js':'https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.7.0/+esm');
+    await model.preload(config);
+   }
+   port.postMessage({phase:'compute'});
+   port.postMessage(await model.removeBackground(event.data,config));
   }catch(error){
-   console.warn('本機去背模型無法載入',error?.name,error?.message?.slice(0,128));
+   console.warn('本機去背失敗',error?.name,error?.message?.slice(0,128));
    port.postMessage(null);
-  }finally{port.close();}
+  }finally{activePort=null;port.close();}
  });
 }
-// One sandbox for the lifetime of an operation. Consecutive rows can reuse
-// the loaded model. Each inference has its own private response port.
+// The model stays in one opaque sandbox for this batch. A failed preload
+// requires a fresh frame because IMGly memoizes the initialization promise.
 const launchMaskFrames=new WeakMap();
-function launchBackgroundMask(photo,signal){
- return new Promise((resolve,reject)=>{
-  if(signal.aborted){reject(Error('已取消去背。'));return;}
-  let frame=launchMaskFrames.get(signal);
-  if(!frame){
-   frame=document.createElement('iframe');
-   frame.hidden=true;frame.title='本機去背';frame.referrerPolicy='no-referrer';
-   frame.setAttribute('sandbox','allow-scripts');
-   const policy="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: https://cdn.jsdelivr.net https://staticimgly.com; connect-src blob: data: https://cdn.jsdelivr.net https://staticimgly.com; worker-src blob:; img-src blob: data:";
-   frame.srcdoc='<!doctype html><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="'+policy+'"><script>('+launchMaskWorker.toString()+')()<\/script>';
-   launchMaskFrames.set(signal,frame);
-   signal.addEventListener('abort',()=>{frame.remove();launchMaskFrames.delete(signal);},{once:true});
-  }
-  const {port1,port2}=new MessageChannel();
-  const stop=()=>finish(null,'已取消去背。');
-  const finish=(mask,message)=>{
-   clearTimeout(timer);signal.removeEventListener('abort',stop);
-   frame.onload=null;port1.close();port2.close();
-   if(message){frame.remove();launchMaskFrames.delete(signal);reject(Error(message));}
-   else resolve(mask);
-  };
-  const timer=setTimeout(()=>finish(null,'下載去背模型逾時，請稍後重試。'),120000);
-  signal.addEventListener('abort',stop,{once:true});
-  port1.onmessage=({data})=>{
-   if(data instanceof Blob&&data.type==='image/png'&&data.size&&data.size<=24*1024*1024)finish(data);
-   else finish(null,'無法使用本機去背模型，請檢查網路或稍後再試。');
-  };
-  const send=()=>{
-   try{frame.contentWindow.postMessage(photo,'*',[port2]);}
-   catch{finish(null,'無法啟動去背，請再試一次。');}
-  };
-  if(frame.isConnected)send();
-  else{frame.onload=send;document.body.append(frame);}
- });
+function launchMaskSandbox(signal,backup){
+ const frame=document.createElement('iframe');
+ frame.hidden=true;frame.title='本機去背';frame.referrerPolicy='no-referrer';
+ frame.setAttribute('sandbox','allow-scripts');
+ const base=backup?'':location.origin+'/jiwu-cutout/1.7.0-cpu1/';
+ const sources=base||'https://cdn.jsdelivr.net https://staticimgly.com';
+ const policy="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: "+sources+"; connect-src blob: data: "+sources+"; worker-src blob:; img-src blob: data:";
+ frame.srcdoc='<!doctype html><meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="'+policy+'"><script>('+launchMaskWorker.toString()+')('+JSON.stringify(base)+')<\/script>';
+ function dispose(){
+  frame.remove();launchMaskFrames.delete(signal);
+  signal.removeEventListener('abort',dispose);
+ }
+ const sandbox={frame,backup,dispose};
+ launchMaskFrames.set(signal,sandbox);
+ signal.addEventListener('abort',dispose,{once:true});
+ return sandbox;
+}
+async function launchBackgroundMask(photo,signal,report=()=>{}){
+ if(signal.aborted)throw Error('已取消去背。');
+ const sandbox=launchMaskFrames.get(signal)||launchMaskSandbox(signal,!lanBackend);
+ try{return await run(sandbox);}
+ catch(error){
+  if(signal.aborted||sandbox.backup||!error.retryLoad)throw error;
+  return run(launchMaskSandbox(signal,true));
+ }
+ function run({frame,backup,dispose}){
+  return new Promise((resolve,reject)=>{
+   const canceled=()=>finish(null,'已取消去背。');
+   const {port1,port2}=new MessageChannel();
+   let phase='load',timer,settled=false;
+   function finish(mask,message){
+    if(settled)return;
+    settled=true;clearTimeout(timer);
+    signal.removeEventListener('abort',canceled);
+    document.removeEventListener('visibilitychange',arm);
+    frame.onload=null;port1.close();port2.close();
+    if(!message){resolve(mask);return;}
+    dispose();
+    reject(Object.assign(Error(message),{cutoutModel:true,retryLoad:phase!=='compute'}));
+   }
+   // Safari can suspend the tab. Only count foreground time without progress.
+   function arm(){
+    clearTimeout(timer);
+    if(document.hidden||settled)return;
+    const computing=phase==='compute',starting=phase==='init';
+    const timeout=computing||starting?120000:backup?90000:45000;
+    timer=setTimeout(()=>finish(null,computing?'去背運算逾時，請重試。':starting?'啟動去背模型逾時，請重試。':'載入去背模型逾時，請檢查連線後重試。'),timeout);
+   }
+   signal.addEventListener('abort',canceled,{once:true});
+   document.addEventListener('visibilitychange',arm);
+   arm();
+   port1.onmessage=({data})=>{
+    if(settled)return;
+    if(data instanceof Blob&&data.type==='image/png'&&data.size&&data.size<=24*1024*1024){finish(data);return;}
+    if(phase!=='compute'&&['model','runtime','init','compute'].includes(data?.phase)){
+     phase=data.phase;
+     arm();
+     if(phase==='compute')report('本機去背中');
+     else if(phase==='init')report('啟動去背模型');
+     else report('從'+(!backup?' M4 ':lanBackend?'備援來源':'網路')+'載入去背'+(phase==='model'?'模型':'程式')+' '+Number(data.percent)+'%');
+     return;
+    }
+    finish(null,phase==='compute'?'去背運算失敗，請重試。':'無法載入去背模型，請檢查連線後重試。');
+   };
+   const send=()=>{
+    frame.onload=null;
+    try{frame.contentWindow.postMessage(photo,'*',[port2]);}
+    catch{finish(null,'無法啟動去背，請再試一次。');}
+   };
+   if(frame.isConnected)send();
+   else{
+    report(!backup?'從 M4 載入去背程式':lanBackend?'改用備援來源載入去背模型':'載入去背程式');
+    if(settled)return;
+    frame.onload=send;document.body.append(frame);
+   }
+  });
+ }
 }
 // Sample the photo bounds, never the transparent padding of the square canvas.
 // A finished transparent product can be kept as-is in a page-wide run.
@@ -7548,7 +7953,7 @@ function launchRobotWhiteStudioMask(before,photo,ringHole=false){
  }
  return result;
 }
-async function launchQuickPNG(inputUrl,signal,keepTransparent=false,supplier="",previousPNG="",trace,robotStudio=false){
+async function launchQuickPNG(inputUrl,signal,keepTransparent=false,supplier="",previousPNG="",report,trace,robotStudio=false){
  if(typeof inputUrl!=='string'||inputUrl.length>15*1024*1024||!/^data:image\/(?:png|jpe?g|webp|gif|avif);base64,/i.test(inputUrl))throw Error('商品圖片格式或大小不符。');
  async function decode(src){
   const image=new Image();image.src=src;
@@ -7573,7 +7978,7 @@ async function launchQuickPNG(inputUrl,signal,keepTransparent=false,supplier="",
   const original=await launchProductImageToolData(supplier,signal);
   if(signal.aborted)throw Error('已取消去背。');
   if(trace){trace.url=supplier;trace.prior=null;}
-  return launchQuickPNG(original?.dataUrl,signal,false,'',inputUrl,trace);
+  return launchQuickPNG(original?.dataUrl,signal,false,'',inputUrl,report,trace);
  }
  if(robotStudio){
   if(signal.aborted)throw Error('已取消去背。');
@@ -7586,7 +7991,7 @@ async function launchQuickPNG(inputUrl,signal,keepTransparent=false,supplier="",
  if(subject)boostPaleContrast(ctx,before);
  const png=await new Promise(res=>canvas.toBlob(res,'image/png'));
  if(!png)throw Error('圖片轉換失敗。');
- const mask=await launchBackgroundMask(png,signal);
+ const mask=await launchBackgroundMask(png,signal,report);
  const url=URL.createObjectURL(mask);
  let image;
  try{image=await decode(url);}finally{URL.revokeObjectURL(url);}
@@ -8131,8 +8536,8 @@ async function launchProductImageCutout(button,quick=false){
      return;
     }
     if(button.isConnected||print&&form.contains(button)){button.textContent='修圖';launchSyncCutoutRow(row);}
-    if(!combined)launchMoveProgress(progressId,target.name,ok?'完成':'失敗',message,'去背上傳');
-    if(ok&&!(print?launchPrintUploadCount(print):form.jiwuCutoutUploads?.size))launchCompletionToast(target.name+(print||form.isConnected&&(!dialog||dialog.open)?'：圖片已上傳，按「確定」儲存商品':'：圖片已回填，請按 SAVE 儲存'));
+    if(!combined)launchM4CutoutProgress(progressId,target.name,ok?'完成':'失敗',message,'去背上傳');
+    if(ok&&!(print?launchPrintUploadCount(print):form.jiwuCutoutUploads?.size)&&typeof launchCompletionToast==='function')launchCompletionToast(target.name+(print||form.isConnected&&(!dialog||dialog.open)?'：圖片已上傳，按「確定」儲存商品':'：圖片已回填，請按 SAVE 儲存'));
    };
    row.jiwuDetachCutout=()=>finish(false,'',true);
    launchBackgroundCutoutJobs.set(key,progressId);
@@ -8685,7 +9090,7 @@ async function launchPageCutout(button,selected=null){
  };
  const prevent=event=>{event.preventDefault();event.stopImmediatePropagation();};
  const report=(i,text)=>{
-  say(label+text+' '+(i+1)+' / '+work.length+'，已回填 '+(work.length-remaining.size-preserved)+' 張。'+(preserved?'已保留 '+preserved+' 張去背圖。':''));
+  say(label+'第 '+(i+1)+' / '+work.length+' 張，'+text+'，已回填 '+(work.length-remaining.size-preserved)+' 張。'+(preserved?'已保留 '+preserved+' 張去背圖。':''));
   if(!selected&&i===0&&text==='讀取圖片')box.querySelector('[data-launch-cutout-status]')?.scrollIntoView({block:'nearest'});
  };
  box.jiwuPageJob=job;
@@ -8719,12 +9124,12 @@ async function launchPageCutout(button,selected=null){
     report(i,'讀取圖片');
     const source=await launchProductImageToolData(url,signal);
     if(!guard())return;
-    report(i,'本機去背中');
+    report(i,'準備圖片');
     const style=r.color&&form.jiwuApparelOptions?.colorPresentation?.[r.color];
     const supplier=!selected&&style?.image===r.value&&launchTalkingUploadedPhoto(r.value)&&
      launchTalkingPhotoKey(style.sourceImage)?launchProductImageToolSource(style.sourceImage):'';
     const trace={url,prior:launchRepairLink(dialog,url)};
-    const png=await launchQuickPNG(source?.dataUrl,signal,!selected,supplier,'',trace);
+    const png=await launchQuickPNG(source?.dataUrl,signal,!selected,supplier,'',text=>{if(guard())report(i,text);},trace);
     if(!guard())return;
     if(png===null){
      preserved++;remaining.delete(r);
@@ -8751,7 +9156,7 @@ async function launchPageCutout(button,selected=null){
     mark(r,'failed','未完成');
     const reason=error?.name==='Error'?String(error.message).slice(0,110):'請檢查連線後重試。';
     failures.push({n:r.index+1,reason});
-    if(error?.retryAfter||error?.retryAt||/暫停上傳|正在上傳|授權|登入|模型逾時|無法使用本機去背模型/.test(reason)){
+    if(error?.cutoutModel||error?.retryAfter||error?.retryAt||/暫停上傳|正在上傳|授權|登入/.test(reason)){
      finish('批次暫停。');return;
     }
    }
@@ -9521,7 +9926,7 @@ async function launchProductSubmit(e,index,mode,preparedItems=null){
  return launchProcessProductForm(form,index,mode,preparedItems);
 }
 async function launchProcessProductForm(form,index,mode,preparedItems=null){
- if(launchProductImageCutoutPending(form)||form.jiwuTalkingSubmit)return;if(form.jiwuCutoutUploads?.size){alert('請先在去背視窗上傳已暫存的圖片，並等回填後再按確定。');return;}const group=launchCurrent,f=new FormData(form);
+ if(launchProductImageCutoutPending(form)||form.jiwuTalkingSubmit)return;const group=launchCurrent,f=new FormData(form);
  const draftId=form.dataset?.launchDraftId;
  if(draftId){
   index=group?.items.findIndex(item=>item.id===draftId&&item.isDraft)??-1;
@@ -9742,7 +10147,8 @@ async function launchProcessProductForm(form,index,mode,preparedItems=null){
  const product=mode==='single'?structuredClone(item):null;
  const needsImage=product&&form.jiwuNeedsProductInfoImage?.();
  const needsInfo=!imagesOnly&&product?.url&&(needsImage||productInfoMetalboxNeedsImages(product)||launchProductInfoMissingFields(product).length||(/^https:\/\/www\.pokemoncenter-online\.com\//i.test(product.url)&&launchPokemonSizeFormat(product.format)));
- const info=!savePeerOnly&&needsInfo&&form.jiwuReadProductInfo?form.jiwuReadProductInfo():null;
+ const airTwokyoItemId=!imagesOnly&&product&&productInfoIsAirTwokyoURL(product.url)&&launchGrabNeedsData(product)?product.id:'';
+ const info=!savePeerOnly&&!airTwokyoItemId&&needsInfo&&form.jiwuReadProductInfo?form.jiwuReadProductInfo():null;
  launchFinishProductEditor(true,{submitting:true});void launchAutoDomesticShipping();
  const importWarnings=mode==='multi'&&Array.isArray(items.importWarnings)?items.importWarnings:[];
  let initialSave;
@@ -9750,7 +10156,8 @@ async function launchProcessProductForm(form,index,mode,preparedItems=null){
   const message=(savingDraft?'草稿已新增':'商品已新增')+'，以下資料待補：\n'+importWarnings.join('\n');
   launchNotice(message);
   launchSaveClick({actionLabel:savingDraft?'儲存草稿':'新增商品',successMessage:(savingDraft?'草稿':'商品')+'已儲存，有 '+importWarnings.length+' 項資料待確認',preserveScroll:true,render:false,onSuccess:()=>{if(launchCurrent?.id===group.id)launchNotice(message);}});
- }else if(savingDraft)initialSave=launchSaveClick({actionLabel:'儲存草稿',successMessage:'商品草稿已儲存',preserveScroll:true,render:false});
+ }else if(airTwokyoItemId)launchSaveClick({actionLabel:savingDraft?'儲存草稿':'商品資料',preserveScroll:true,airTwokyoItemId});
+ else if(savingDraft)initialSave=launchSaveClick({actionLabel:'儲存草稿',successMessage:'商品草稿已儲存',preserveScroll:true,render:false});
  else initialSave=launchSaveProductCard();
  if(product&&launchTalkingApparelURL(product.url)&&product.apparelOptions?.colorPresentation)Promise.resolve(initialSave).then(ok=>{if(ok!==false&&!launchFailedSaves.has(group.id))launchTalkingRememberColors(product.apparelOptions);}).catch(()=>{});
  if(info)void launchCompleteProductInfo(group.id,product,info,needsImage,initialSave);
@@ -10393,6 +10800,11 @@ function launchGroupInfo(){
  launchNormalizeGroupURLs(launchCurrent);
  launchDialog(`<div class="launchAllHeading"><h2>開團資訊</h2><div class="launchAllActions"><button class="btn light launchOdmToggle" type="button" aria-pressed="${launchIsOdmGroup()}" title="ODM 客製團：隱藏現貨與預購數量" onclick="launchOdmToggle(this)">ODM</button><button class="btn light" type="button" onclick="launchCalendarSettings()">行事曆</button><button class="btn" type="button" onclick="launchAllSave()">SAVE</button><button class="btn light" type="button" onclick="document.getElementById('launchDialog').close()">✖</button></div></div><div class="launchAllInfo"><label><span>團名</span><div class="launchGroupNameControl"><input aria-label="團名" value="${esc(launchCurrent.name||'')}" onchange="launchSetGroupText('name',this.value)"><button class="launchGuaranteeToggle" type="button" aria-label="不保單" title="紅色代表不保單" aria-pressed="${!!launchCurrent.noGuarantee}" onclick="launchToggleGuarantee(this)">✖︎</button></div></label><label><span>廣告名</span><input name="adName" aria-label="廣告名" placeholder="選填" value="${esc(launchCurrent.adName||'')}" onchange="launchSetGroupText('adName',this.value)"></label><label><span>首圖網址</span>${launchDirectBannerField(`<input name="coverUrl" aria-label="首圖網址" type="url" placeholder="https://…" value="${esc(launchCurrent.panels?.[0]?.image??launchCurrent.images?.[0]??'')}" onchange="launchSetCoverURL(this)" onpaste="launchDirectBannerPaste(event)">`)}</label><div class="launchPair"><label><span>開團日期</span><input aria-label="開團日期" data-launch-date-field="openDate" type="text" inputmode="numeric" placeholder="例如 1023" maxlength="4" value="${esc(launchOpenDateDisplay(launchDateFieldValue(launchCurrent,'openDate')))}" onchange="launchSetShipping('openDate',this.value);this.value=launchOpenDateDisplay(launchDateFieldValue(launchCurrent,'openDate'))"></label><label><span>收單日期</span><input aria-label="收單日期" data-launch-date-field="closeDate" placeholder="選填" value="${esc(launchDateFieldValue(launchCurrent,'closeDate'))}" onchange="launchSetShipping('closeDate',this.value.trim());this.value=launchDateFieldValue(launchCurrent,'closeDate')"></label></div><div class="launchPair"><label><span>開賣時間</span><input aria-label="開賣時間" type="text" inputmode="numeric" placeholder="例如 10、1030" maxlength="5" value="${esc(launchOpenTimeDisplay(launchCurrent.openTime))}" onchange="launchSetShipping('openTime',this.value.trim());this.value=launchOpenTimeDisplay(launchCurrent.openTime)"></label><label><span>收單時間</span><input aria-label="收單時間" type="text" inputmode="numeric" placeholder="例如 10、1030" maxlength="5" value="${esc(launchOpenTimeDisplay(launchCurrent.closeTime))}" onchange="launchSetShipping('closeTime',this.value.trim());this.value=launchOpenTimeDisplay(launchCurrent.closeTime)"></label></div><label><span>出荷日期</span><input aria-label="出荷日期" value="${esc(launchCurrent.shipDate||'')}" onchange="launchSetShipping('shipDate',this.value.trim())"></label><div class="launchPair"><label><span>境內運</span><div style="display:flex;align-items:center;gap:6px"><input aria-label="境內運" value="${esc(launchCurrent.domesticShipping||'')}" style="min-width:0;flex:1" onchange="launchSetShipping('domesticShipping',this.value.trim())"><button type="button" aria-label="沒有免運門檻" title="紅色代表沒有免運門檻" aria-pressed="${!!launchCurrent.noFreeShipping}" style="border:0;background:transparent;padding:6px;font-size:20px;cursor:pointer;color:${launchCurrent.noFreeShipping?'#d9544d':'#777'}" onclick="launchToggleFreeShipping(this)">✖︎</button></div></label><label><span>二補運費</span><div style="display:flex;align-items:center;gap:6px"><input aria-label="二補運費" placeholder="選填" value="${esc(launchCurrent.secondShipping||'')}" style="min-width:0;flex:1" onchange="launchSetShipping('secondShipping',this.value.trim())"><button type="button" aria-label="需二補" title="紅色代表需二補，金額填在二補運費欄位" aria-pressed="${!!launchCurrent.needsSecondPayment}" style="border:0;background:transparent;padding:6px;font-size:20px;cursor:pointer;color:${launchCurrent.needsSecondPayment?'#d9544d':'#777'}" onclick="launchToggleSecondPayment(this)">○</button></div></label></div>${launchShippingStatusHTML}<label><span>網站</span><input aria-label="網站網址" type="url" value="${esc(launchCurrent.websiteUrl||'')}" placeholder="商品或公告網址" onchange="launchSetShippingWebsite(this)"></label><label><span>標籤</span><input name="tags" autocomplete="off" aria-label="標籤" value="${esc(launchCurrent.tags||'')}" onchange="launchSetGroupText('tags',this.value)"></label><label><span>備註</span><textarea name="storefrontNote" aria-label="前端備註" rows="2" placeholder="有填寫時，前端網頁優先顯示此內容；留空使用原本說明" onchange="launchSetGroupText('storefrontNote',this.value)">${esc(launchCurrent.storefrontNote||'')}</textarea></label><label><span>短網址</span><div style="display:flex;gap:8px;align-items:center"><input name="shortUrl" autocomplete="off" aria-label="短網址" type="url" style="flex:1;min-width:0" value="${esc(launchCurrent.shortUrl||'')}" onchange="launchSetGroupText('shortUrl',this.value)"><button type="button" class="btn light" style="flex:none;white-space:nowrap" onclick="launchGenerateShortURL(this)" ${launchCurrent.status!=='最新開團'?'disabled title="上架到最新開團後才能產生"':''}>${launchCurrent.status==='最新開團'?'產生':'上架後產生'}</button></div></label></div>`);
  document.getElementById('launchDialog').classList.add('launchGroupInfoDialog');
+ if(launchCurrent?.status==='尚未上架'){
+  const dialog=document.getElementById('launchDialog');
+  dialog.insertAdjacentHTML('beforeend',launchSocialInfo());
+  void launchSocialRefresh(dialog,[]);
+ }
  void launchAutoDomesticShipping();
 }
 function launchRenderProductList(){
@@ -10868,7 +11280,8 @@ function launchURLImportPreviewImage(item,session){
  return item.images.find(url=>!session.unavailableMunyuPreviewImages?.has(url))||'';
 }
 function launchURLImportImagePlaceholder(item){
- return item.images.some(url=>launchURLImportOfficialMunyuImage(item,url))?'官網圖片無法預覽':'待補圖';
+ try{if(new URL(item.url).hostname==='munyugurumi.jp')return '';}catch{}
+ return item.images.some(url=>launchURLImportOfficialMunyuImage(item,url))?'':'待補圖';
 }
 function launchRenderURLImportThumbnail(item,index,session){
  const url=launchURLImportPreviewImage(item,session),thumbnail=launchURLImportPreviewDataUrl(item,url,session);
@@ -11053,7 +11466,7 @@ async function launchReadImportURLs(event){
   message.textContent=`正在讀取 ${index+1} / ${pending.length}（只讀取當前頁）…${retained?'（保留 '+retained+' 個已讀網址）':''}`;
   const url=pending[index];
   try{
-   const data=await launchReadAllAnnouncement(url,(pages,count)=>{if(launchURLImportActive(session))message.textContent='已讀取 '+pages+' 頁，共 '+count+' 項商品…';},()=>launchURLImportActive(session),{expandMunyuVariants:true,translateMunyuNames:!!session.canvasProduct});
+   const data=await launchReadAllAnnouncement(url,(pages,count)=>{if(launchURLImportActive(session))message.textContent='已讀取 '+pages+' 頁，共 '+count+' 項商品…';},()=>launchURLImportActive(session),{expandMunyuVariants:true,translateMunyuNames:true});
    if(!launchURLImportActive(session))return;
    if(launchURLImportSupportsDetails(url))await launchEnrichURLImportDetails(data,session,(done,total)=>{if(launchURLImportActive(session))message.textContent='正在讀取商品詳細資料 '+done+' / '+total+'…';});
    if(!launchURLImportActive(session))return;
@@ -11096,7 +11509,7 @@ async function launchReadImportURLs(event){
  if(!session.group.websiteUrl&&urls.length===1)session.group.websiteUrl=launchSafeURL(session.sources[0]?.source?.url)||urls[0];
  session.group.noFreeShipping=!!group.noFreeShipping;session.group.needsSecondPayment=!!group.needsSecondPayment;
  launchRenderURLImport();
- if(session.newGroup)void launchRobotStageProducts(session);
+ if(session.newGroup)session.robotProcessing=launchRobotStageProducts(session);
  const summary=session.dialog.querySelector('[data-url-import-message]');
  if(summary)summary.textContent=pending.length?`已保留 ${retained} 個已讀網址，讀取 ${pending.length-failures.length} 個新網址${failures.length?'，'+failures.length+' 個未完成，可再按讀取重試':''}`:detailRetried?'網址都已讀取，已保留原有商品並重試缺少的商品詳細資料':'網址都已讀取，已保留原有商品';
 }
@@ -11142,7 +11555,7 @@ function launchTogglePrizeGroup(button){
 }
 function launchInlineRobotMarkup(session){
  const job=session.inlineRobot||{};
- return `<div class="launchInlineRobot"><button class="launchInlineRobotAvatar" type="button" aria-label="點熊整理商品" title="點熊整理商品" onclick="launchRunInlineRobot(this)"><img src="data:image/webp;base64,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" alt=""></button><div class="launchInlineRobotChat"><label for="launchInlineRobotCommand">吉物開團機器人</label><div class="launchInlineRobotInput"><textarea id="launchInlineRobotCommand" onpaste="launchRobotCoverPaste(event)" rows="2" maxlength="5000" placeholder="貼網址與「團名：…」，點熊預覽" oninput="launchURLImportSession.inlineRobot={...(launchURLImportSession.inlineRobot||{}),command:this.value}">${esc(job.command||'')}</textarea></div><p data-inline-robot-status role="status">${esc(job.message||'')}</p>${job.pending?'<details><summary>未套用的指令</summary><div>'+esc(job.pending)+'</div></details>':''}</div></div>`;
+ return `<div class="launchInlineRobot"><button class="launchInlineRobotAvatar" type="button" aria-label="點熊存入尚未上架" title="點熊存入尚未上架" onclick="launchRunInlineRobot(this)"><img src="data:image/webp;base64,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" alt=""></button><div class="launchInlineRobotChat"><label for="launchInlineRobotCommand">吉物開團機器人</label><div class="launchInlineRobotInput"><textarea id="launchInlineRobotCommand" onpaste="launchRobotCoverPaste(event)" rows="2" maxlength="5000" placeholder="貼商品網址與「團名：…」，點熊存入尚未上架"  oninput="launchURLImportSession.inlineRobot={...(launchURLImportSession.inlineRobot||{}),command:this.value}">${esc(job.command||'')}</textarea></div><p data-inline-robot-status role="status">${esc(job.message||'')}</p>${job.pending?'<details><summary>未套用的指令</summary><div>'+esc(job.pending)+'</div></details>':''}</div></div>`;
 }
 function launchParseInlineRobot(input){
  const text=String(input||'').trim();
@@ -11163,18 +11576,38 @@ function launchParseInlineRobot(input){
 }
 async function launchRunInlineRobot(button){
  const session=launchURLImportSession,form=button.form;
- if(!session?.newGroup||!launchURLImportActive(session)||session.loading||!form?.isConnected)return;
+ if(!session?.newGroup||!launchURLImportActive(session)||session.loading||session.robotPublishing||!form?.isConnected)return;
  const input=form.querySelector('#launchInlineRobotCommand'),out=form.querySelector('[data-inline-robot-status]');
  const parsed=launchParseInlineRobot(input.value);
+ if(!parsed.name){out.textContent='請在上方輸入團名，例如「團名：冬季新品」。';input.focus();return;}
  if(!parsed.urls.length||parsed.urls.length>20){out.textContent='請貼上 1 至 20 個公開商品或公告網址。';input.focus();return;}
- if(parsed.name)form.elements.name.value=parsed.name;
+ if(parsed.pending){out.textContent='上方有無法辨識的文字，請先核對後再儲存。';return;}
+ form.elements.name.value=parsed.name;
  if(parsed.coverInstruction){form.elements.robotCoverInstruction.value=parsed.coverInstruction;launchRobotCoverInstruction(parsed.coverInstruction);}
  form.elements.urls.value=parsed.urls.join('\n');
- session.inlineRobot={command:input.value,pending:parsed.pending,message:parsed.pending?'已帶入可辨識的資料；其他指令未套用，請展開核對。':'已帶入資料，請核對下方商品預覽。'};
- button.disabled=true;out.textContent='正在讀取商品…';
- try{await launchReadImportURLs({preventDefault(){},currentTarget:form});}
- catch(error){if(out.isConnected)out.textContent='讀取未完成，請使用下方按鈕重試。';}
- finally{if(button.isConnected)button.disabled=false;}
+ session.inlineRobot={command:input.value,pending:'',message:'正在整理並存入尚未上架。'};
+ session.robotPublishing=true;button.disabled=true;out.textContent='正在讀取商品並準備存入尚未上架…';
+ try{
+  await launchReadImportURLs({preventDefault(){},currentTarget:form});
+  if(!launchURLImportActive(session))return;
+  const next=session.dialog.querySelector('form'),status=next?.querySelector('[data-inline-robot-status]');
+  if(!next||!session.hasRead||session.failures?.length||!session.selected.size){
+   if(status)status.textContent='商品未完整讀取，尚未上架。請核對網址後再點熊熊。';return;
+  }
+  if(session.robotProcessing)await session.robotProcessing;
+  if(!launchURLImportActive(session)||!next.isConnected)return;
+  const avatar=next.querySelector('.launchInlineRobotAvatar');
+  launchRobotStageDraftCheck({preventDefault(){},currentTarget:next});
+  const state=launchRobotStageData(session);
+  if(!state.draftPreview||!avatar)return;
+  await launchRobotStageSave(avatar);
+ }catch(error){
+  const status=session.dialog.querySelector('[data-inline-robot-status]');
+  if(status)status.textContent=String(error.message||error);
+ }finally{
+  session.robotPublishing=false;
+  const avatar=session.dialog.querySelector('.launchInlineRobotAvatar');if(avatar?.isConnected)avatar.disabled=false;
+ }
 }
 
 /* Functional preview. Enabled only in the isolated staging markup. */
@@ -11372,11 +11805,15 @@ async function launchRobotStageProducts(session){
  session.dialog.addEventListener('close',()=>run.abort(),{once:true});setStatus();const pricing=launchRobotStagePrices(session,products);
  for(const url of todo){
   if(!active())break;
+  if(products.some(item=>{try{return new URL(item.url).hostname==='munyugurumi.jp'&&s.sourceImages.get(item)?.urls.includes(url);}catch{return false;}})){
+   s.photos.set(url,{originalURL:url,success:true,wasTransparent:true});
+   setStatus();continue;
+  }
   try{
    const data=await launchProductImageToolData(url,run.signal);if(!active())break;
    const raw=data?.dataUrl;if(!raw)throw Error('未讀取到原圖');
    const record={originalURL:url,originalData:raw};
-   try{const png=await launchQuickPNG(raw,run.signal,true,"","",undefined,{ringHole:products.some(item=>s.sourceImages.get(item)?.urls?.includes(url)&&/ビーズストラップ/.test(item.japaneseName||"")&&!/セット|ランダム|トレーディング/.test(item.japaneseName||""))});if(!active())break;record.success=true;record.preview=png||raw;record.wasTransparent=!png;}
+   try{const png=await launchQuickPNG(raw,run.signal,true,"","",undefined,undefined,{ringHole:products.some(item=>s.sourceImages.get(item)?.urls?.includes(url)&&/ビーズストラップ/.test(item.japaneseName||"")&&!/セット|ランダム|トレーディング/.test(item.japaneseName||""))});if(!active())break;record.success=true;record.preview=png||raw;record.wasTransparent=!png;}
    catch(error){if(!active())break;record.failed=true;record.reason=String(error.message||error);}
    s.photos.set(url,record);
   }catch(error){if(!active())break;s.photos.set(url,{originalURL:url,failed:true,reason:String(error.message||error)});}
@@ -11437,7 +11874,8 @@ function launchRobotApprovedProduct(session,source,copy,originalImages){
  const assets=session.robotApprovedAssets;if(!assets)return null;
  const replace=value=>assets.photos.get(launchProductImageToolSource(value))||value;
  const retained=launchRobotStageData(session).sourceImages.get(source)?.images;
- const item={...copy,images:(retained?.length?retained:originalImages).map(replace)};
+ const isMunyu=(()=>{try{return new URL(source.url).hostname==='munyugurumi.jp';}catch{return false;}})();
+ const item={...copy,images:(!isMunyu&&retained?.length?retained:originalImages).map(replace)};
  if(Object.hasOwn(item,'image'))item.image=item.images[0]||'';
  if(item.apparelOptions?.variants){
   item.apparelOptions={...item.apparelOptions,variants:item.apparelOptions.variants.map(row=>({...row,...(row.image?{image:replace(row.image)}:{}),...(Array.isArray(row.images)?{images:row.images.map(replace)}:{})}))};
@@ -11512,7 +11950,7 @@ function launchRenderNewAnnouncementForm(session){
  const source=session.sources[0]?.source;
  const reference=source?`<div class="launchURLSource"><strong>${esc(source.title||'')}</strong><small>${esc([source.onlineDate?'線上開賣 '+source.onlineDate+' '+(source.onlineTime||''):'',source.closeDate?'收單 '+source.closeDate+(source.closeTime?' '+source.closeTime:''):'',source.releaseDate?'門市發售 '+source.releaseDate:''].filter(Boolean).join('｜'))}</small></div>`:'';
  const products=session.items.map((item,index)=>`<label class="launchAllItem launchURLProduct"><input type="checkbox" data-url-import-item="${index}" ${session.selected.has(index)?'checked':''} onchange="launchToggleURLImport(${index},this.checked)">${launchRenderURLImportThumbnail(item,index,session)}<span class="launchURLProductText">${item.nameBlank?`<input data-url-import-name="${index}" class="launchURLImportName" type="text" autocomplete="off" aria-label="商品名稱" placeholder="請輸入商品名稱" value="${esc(item.name||'')}" onclick="event.stopPropagation()" oninput="launchSetURLImportName(${index},this.value)">`:`<strong>${esc(item.name)}</strong>`}<small>${esc(item.role||'角色待確認')}${item.imageIsShared?' · 系列合照':''}</small><small>${esc(item.japaneseName||'')}</small><small>${esc(launchURLImportOriginal(item))}${launchUsdReferenceMarkup(item.original)} · <span data-robot-price-cell>售價${item.price?' $'+esc(item.price):'待填'}</span></small>${launchRobotStageRow(item,session)}${launchURLImportMetadataText(item)?`<small>${esc(launchURLImportMetadataText(item))}</small>`:''}</span></label>`).join('');
- session.dialog.innerHTML=`<form class="launchURLImportForm launchNewAnnouncementForm" data-explicit-confirm onsubmit="launchRobotStageDraftCheck(event)"><div class="launchNewGroupHeading"><h2>建立新團</h2><button class="btn light launchPrizeToggle" type="button" data-launch-prize aria-pressed="${session.publishToPrize===true}" title="上架後顯示在景品開團" onclick="launchTogglePrizeGroup(this)">景品</button><button class="btn light launchOdmToggle" type="button" data-launch-new-odm aria-pressed="${launchIsOdmGroup({name:session.group.name,odmMadeToOrder:session.odmMadeToOrder})}" title="ODM 客製團：隱藏現貨與預購數量" onclick="launchToggleNewOdm(this)">ODM</button></div>${launchInlineRobotMarkup(session)}${launchRobotStageContent(session)}${reference}${launchURLImportGroupFields(session)}${session.items.length?`<h3>辨識到的商品</h3><label class="launchSelectAll"><input type="checkbox" data-url-import-all aria-label="全選網址商品" onchange="launchSelectURLImports(this.checked)">全選／取消全選</label><p data-url-import-count role="status"></p><div class="launchAllGrid launchURLProducts">${products}</div>`:''}${session.warnings.length?`<p class="launchHelp">${esc(session.warnings.join('；'))}</p>`:''}${session.failures.length?`<p role="alert" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(session.failures.join('\n'))}</p>`:''}${launchRobotStageCompare(session)}<div class="launchNewGroupURLHeading"><label for="launchNewGroupProductURL">商品網站</label><button class="btn light" type="button" data-url-read onclick="launchReadImportURLs({preventDefault(){},currentTarget:this.form})">讀取網址商品</button></div><textarea id="launchNewGroupProductURL" name="urls" rows="2" placeholder="貼上任一公開商品或公告網址，自動帶入商品與圖片">${esc(session.urls||'')}</textarea><p data-url-import-message role="status"></p><p data-url-import-validation role="alert"></p><div class="launchTools" style="margin-top:16px"><button class="btn light" type="button" onclick="launchCancelURLImport()">取消</button><button class="btn" type="submit" data-url-import-confirm>檢查尚未上架草稿</button><button class="btn" type="button" data-robot-draft-save hidden onclick="launchRobotStageSave(this)">存入尚未上架</button></div></form>`;
+ session.dialog.innerHTML=`<form class="launchURLImportForm launchNewAnnouncementForm" data-explicit-confirm onsubmit="launchRobotStageDraftCheck(event)"><div class="launchNewGroupHeading"><h2>建立新團</h2><button class="btn light launchPrizeToggle" type="button" data-launch-prize aria-pressed="${session.publishToPrize===true}" title="上架後顯示在景品開團" onclick="launchTogglePrizeGroup(this)">景品</button><button class="btn light launchOdmToggle" type="button" data-launch-new-odm aria-pressed="${launchIsOdmGroup({name:session.group.name,odmMadeToOrder:session.odmMadeToOrder})}" title="ODM 客製團：隱藏現貨與預購數量" onclick="launchToggleNewOdm(this)">ODM</button></div>${launchInlineRobotMarkup(session)}${launchRobotStageContent(session)}${reference}<div hidden>${launchURLImportGroupFields(session)}</div>${session.items.length?`<h3>辨識到的商品</h3><label class="launchSelectAll"><input type="checkbox" data-url-import-all aria-label="全選網址商品" onchange="launchSelectURLImports(this.checked)">全選／取消全選</label><p data-url-import-count role="status"></p><div class="launchAllGrid launchURLProducts">${products}</div>`:''}${session.warnings.length?`<p class="launchHelp">${esc(session.warnings.join('；'))}</p>`:''}${session.failures.length?`<p role="alert" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(session.failures.join('\n'))}</p>`:''}${launchRobotStageCompare(session)}<div class="launchNewGroupURLHeading"><label for="launchNewGroupProductURL">商品網站</label><button class="btn light" type="button" data-url-read onclick="launchReadImportURLs({preventDefault(){},currentTarget:this.form})">讀取網址商品</button></div><textarea id="launchNewGroupProductURL" name="urls" rows="2" placeholder="貼上任一公開商品或公告網址，自動帶入商品與圖片">${esc(session.urls||'')}</textarea><p data-url-import-message role="status"></p><p data-url-import-validation role="alert"></p><div class="launchTools" style="margin-top:16px"><button class="btn light" type="button" onclick="launchCancelURLImport()">取消</button><button class="btn" type="submit" data-url-import-confirm hidden>檢查尚未上架草稿</button><button class="btn" type="button" data-robot-draft-save hidden onclick="launchRobotStageSave(this)">存入尚未上架</button></div></form>`;
 
  window.launchRobotMountGaze?.();
  launchPreviewIpTags(session.dialog.querySelector('form'),session);
@@ -11536,7 +11974,8 @@ function launchURLImportSelectedProducts(session,error){
  const missingIndex=session.items.findIndex((item,index)=>session.selected.has(index)&&!String(item.name||'').trim());if(missingIndex>=0){error.textContent='請在預覽中填寫已選商品的名稱';session.dialog.querySelector(`[data-url-import-name="${missingIndex}"]`)?.focus();return null;}
  // Use a working preview first and retain the official Munyu image when its preview failed.
  return session.items.filter((_,index)=>session.selected.has(index)).map(item=>{
-  const preferredImage=launchURLImportPreviewImage(item,session)||item.images[0];
+  const officialUnavailable=url=>launchURLImportOfficialMunyuImage(item,url)&&session.unavailableMunyuPreviewImages?.has(url);
+  const preferredImage=item.images.find(url=>!officialUnavailable(url)&&!(session.failedURLImportImages?.get(item)?.failed||[]).includes(url))||'';
   const images=item.apparelOptions&&launchTalkingApparelURL(item.url)?[...new Set([preferredImage,...item.images].filter(Boolean))]:preferredImage?[preferredImage]:[],copy={...item,name:String(item.name||'').trim()};delete copy.nameBlank;
   if(item.sourceKind==='public-product'||item.originalSourceKind==='public-product'){
    const amount=String(item.original??'').trim(),currency=item.currency||'';
@@ -11547,7 +11986,7 @@ function launchURLImportSelectedProducts(session,error){
     else copy.original='';
    }
   }
-  return launchRobotApprovedProduct(session,item,copy,item.images?.length?item.images:images)||{...copy,images,...(Object.hasOwn(item,'image')?{image:images[0]||''}:{})};
+  return launchRobotApprovedProduct(session,item,copy,images)||{...copy,images,...(Object.hasOwn(item,'image')?{image:images[0]||''}:{})};
  });
 }
 async function launchConfirmCanvasMunyuImport(event,session,form){
@@ -11600,7 +12039,9 @@ async function launchConfirmURLImport(event){
   if(session.robotApprovedAssets?.cover){group.panels[0].image=session.robotApprovedAssets.cover;group.images=[session.robotApprovedAssets.cover];}
   launchTalkingImportCodes({items:[]},items);
   launchLoad++;launchCurrent=group;launchPanelIndex=0;launchUndoStack=[];launchDirty=true;launchImportDestination=null;
-  session.dialog.close();launchSyncDrawImages(group);launchMessage='正在建立尚未上架的新團…';launchRenderEditor();launchRun(launchPersist);return;
+  session.dialog.close();launchSyncDrawImages(group);launchMessage='正在建立尚未上架的新團…';launchRenderEditor();
+  launchRun(launchPersist);
+  return;
  }
  launchImportDestination=session.destination;launchImportIntoCanvas(selected,'網址',groupInfo);
 }
@@ -12607,7 +13048,7 @@ let isFaceToFaceView=false;isStarredView=false;
 /* =========================================================
    API
 ========================================================= */
-const apiReadActions=new Set(['inventoryClosedBarcodeLookup','inventoryPhotoSearch','launchUsdReferenceRate','launchAnnouncementPreview','launchImportProductDetails','launchLineFriendsProductSizes','helperLoadPlan','customerBindingList','launchPriceHistory','manualOrderSuggestions','storeCart','launchImageProxy','backendSync','purchaseChannels','purchaseOrders','purchaseMatch','helperSnapshot','authWarmup','authCheck','storeProduct','inventory','storeActiveSalesperson','storeSales','launchList','launchGet','launchAuxSheet','online','onlineCustomer','group','ship','customerLineChatData']);
+const apiReadActions=new Set(['inventoryClosedBarcodeLookup','launchSocialStatus','inventoryPhotoSearch','launchUsdReferenceRate','launchAnnouncementPreview','launchImportProductDetails','launchLineFriendsProductSizes','helperLoadPlan','customerBindingList','launchPriceHistory','manualOrderSuggestions','storeCart','launchImageProxy','backendSync','purchaseChannels','purchaseOrders','purchaseMatch','helperSnapshot','authWarmup','authCheck','storeProduct','inventory','storeActiveSalesperson','storeSales','launchList','launchGet','launchAuxSheet','online','onlineCustomer','group','ship','customerLineChatData']);
 const apiPendingReads=new Map();
 function api(action,params={},progressId){
 if(!apiReadActions.has(action)){const snapshot=backendPrepareWrite(action,params);return backendTrackWrite(action,()=>apiRequest(action,snapshot),snapshot,progressId);}
@@ -13219,7 +13660,7 @@ function purchaseConfirmPacking(){
 }
 
 async function purchaseCopyPacking(){const p=purchasePackingCurrent;if(!p)return;const list=orders=>orders.map(o=>`${o.channel||''} ${o.number}\n出貨單號：${o.tracking||'—'}\n重量：${o.weight||'未填'} kg\n${o.items.map(x=>`${purchaseProductName(x)} × ${x.quantity}`).join('\n')}${o.contents?'\n內容物：'+o.contents:''}`).join('\n\n');try{await navigator.clipboard.writeText(`打包明細\n已加入總重量：${p.weight.toFixed(3)} kg\n${list(p.included)}\n\n未加入剩餘總重量：${p.remainingWeight.toFixed(3)} kg\n${list(p.remaining)}`);document.getElementById('purchasePackingMessage').textContent='已複製明細';}catch(e){document.getElementById('purchasePackingMessage').textContent=jiwuErrorText(e,'system');}}
-function purchaseNumericOrderNumber(value){const text=String(value||'').trim().normalize('NFKC');if(/^MANUAL-/i.test(text))return text;const compound=text.match(/^(\d+)\s*-\s*(\d+)$/);if(compound)return compound[1]+'-'+compound[2];const suffix=text.match(/-\s*(\d+)\s*$/);return suffix?suffix[1]:text;}
+function purchaseNumericOrderNumber(value){const text=String(value||'').trim().normalize('NFKC');if(/^MANUAL-/i.test(text))return text;if(/^\d+(?:\s*-\s*\d+)+$/.test(text))return text.replace(/\s/g,'');const suffix=text.match(/-\s*(\d+)\s*$/);return suffix?suffix[1]:text;}
 function purchaseOrderNumberLabel(order){const original=String(order.mailOriginalNumber||'').trim();if(original)return original;const sources=[...new Set((order.mailOriginalNumbers||(/^MAIL_[a-f0-9]+$/i.test(order.number)?order.originalNumbers:[])||[]).map(value=>String(value||'').trim()).filter(Boolean))];return sources.length?sources.join(' / '):purchaseNumericOrderNumber(order.number);}
 function purchaseOrderSite(url){
  try{const u=new URL(url);if(u.protocol!=='https:'||u.username||u.password||u.port)return null;
@@ -13262,7 +13703,7 @@ function purchaseFilteredOrders(search=purchaseSearch){
 }
 function purchaseSearchChannel(order){
  const channel=String(order.channel??'').normalize('NFKC').trim();
- if(['nagono官網','nagano官網','ナガノマーケット'].includes(channel))return 'nagono官網 nagano官網 ナガノマーケット';
+ if(['nagano官網','nagono官網','ナガノマーケット'].includes(channel))return 'nagano官網 nagono官網 ナガノマーケット';
  return order.channel||purchaseChannelFromURL(order.orderURL);
 }
 let purchaseSearchComposing=false,purchaseSearchTimer=null;
@@ -13393,7 +13834,7 @@ function purchaseChooseDraftFormat(i,select){
  select.parentElement.outerHTML=purchaseDraftFormatMarkup(item,i);
 }
 function purchaseTable(items,editable=false,japan=false){return `<div style="overflow:auto"><table class="launchAuxTable"><thead><tr><th>貨號</th><th>對應名稱</th><th>原商品名</th><th>數量</th></tr></thead><tbody>${items.map((x,i)=>`<tr><td>${esc(x.code)}</td><td>${editable?(x.candidates.length?`<select aria-label="選擇對應名稱" onchange="purchaseChoose(${i},this.value,this)"><option value="">${japan?'選擇對應名稱（選填）':'請！選！擇！👐🏻！'}</option>${x.candidates.map((c,j)=>`<option value="${j}" ${x.choice===String(j)?'selected':''}>${esc([purchaseProductName(c),c.group,c.source].filter(Boolean).join(' · '))}</option>`).join('')}</select><div>${purchaseDraftFormatMarkup(x,i)}</div>`:`<input aria-label="輸入名稱" placeholder="${japan?'名稱（選填）':'輸入名稱'}" value="${esc(purchaseNameWithRole(x.name,x.role))}" oninput="purchaseDraft.items[${i}].name=this.value;purchaseDraft.items[${i}].role=''">`):esc(purchaseProductName(x))}</td><td>${esc(x.originalName)}</td><td>${x.quantity}</td></tr>`).join('')}</tbody></table></div>`;}
-function purchaseChoose(i,value,select){const x=purchaseDraft.items[i];x.choice=value;const c=value===''?{}:x.candidates[Number(value)];Object.assign(x,{name:'',source:'',group:'',role:'',url:'',image:''},c);if(select)select.nextElementSibling.innerHTML=purchaseDraftFormatMarkup(x,i);}
+function purchaseChoose(i,value,select){const x=purchaseDraft.items[i];x.choice=value;const c=value===''?{}:x.candidates[Number(value)];Object.assign(x,{name:'',source:'',group:'',role:'',url:'',image:''},c,{originalName:x.originalName});if(select)select.nextElementSibling.innerHTML=purchaseDraftFormatMarkup(x,i);}
 function purchaseSharedNameUpdates(orders,blocked=new Set()){
  const norm=value=>String(value||'').normalize('NFKC').replace(/\s+/g,'').trim();
  const site=order=>{try{return new URL(order.orderURL).hostname.replace(/^www\./,'');}catch{return order.channel||'';}};
@@ -13453,8 +13894,12 @@ function purchaseSyncSharedNames(){
 }
 function purchaseRecordedName(item,previous){
  const key=value=>launchSummarySku(value).replace(/\s+/g,'').replace(/^0+(?=\d)/,'');
+ const text=value=>String(value??'').normalize('NFKC').trim();
  const code=key(item.code);if(!code)return null;
- const matches=previous.filter(x=>key(x.code)===code&&String(x.name||'').trim());
+ const matches=previous.filter(x=>{
+  const name=text(x.name);
+  return key(x.code)===code&&name&&(name!==text(x.originalName)||[x.source,x.role,x.group].some(text));
+ });
  const names=[...new Set(matches.map(x=>purchaseNameWithRole(x.name,x.role)))];
  if(names.length!==1)return null;
  const selected=matches[matches.length-1];return {name:String(selected.name).trim(),role:selected.role||'',group:selected.group||'',source:selected.source||'',url:selected.url||'',image:selected.image||''};
@@ -14032,6 +14477,12 @@ async function purchaseCopyOrderText(value,type){
 function purchaseDisplayItems(order){
  const groups=new Map();order.items.forEach((item,index)=>{const key=purchaseOrderRegion(order)==='cn'&&order.tracking?purchaseProductName(item):String(index);if(!groups.has(key))groups.set(key,{...item,quantity:0,indexes:[]});const group=groups.get(key);group.quantity+=Number(item.quantity)||0;group.indexes.push(index);});return [...groups.values()];
 }
+function purchaseOrderCardChannel(channel){
+ const name=String(channel??'').normalize('NFKC').trim();
+ if(name==='ちいかわマーケット')return 'ちいかわ官網';
+ if(name==='ちいかわもぐもぐ本舗')return 'Mogu本舖';
+ return ['nagano官網','nagono官網','ナガノマーケット'].includes(name)?'nagano官網':channel;
+}
 function purchaseManagedTrackingKey(order){
  if(purchaseView!=='manage'||purchaseRegion!=='cn'||purchaseOrderRegion(order)!=='cn'||order.status==='砍單')return '';
  const tracking=String(order.tracking??'').normalize('NFKC').replace(/\s+/g,'').toUpperCase();
@@ -14180,7 +14631,7 @@ function purchaseTrackingCardHTML(row){
  const {orders,tracking}=row;
  const status=purchaseTrackingCurrentStatus(orders);
  const badges=`<button type="button" class="purchaseBadge" style="background:${status[2]}" title="${status[0]}，點擊更改整包狀態" aria-label="${status[0]}，點擊更改整包狀態" onclick="purchaseOpenTrackingStatus(event,this)">${status[1]}</button>`;
- const channels=[...new Set(orders.map(o=>o.channel).filter(Boolean))].join(' / ');
+ const channels=[...new Set(orders.map(o=>purchaseOrderCardChannel(o.channel)).filter(Boolean))].join(' / ');
  const amount=purchaseTrackingDisplayAmount(orders),amounts=purchaseTrackingAmountText(amount);purchaseTrackingQueueFx(tracking,orders,amount);
  const weights=[...new Set(orders.map(o=>String(o.weight??'').trim()).filter(Boolean))];
  const notes=[...new Set(orders.map(o=>purchaseVisibleNote(o.note)).filter(Boolean))];
@@ -14339,8 +14790,8 @@ function purchaseOrderCards(orders=purchaseVisibleOrders()){
  const visible=purchaseManagedShipmentOrders(orders);
  const canvas=document.createElement('canvas'),context=canvas.getContext('2d');
  let minWidth=260;
- if(context){context.font='700 13px -apple-system,BlinkMacSystemFont,"Noto Sans TC",sans-serif';minWidth=Math.ceil(Math.max(260,...visible.map(o=>context.measureText(/^MANUAL-/.test(o.number)?o.channel||'':purchaseOrderNumberLabel(o)).width+100)));}
- return `<div class="purchaseOrderCards" style="--purchase-order-min:max(${minWidth}px,calc((100% - 36px)/4))">${purchaseTrackingCardGroups(visible).map(row=>{if(row.orders.length>1)return purchaseTrackingCardHTML(row);const o=row.orders[0];const i=purchaseOrders.indexOf(o);const status=purchaseStatuses.find(s=>s[0]===purchaseDisplayStatus(o))||purchaseStatuses[0];const meta=[[['出貨單號',o.tracking],['重量',o.weight]].filter(([label,value])=>(!purchaseJapanChecking()||!['出貨單號','重量'].includes(label))&&value!==undefined&&value!==null&&String(value).trim()!=='').map(([label,value])=>`${label}：${esc(value)}${label==='重量'?' kg':''}`).join('　'),purchaseVisibleNote(o.note)?`備註：${esc(purchaseVisibleNote(o.note))}`:''].filter(Boolean).join(' ｜ ');return `<article data-purchase-number="${esc(o.number)}" class="purchaseOrderCard ${o.status==='砍單'?'isCancelled':''} ${purchaseOrderComplete(o)||o.items.length&&o.items.every(x=>Number(x.checkedAt)>0)?'isChecked':''}" ${purchaseClickChecking()?`role="button" tabindex="0" aria-label="確認訂單 ${esc(o.channel||o.number)}" aria-pressed="${o.items.every(x=>Number(x.checkedAt)>0)}" onclick="purchaseCheckOrderCard(event,${i})" onkeydown="purchaseCheckOrderCard(event,${i})"`: ''}><header><button class="purchaseBadge" style="background:${status[2]}" title="${status[0]}，點擊選擇狀態" aria-label="${status[0]}，點擊選擇狀態" onclick="purchaseOpenStatus(event,${i})" ${purchaseStatusPending.has(o.number)?'disabled':''}>${status[1]}</button>${purchaseOrderRegion(o)==='cn'?`<button type="button" class="purchaseQuickCopy" aria-label="複製出貨單號" title="複製出貨單號" onclick="purchaseCopyCardValue(${i},'tracking')">單</button><button type="button" class="purchaseQuickCopy" aria-label="複製人民幣金額" title="複製人民幣金額" onpointerenter="purchaseWarmRmbCard(${i})" onfocus="purchaseWarmRmbCard(${i})" onclick="purchaseCopyCardValue(${i},'amount')">$</button>`:''}<strong>${o.channel?`${esc(o.channel)}${purchaseOrderRegion(o)==='cn'||/^MANUAL-/.test(o.number)?'':' · '}`:''}${purchaseOrderRegion(o)==='cn'||/^MANUAL-/.test(o.number)?'':esc(purchaseOrderNumberLabel(o))}</strong><button class="purchaseEditButton" aria-label="編輯訂單" onclick="purchaseEditDialog(${i})" ${purchaseStatusPending.has(o.number)?'disabled':''}>＋</button></header><div class="purchaseCardSummary">${purchaseView==='arrived'?'':`<span class="purchaseOrderAmount">${purchaseCurrencyMark(purchaseOrderCurrency(o))}${money(purchaseSupplierTotal(o))}</span>`}${purchaseOrderRegion(o)!=='cn'&&o.contents?`<span class="purchaseContentsSummary">${esc(o.contents)}</span>`:''}</div><div class="purchaseOrderContents">${purchaseDisplayItems(o).map(x=>`<div class="purchaseOrderContent ${x.indexes.every(index=>Number(o.items[index].checkedAt)>0)?'isChecked':''}" ${purchaseClickChecking()?`role="button" tabindex="0" aria-label="確認 ${esc(purchaseOrderContentName(o,o.items[x.indexes[0]]))}" aria-pressed="${x.indexes.every(index=>Number(o.items[index].checkedAt)>0)}" onclick='event.stopPropagation();purchaseCheckOrderItems(${i},${JSON.stringify(x.indexes)})' onkeydown='if(event.target===this&&(event.key==="Enter"||event.key===" ")){event.preventDefault();event.stopPropagation();purchaseCheckOrderItems(${i},${JSON.stringify(x.indexes)});}'`: ''}><div class="purchaseOrderContentHeading"><strong data-purchase-item-index="${x.indexes[0]}">${esc(purchaseOrderContentName(o,o.items[x.indexes[0]]))}</strong>${!x.name?`<button type="button" class="btn light" onclick="event.stopPropagation();purchaseEditDialog(${i})">選擇名稱</button>`:''}<span>× ${x.quantity}</span></div></div>`).join('')}</div>${meta?`<footer class="purchaseOrderFooter">${meta}</footer>`:''}</article>`;}).join('')||'<p>尚無訂購紀錄</p>'}</div>`;
+ if(context){context.font='700 13px -apple-system,BlinkMacSystemFont,"Noto Sans TC",sans-serif';minWidth=Math.ceil(Math.max(260,...visible.map(o=>context.measureText(/^MANUAL-/.test(o.number)?purchaseOrderCardChannel(o.channel)||'':purchaseOrderNumberLabel(o)).width+100)));}
+ return `<div class="purchaseOrderCards" style="--purchase-order-min:max(${minWidth}px,calc((100% - 36px)/4))">${purchaseTrackingCardGroups(visible).map(row=>{if(row.orders.length>1)return purchaseTrackingCardHTML(row);const o=row.orders[0];const channel=purchaseOrderCardChannel(o.channel),i=purchaseOrders.indexOf(o);const status=purchaseStatuses.find(s=>s[0]===purchaseDisplayStatus(o))||purchaseStatuses[0];const meta=[[['出貨單號',o.tracking],['重量',o.weight]].filter(([label,value])=>(!purchaseJapanChecking()||!['出貨單號','重量'].includes(label))&&value!==undefined&&value!==null&&String(value).trim()!=='').map(([label,value])=>`${label}：${esc(value)}${label==='重量'?' kg':''}`).join('　'),purchaseVisibleNote(o.note)?`備註：${esc(purchaseVisibleNote(o.note))}`:''].filter(Boolean).join(' ｜ ');return `<article data-purchase-number="${esc(o.number)}" class="purchaseOrderCard ${o.status==='砍單'?'isCancelled':''} ${purchaseOrderComplete(o)||o.items.length&&o.items.every(x=>Number(x.checkedAt)>0)?'isChecked':''}" ${purchaseClickChecking()?`role="button" tabindex="0" aria-label="確認訂單 ${esc(channel||o.number)}" aria-pressed="${o.items.every(x=>Number(x.checkedAt)>0)}" onclick="purchaseCheckOrderCard(event,${i})" onkeydown="purchaseCheckOrderCard(event,${i})"`: ''}><header><button class="purchaseBadge" style="background:${status[2]}" title="${status[0]}，點擊選擇狀態" aria-label="${status[0]}，點擊選擇狀態" onclick="purchaseOpenStatus(event,${i})" ${purchaseStatusPending.has(o.number)?'disabled':''}>${status[1]}</button>${purchaseOrderRegion(o)==='cn'?`<button type="button" class="purchaseQuickCopy" aria-label="複製出貨單號" title="複製出貨單號" onclick="purchaseCopyCardValue(${i},'tracking')">單</button><button type="button" class="purchaseQuickCopy" aria-label="複製人民幣金額" title="複製人民幣金額" onpointerenter="purchaseWarmRmbCard(${i})" onfocus="purchaseWarmRmbCard(${i})" onclick="purchaseCopyCardValue(${i},'amount')">$</button>`:''}<strong>${channel?`${esc(channel)}${purchaseOrderRegion(o)==='cn'||/^MANUAL-/.test(o.number)?'':' · '}`:''}${purchaseOrderRegion(o)==='cn'||/^MANUAL-/.test(o.number)?'':esc(purchaseOrderNumberLabel(o))}</strong><button class="purchaseEditButton" aria-label="編輯訂單" onclick="purchaseEditDialog(${i})" ${purchaseStatusPending.has(o.number)?'disabled':''}>＋</button></header><div class="purchaseCardSummary">${purchaseView==='arrived'?'':`<span class="purchaseOrderAmount">${purchaseCurrencyMark(purchaseOrderCurrency(o))}${money(purchaseSupplierTotal(o))}</span>`}${purchaseOrderRegion(o)!=='cn'&&o.contents?`<span class="purchaseContentsSummary">${esc(o.contents)}</span>`:''}</div><div class="purchaseOrderContents">${purchaseDisplayItems(o).map(x=>`<div class="purchaseOrderContent ${x.indexes.every(index=>Number(o.items[index].checkedAt)>0)?'isChecked':''}" ${purchaseClickChecking()?`role="button" tabindex="0" aria-label="確認 ${esc(purchaseOrderContentName(o,o.items[x.indexes[0]]))}" aria-pressed="${x.indexes.every(index=>Number(o.items[index].checkedAt)>0)}" onclick='event.stopPropagation();purchaseCheckOrderItems(${i},${JSON.stringify(x.indexes)})' onkeydown='if(event.target===this&&(event.key==="Enter"||event.key===" ")){event.preventDefault();event.stopPropagation();purchaseCheckOrderItems(${i},${JSON.stringify(x.indexes)});}'`: ''}><div class="purchaseOrderContentHeading"><strong data-purchase-item-index="${x.indexes[0]}">${esc(purchaseOrderContentName(o,o.items[x.indexes[0]]))}</strong>${!x.name?`<button type="button" class="btn light" onclick="event.stopPropagation();purchaseEditDialog(${i})">選擇名稱</button>`:''}<span>× ${x.quantity}</span></div></div>`).join('')}</div>${meta?`<footer class="purchaseOrderFooter">${meta}</footer>`:''}</article>`;}).join('')||'<p>尚無訂購紀錄</p>'}</div>`;
 }
 const purchaseStatusPending=new Set();
 let purchaseStatusMenu=null;
@@ -14363,8 +14814,8 @@ const purchaseSiteChannels={'chiikawamarket.jp':'ちいかわ官網','nagano-mar
 function purchaseChannelFromURL(value){try{return purchaseSiteChannels[new URL(value).hostname]||'';}catch(_){return '';}}
 function purchaseChannelList(region){
  const names=purchaseOrders.filter(order=>purchaseOrderRegion(order)===region).map(order=>String(order.channel||'').trim());
- if(region==='')names.push(...Object.values(purchaseSiteChannels),'ちいかわ官網','nagano官網','リララモード','Mogu本舖','ちいかわぽけっと');
- return `<datalist id="purchaseChannelSuggestions">${[...new Set(names.filter(Boolean))].map(name=>`<option value="${esc(name)}"></option>`).join('')}</datalist>`;
+ if(region==='')names.push(...Object.values(purchaseSiteChannels),'リララモード','ちいかわぽけっと');
+ return `<datalist id="purchaseChannelSuggestions">${[...new Set(names.map(purchaseOrderCardChannel).filter(Boolean))].map(name=>`<option value="${esc(name)}"></option>`).join('')}</datalist>`;
 }
 async function purchaseLoadChannels(dialog,region){
  if(!dialog||purchaseOrdersLoaded)return;
@@ -14392,7 +14843,7 @@ function purchaseCancelOrder(i){
 function purchaseNameSearch(candidates,query){
  const norm=value=>String(value||'').normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim();
  const words=norm(query).split(' ').filter(Boolean);
- return candidates.filter(candidate=>words.every(word=>norm([candidate.name,candidate.role,candidate.group,candidate.code,candidate.format,candidate.japaneseName].join(' ')).includes(word)));
+ return candidates.filter(candidate=>words.every(word=>norm([candidate.name,candidate.role,candidate.group,candidate.code,candidate.format,candidate.japaneseName,candidate.originalName].join(' ')).includes(word)));
 }
 // A purchase row stores the selected format in its name. Keep catalog lists
 // out of the order payload and preserve image positions (including duplicates).
@@ -14650,7 +15101,7 @@ async function purchaseEditDialog(i){
  const packingYear=packingParts?.year||new Intl.DateTimeFormat('en',{year:'numeric',timeZone:'Asia/Taipei'}).format(new Date());
  const packingDigits=packingParts?String(packingParts.month).padStart(2,'0')+String(packingParts.day).padStart(2,'0'):'';
  const orderDate=`<input name="date" inputmode="numeric" placeholder="月/日" value="${esc(purchaseDateLabel(o.date))}" data-year="${purchaseDateParts(o.date)?.year||new Date().getFullYear()}" required>`;
- const sourceField=`<label><span>${japan?'來　　源：':'來源：'}</span><input name="channel" aria-label="通路" placeholder="輸入通路" list="purchaseChannelSuggestions" value="${esc(o.channel||purchaseChannelFromURL(o.orderURL))}"></label>`;
+ const sourceField=`<label><span>${japan?'來　　源：':'來源：'}</span><input name="channel" aria-label="通路" placeholder="輸入通路" list="purchaseChannelSuggestions" value="${esc(purchaseOrderCardChannel(o.channel||purchaseChannelFromURL(o.orderURL)))}"></label>`;
  const orderFields=japan?`<div class="purchaseEditJapanRow">${sourceField}<label><span>訂單編號：</span><input value="${esc(orderNumber)}" readonly></label></div>
   <div class="purchaseEditJapanRow"><label><span>下單日期：</span>${orderDate}</label><label><span>打包日期：</span><input name="packingDate" type="text" inputmode="numeric" maxlength="4" placeholder="例如 1106" data-year="${packingYear}" data-original-packed-at="${esc(o.packedAt||'')}" value="${packingDigits}"></label></div>`
   :`<div class="purchaseEditSourceRow">${sourceField}<label class="purchaseEditDate"><span class="purchaseEditDateTitle">日期：</span>${orderDate}</label></div><span style="overflow-wrap:anywhere">訂單編號：${esc(orderNumber||'未填寫')}</span>`;
@@ -14671,8 +15122,9 @@ async function purchaseEditDialog(i){
   const matched=dialog.purchaseChinaEdit?{}:await api('purchaseMatch',{codes:JSON.stringify([...new Set(o.items.flatMap(codeKeys))]),items:JSON.stringify(o.items.map(({code,originalName,name,url})=>({code:launchSummarySku(code),originalName,name,url})))});
   if(document.getElementById('appDialog')!==dialog)return;
   dialog.querySelectorAll('.purchaseEditItem:not(.purchaseEditAdded)').forEach(row=>{
-   const indexes=JSON.parse(row.querySelector('.purchaseEditQuantity').dataset.indexes),item=o.items[indexes[0]],byCode=codeKeys(item).flatMap(code=>matched.matches?.[code]||[]);
-   const candidates=[...new Map((byCode.length?byCode:matched.itemMatches?.[indexes[0]]||[]).map(c=>[JSON.stringify(c),c])).values()];
+   const indexes=JSON.parse(row.querySelector('.purchaseEditQuantity').dataset.indexes),item=o.items[indexes[0]];
+   const byItem=matched.itemMatches?.[indexes[0]],matches=byItem?.length?byItem:codeKeys(item).flatMap(code=>matched.matches?.[code]||[]);
+   const candidates=[...new Map(matches.map(c=>[JSON.stringify(c),c])).values()];
    const select=row.querySelector('.purchaseEditChoice'),input=row.querySelector('.purchaseEditName');
    const recorded=!dialog.purchaseChinaEdit&&!item.name?purchaseRecordedName(item,purchaseOrders.flatMap(order=>order.items)):null;
    if(recorded&&input.value===input.defaultValue){input.value=purchaseEditProductName(recorded);row.purchaseCandidate=recorded;}
@@ -15134,7 +15586,7 @@ async function purchaseImport(sharedPage=null){if(purchaseBusy)return;try{purcha
  if(munyu)purchaseDraft=null;
  purchaseMessage=sharedPage?'正在讀取官網訂單…':'M4 正在讀取官網訂單…';renderPurchase();const page=sharedPage||await purchaseFetchURL(url);
  if(munyu&&!page.order?.items?.length)throw Error('未能讀取むにゅぐるみ訂單明細');
- if(page.invalidAmounts)throw new Error('有商品金額無法辨識，請確認官網訂單內容');const draft=page.order?{...page.order,items:page.order.items.map(x=>({...x,name:'',candidates:[],choice:''}))}:parsePurchaseText(page.text);if(page.missingCodes)throw new Error('有商品未顯示貨號，無法完整比對，請改用手動登記');if(new URL(url).hostname==='nagano-market.jp')draft.items.forEach(x=>{x.code=String(x.code||'').normalize('NFKC').replace(/\D/g,'');});draft.items.forEach(x=>{x.originalName=String(x.originalName||'').split(/\r?\n/).map(v=>v.trim()).find(Boolean)||'';});draft.tracking=page.tracking||((String(page.text||'').normalize('NFKC').match(/(?:ヤマト運輸|Yamato(?:\s*\(JA\))?|佐川急便|日本郵便|追跡番号|送り状番号|お問い合わせ番号)\s*[:：#]?\s*([0-9][0-9 -]{8,24})/i)||[])[1]||'').replace(/\D/g,'');draft.region=region;draft.channel=purchaseChannelFromURL(url)||site.channel;draft.orderURL=url;draft.status=page.state==='発送済'?'已出貨':page.state==='未発送'?'未出貨':'';draft.number=purchaseNumericOrderNumber(draft.number);if(page.number&&draft.number!==purchaseNumericOrderNumber(page.number))throw new Error('訂單編號辨識不一致，請確認官網頁面');purchaseMessage='正在檢查訂單…';renderPurchase();const existing=await api('purchaseOrders');purchaseOrders=existing.orders||[];purchaseSyncSharedNames();purchaseOrdersLoaded=true;if(draft.number&&(purchaseRegistrationQueue.has(draft.number.trim())||purchaseOrders.some(o=>o.number===draft.number.trim()))){purchaseDraft=null;purchaseMessage='已經登記過';return;}purchaseMessage='正在比對商品…';const r=await api('purchaseMatch',{codes:JSON.stringify([...new Set(draft.items.map(x=>x.code))]),items:JSON.stringify(draft.items.map(({code,originalName,name,url})=>({code,originalName,name,url})))});draft.items.forEach((x,index)=>{x.candidates=r.itemMatches?.[index]||r.matches[x.code]||[];const recorded=purchaseRecordedName(x,purchaseOrders.flatMap(o=>o.items));if(recorded){x.candidates.unshift({...recorded,source:'訂購記錄'});Object.assign(x,recorded);x.choice='0';}else if(x.candidates.length===1){x.choice='0';Object.assign(x,x.candidates[0]);}});if(munyu&&purchaseOrderURL.trim()!==url)return;
+ if(page.invalidAmounts)throw new Error('有商品金額無法辨識，請確認官網訂單內容');const draft=page.order?{...page.order,items:page.order.items.map(x=>({...x,name:'',candidates:[],choice:''}))}:parsePurchaseText(page.text);if(page.missingCodes)throw new Error('有商品未顯示貨號，無法完整比對，請改用手動登記');if(new URL(url).hostname==='nagano-market.jp')draft.items.forEach(x=>{x.code=String(x.code||'').normalize('NFKC').replace(/\D/g,'');});draft.items.forEach(x=>{x.originalName=String(x.originalName||'').split(/\r?\n/).map(v=>v.trim()).find(Boolean)||'';});draft.tracking=page.tracking||((String(page.text||'').normalize('NFKC').match(/(?:ヤマト運輸|Yamato(?:\s*\(JA\))?|佐川急便|日本郵便|追跡番号|送り状番号|お問い合わせ番号)\s*[:：#]?\s*([0-9][0-9 -]{8,24})/i)||[])[1]||'').replace(/\D/g,'');draft.region=region;draft.channel=purchaseChannelFromURL(url)||site.channel;draft.orderURL=url;draft.status=page.state==='発送済'?'已出貨':page.state==='未発送'?'未出貨':'';draft.number=purchaseNumericOrderNumber(draft.number);if(page.number&&draft.number!==purchaseNumericOrderNumber(page.number))throw new Error('訂單編號辨識不一致，請確認官網頁面');purchaseMessage='正在檢查訂單…';renderPurchase();const existing=await api('purchaseOrders');purchaseOrders=existing.orders||[];purchaseSyncSharedNames();purchaseOrdersLoaded=true;if(draft.number&&(purchaseRegistrationQueue.has(draft.number.trim())||purchaseOrders.some(o=>o.number===draft.number.trim()))){purchaseDraft=null;purchaseMessage='已經登記過';return;}purchaseMessage='正在比對商品…';const r=await api('purchaseMatch',{codes:JSON.stringify([...new Set(draft.items.map(x=>x.code))]),items:JSON.stringify(draft.items.map(({code,originalName,name,url})=>({code,originalName,name,url})))});draft.items.forEach((x,index)=>{x.candidates=r.itemMatches?.[index]||r.matches[x.code]||[];const recorded=purchaseRecordedName(x,purchaseOrders.flatMap(o=>o.items));if(recorded){x.candidates.unshift({...recorded,source:'訂購記錄'});Object.assign(x,recorded);x.choice='0';}else if(x.candidates.length===1){x.choice='0';Object.assign(x,x.candidates[0],{originalName:x.originalName});}});if(munyu&&purchaseOrderURL.trim()!==url)return;
  try{await purchasePrepareDraftFormats(draft);}catch(_){/* Keep existing imports usable when catalog loading fails. */}
  if(munyu&&purchaseOrderURL.trim()!==url)return;
  purchaseDraft=draft;purchaseMessage=`已辨識 ${draft.items.length} 項。${draft.region==='jp'?'':'多個對應請選擇資料。'}`;
@@ -21101,8 +21553,8 @@ const backendPushDefaults=Object.freeze({"runtimeSupabaseURL":"https://jiwu-mac-
 // Use the existing second route to the same M4 only for automatic reads.
 // A Symbol never enters the JSON body. Foreground reads and writes keep their transport.
 const backendAutoRoute=Symbol('jiwu-auto-read');
-const backendAutoURL='https://jiwu-api.eu1.netbird.services/functions/v1/jiwu-admin-test';
-const backendPushRefreshInterval=location.hostname==='jiwusales.github.io'?30000:0;
+const backendAutoURL=lanBackend?API_URL:'https://jiwu-api.eu1.netbird.services/functions/v1/jiwu-admin-test';
+const backendPushRefreshInterval=lanBackend||location.hostname==='jiwusales.github.io'?30000:0;
 const backendRelayDue=new Map(),backendReadBackoff=new Map(),backendReadRetry=new Map();
 const backendAutoActions=new Set(['backendSync','online','inventory','purchaseOrders','ship','storeSales','storeCart','launchAuxSheet','launchGet','launchList','purchaseMatch','helperSnapshot','launchPriceHistory','paymentCardStatus']);
 async function backendAutoRead(action,params={}){
@@ -21147,6 +21599,14 @@ function backendPushSchedule(){
  if(backendPushTimer!==null)return;
  const delay=Math.max(100,backendPushNextRevisionAt-performance.now());
  backendPushTimer=setTimeout(()=>{backendPushTimer=null;void backendSyncPoll();},delay);
+}
+// A change that could not be read stays pending. Retry it with growing pauses,
+// never when there is nothing pending. Hidden or signed-out pages stop here.
+let backendSyncRetryTimer=null,backendSyncRetryCount=0;
+function backendSyncRetryLater(){
+ if(!backendPushRefreshInterval||backendSyncRetryTimer!==null)return;
+ const delay=Math.min(backendPushRefreshInterval,4000*2**Math.min(backendSyncRetryCount++,3));
+ backendSyncRetryTimer=setTimeout(()=>{backendSyncRetryTimer=null;void backendSyncPoll();},delay);
 }
 function backendPushResumePending(){
  storeCartPushResume();
@@ -21197,12 +21657,13 @@ async function backendSyncPoll(){
   }
   const page=document.body.dataset.page;
   if(backendSyncDirty.has(page)){const revision=backendSyncRevision;if(await backendSyncRefreshCurrent(page,false,orderUpdate)){if(authAtStart===authToken&&signalAtStart===backendPushSignalVersion&&revision===backendSyncRevision)backendSyncDirty.delete(page);backendSyncLastRead.set(page,Date.now());}}
+  backendSyncRetryCount=0;
  }catch(error){
   // Only a deferred fallback gets a timer. No periodic refresh or idle retry loop.
   if(error?.syncRetryAt&&authAtStart===authToken&&signalAtStart===backendPushSignalVersion&&appStarted){
    backendPushNextRevisionAt=error.syncRetryAt;
    backendPushSchedule();
-  }
+  }else if(authAtStart===authToken&&authToken&&appStarted&&(!error?.status||error.invalidJSON||error.status===408||error.status===429||error.status>=500))backendSyncRetryLater();
  }
  finally{backendSyncRunning=false;if(signalAtStart!==backendPushSignalVersion&&backendSyncNeedsRevision)backendPushSchedule();}
 }
@@ -21214,9 +21675,19 @@ async function checkGithubInventoryRevision(){
  catch(_){/* The next check or push notification can retry. */}
  finally{inventoryRevisionCheckRunning=false;}
 }
+// A missed push leaves no trace, so compare revisions on every synced page too.
+async function backendSyncWatch(){
+ const page=document.body.dataset.page;
+ if(!backendPushRefreshInterval||!authToken||!appStarted||document.hidden||!navigator.onLine||backendSyncRunning)return;
+ // Pending work may use the second route again. backendRelayDue still limits it.
+ if(backendSyncNeedsRevision||backendSyncDirty.has(page)){backendReadRetry.clear();await backendSyncPoll();return;}
+ if(page==='inventory'){await checkGithubInventoryRevision();return;}
+ if(!backendSyncPages.includes(page)||!backendSyncCanApply(page))return;
+ backendSyncNeedsRevision=true;await backendSyncPoll();
+}
 function backendSyncStart(){
  if(backendSyncTimer){clearInterval(backendSyncTimer);backendSyncTimer=null;}
- if(backendPushRefreshInterval)backendSyncTimer=setInterval(()=>void checkGithubInventoryRevision(),backendPushRefreshInterval);
+ if(backendPushRefreshInterval)backendSyncTimer=setInterval(()=>void backendSyncWatch(),backendPushRefreshInterval);
  backendPushWake();
 }
 document.addEventListener('compositionstart',()=>backendSyncComposing=true);
@@ -21288,6 +21759,7 @@ function startApp(initialTab){
 if(appStarted)return;
 appStarted=true;
 document.body.classList.add('isAuthenticated');
+if(new URL(location.href).searchParams.get('jiwuRobot')==='1'&&window.jiwuMountLaunchRobot?.())return;
 detectSalesperson();
 const explicitRefresh=new URL(location.href).searchParams.get('jiwuRefreshTab');
 if(initialTab==='store'&&backendSwitchPages.includes(explicitRefresh)&&explicitRefresh!=='store')initialTab='';
