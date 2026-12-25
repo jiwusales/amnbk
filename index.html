@@ -5213,29 +5213,420 @@ function launchMergeProductMasterValues(target,baseline,actual){
  }
  return target;
 }
-function launchRebaseQueuedSave(target,baseline,actual){
- if(!baseline||!actual||target.id!==baseline.id||target.id!==actual.id)return target;
- const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
- const merge=(local,before,remote)=>{
-  if(same(local,before))return structuredClone(remote);
-  if(!local||typeof local!=='object'||Array.isArray(local))return structuredClone(local);
-  const result={...remote};
-  for(const key of new Set([...Object.keys(before||{}),...Object.keys(local)])){
-   if(!Object.hasOwn(local,key)){if(Object.hasOwn(before||{},key))delete result[key];continue;}
-   result[key]=merge(local[key],before?.[key],remote?.[key]);
+// launch-merge-core:start
+// One set of merge rules for the editor and the server. Everything two people
+// did is kept; only one field holding two different values becomes a question.
+function launchMergeCore(mine, base, theirs, options = {}) {
+  const choices = options.choices || {}, prior = options.prior || null, conflicts = [], heldBase = [];
+  const own = (o, k) => !!o && Object.prototype.hasOwnProperty.call(o, k);
+  const live = new Set(['stockOut', 'sizeStockOut', 'stockQuantity', 'preorderQuantity', 'paused', 'availabilityStatus', 'productMasterId', 'productMasterBase', 'availabilityMonitor', 'availabilitySummary']);
+  // Values the page works out by itself. They follow the field they belong to and are never asked about.
+  const derived = new Set(['salePriceSource', 'salePricePending', 'catalogCover', 'panel']);
+  const stable = v => Array.isArray(v) ? v.map(stable) : v && typeof v === 'object'
+    ? Object.fromEntries(Object.keys(v).filter(k => !live.has(k)).sort().map(k => [k, stable(v[k])])) : v;
+  const text = v => JSON.stringify(stable(v)), equal = (a, b) => text(a) === text(b);
+  const copy = v => v === undefined ? undefined : JSON.parse(JSON.stringify(v));
+  const put = (target, source, key) => { if (own(source, key)) target[key] = copy(source[key]); else delete target[key]; };
+  const labels = {name:'名稱', canvasTitle:'畫布標題', adName:'廣告名', adTitle:'廣告標題', image:'首圖', imageX:'首圖位置', imageY:'首圖位置', imageScale:'首圖大小', images:'圖片', mainColor:'主色', shipDate:'出荷日期', closeDate:'收單日期', closeTime:'收單時間', openDate:'開團日期', openTime:'開賣時間', domesticShipping:'境內運', secondShipping:'二補運費', noFreeShipping:'免運設定', needsSecondPayment:'二補設定', noGuarantee:'保證設定', footer:'底部文字', storefrontNote:'前端備註', tags:'標籤', shortUrl:'短網址', websiteUrl:'官網網址', publishToPrize:'景品', odmMadeToOrder:'ODM', cardColumns:'卡片欄數', ads:'廣告', panels:'畫布排版', role:'角色', url:'商品網址', code:'貨號', original:'原價', price:'售價', size:'尺寸', format:'格式', japaneseName:'日文名', kind:'種類', note:'商品備註', apparelOptions:'服飾選項', visible:'顯示設定', showCost:'原價顯示設定', scale:'卡片比例', isDraft:'商品上架狀態'};
+  // Two different values in one place. Returns 'mine' or 'theirs'.
+  const ask = (path, key, where, values, hold, sentValue) => {
+    // While a save was on its way, whatever we sent ourselves is not another person's change.
+    if (prior && sentValue !== undefined && !equal(sentValue.before, sentValue.sent)) return 'mine';
+    if (choices[path] === 'mine' || choices[path] === 'theirs') return choices[path];
+    conflicts.push({path, key, label:labels[key] || key, ...where, mine:copy(values[0]), base:copy(values[1]), theirs:copy(values[2])});
+    heldBase.push(hold);
+    return 'mine';
+  };
+  const strings = v => Array.isArray(v) && v.every(x => typeof x === 'string' && x) && new Set(v).size === v.length;
+
+  // Merge two ordered sets of unique keys: both sides' additions, removals and moves.
+  const mergeKeys = (m, b, t, keep = () => false) => {
+    const inB = new Set(b), inM = new Set(m), inT = new Set(t);
+    const alive = k => inB.has(k) ? (inM.has(k) && inT.has(k)) || keep(k) : inM.has(k) || inT.has(k);
+    const shared = list => list.filter(k => inB.has(k) && inM.has(k) && inT.has(k));
+    const mineMoved = shared(m).join('\u0000') !== shared(b).join('\u0000');
+    const [lead, rest] = mineMoved ? [m, t] : [t, m];
+    const result = lead.filter(alive);
+    for (const list of [rest, b]) list.forEach((k, i) => {
+      if (!alive(k) || result.includes(k)) return;
+      let at = -1;
+      for (let j = i - 1; j >= 0 && at < 0; j--) at = result.indexOf(list[j]);
+      // Two people adding at the same spot: whoever saved first stays first.
+      if (at >= 0) while (at + 1 < result.length && !list.includes(result[at + 1])) at++;
+      else if (i) at = result.length - 1;
+      result.splice(at + 1, 0, k);
+    });
+    return result;
+  };
+
+  // Both replaced the same entry, each with something else: that is one place with two values.
+  const clash = (m, b, t) => b.some(k => !m.includes(k) && !t.includes(k)) && m.some(k => !b.includes(k) && !t.includes(k)) && t.some(k => !b.includes(k) && !m.includes(k));
+  // Both put the same pictures in a different order.
+  const reordered = (m, b, t) => { const row = (x, y) => x.filter(k => b.includes(k) && y.includes(k)).join('\u0000'), was = b.filter(k => m.includes(k) && t.includes(k)).join('\u0000'); return row(m, t) !== was && row(t, m) !== was && row(m, t) !== row(t, m); };
+
+  // The existing photo-tool rules: a cutout replaces its original in place.
+  const mergeCutouts = (before, edited, saved) => {
+    const a = before.images, b = edited.images, c = saved.images;
+    if (![a, b, c].every(strings) || a.length !== b.length || a.length !== c.length) return;
+    const slots = new Map(a.map((url, i) => [url, i]));
+    const cutout = url => /^https:\/\/raw\.githubusercontent\.com\/jiwusales\/imgh\/main\/images\/jwimg_\d{8}_\d{6}_[0-9a-f]{40}\.png$/.test(url);
+    const replaced = list => list.every((url, i) => url === a[i] || (!slots.has(url) && cutout(url)));
+    if (!replaced(b)) return;
+    if (c.every(url => slots.has(url))) {
+      const changed = b.filter((url, i) => url !== a[i]);
+      if (changed.length > 1) {
+        const links = Object.entries(edited.apparelOptions?.colorPresentation || {});
+        const matches = (url, original) => links.some(([color, link]) => {
+          if (link?.image !== url) return false;
+          if (link.sourceImage === original) return true;
+          const rows = before.apparelOptions?.variants;
+          if (!Array.isArray(rows)) return false;
+          const covers = rows.filter(row => row?.color === color).map(row => before.apparelOptions.colorPresentation?.[color]?.image || row.images?.[0] || row.image);
+          return covers.length && covers.every(cover => cover === original);
+        });
+        if (b.some((url, i) => url !== a[i] && !matches(url, a[i]))) return;
+      }
+      return c.map(url => b[slots.get(url)]);
+    }
+    if (!replaced(c) || a.some((url, i) => b[i] !== url && c[i] !== url && b[i] !== c[i])) return;
+    const result = a.map((url, i) => b[i] === url ? c[i] : b[i]);
+    if (strings(result)) return result;
+  };
+
+  // Clothing options: merge by key, colour and variant. Undefined means "cannot be combined safely".
+  const NO = {};
+  const mergeDeep = (m, b, t) => {
+    if (equal(m, b)) return copy(t);
+    if (equal(t, b) || equal(m, t)) return copy(m);
+    if ([m, b, t].every(strings)) return clash(m, b, t) || reordered(m, b, t) ? NO : mergeKeys(m, b, t);
+    if ([m, b, t].every(Array.isArray)) {
+      const ids = [m, b, t].map(list => list.map(x => x && typeof x === 'object' ? String(x.variantId || '') : ''));
+      if (!ids.every(strings)) return NO;
+      const maps = [m, b, t].map((list, i) => new Map(list.map((x, n) => [ids[i][n], x]))), out = [];
+      const edited = k => maps[1].has(k) && (maps[0].has(k) ? !maps[2].has(k) && !equal(maps[0].get(k), maps[1].get(k)) : maps[2].has(k) && !equal(maps[2].get(k), maps[1].get(k)));
+      if (ids[1].some(edited)) return NO;
+      for (const k of mergeKeys(...ids)) {
+        const row = maps[0].has(k) && maps[2].has(k) ? (maps[1].has(k) ? mergeDeep(maps[0].get(k), maps[1].get(k), maps[2].get(k)) : equal(maps[0].get(k), maps[2].get(k)) ? maps[0].get(k) : NO) : maps[0].get(k) || maps[2].get(k);
+        if (row === NO) return NO;
+        out.push(copy(row));
+      }
+      return out;
+    }
+    if ([m, b, t].every(v => v && typeof v === 'object' && !Array.isArray(v))) {
+      const out = {};
+      for (const k of new Set([...Object.keys(t), ...Object.keys(m)])) {
+        if (!own(m, k) && !own(b, k)) { out[k] = copy(t[k]); continue; }
+        if (!own(t, k) && !own(b, k)) { out[k] = copy(m[k]); continue; }
+        if (!own(m, k)) { if (!equal(t[k], b[k])) return NO; continue; }
+        if (!own(t, k)) { if (!equal(m[k], b[k])) return NO; continue; }
+        const value = mergeDeep(m[k], b[k], t[k]);
+        if (value === NO) return NO;
+        out[k] = value;
+      }
+      return out;
+    }
+    return NO;
+  };
+
+  // Merge one record field by field.
+  const mergeFields = (out, m, b, t, {path, where, skip = () => false, special = () => undefined, hold, sent}) => {
+    const later = [];
+    for (const key of new Set([...Object.keys(b), ...Object.keys(m)])) {
+      if (key === 'id' || live.has(key) || skip(key)) continue;
+      if (equal(m[key], b[key]) && own(m, key) === own(b, key)) continue;
+      if (equal(t[key], b[key]) || equal(t[key], m[key])) { put(out, m, key); continue; }
+      const combined = special(key);
+      if (combined !== undefined) { out[key] = combined; continue; }
+      if (strings(m[key]) && strings(b[key]) && strings(t[key]) && !clash(m[key], b[key], t[key]) && !(key === 'images' && (reordered(m[key], b[key], t[key]) || m.url !== b.url || t.url !== b.url))) { out[key] = mergeKeys(m[key], b[key], t[key]); continue; }
+      if (derived.has(key)) { later.push(key); continue; }
+      if (key === 'apparelOptions') { const value = mergeDeep(m[key], b[key], t[key]); if (value !== NO) { out[key] = value; continue; } }
+      if (ask(path + key, key, where, [m[key], b[key], t[key]], {...hold, key}, sent && {before:sent.before?.[key], sent:b[key]}) === 'mine') put(out, m, key);
+      else put(out, t, key);
+    }
+    // A worked-out value follows the price that was kept.
+    for (const key of later) put(out, key === 'catalogCover' || equal(out.price, m.price) ? m : t, key);
+  };
+
+  // ---- Canvases have no ID of their own. Match them by picture, products and place.
+  const list = g => Array.isArray(g.panels) ? g.panels.map(p => p && typeof p === 'object' ? p : {}) : [];
+  const match = (from, to) => {
+    const pairs = [];
+    from.forEach((p, i) => to.forEach((q, j) => {
+      const a = new Set(p.productIds || []), b = new Set(q.productIds || []), both = [...a].filter(x => b.has(x)).length;
+      const score = (equal(p, q) ? 10 : 0) + (p.image && p.image === q.image ? 4 : 0) + (a.size + b.size ? 4 * both / (a.size + b.size - both) : 0) + (p.adTitle && p.adTitle === q.adTitle ? 1 : 0) + (i === j ? .5 : 0);
+      if (score > 0) pairs.push([score, i, j]);
+    }));
+    const map = new Map(), used = new Set();
+    pairs.sort((x, y) => y[0] - x[0] || x[1] - y[1] || x[2] - y[2]).forEach(([, i, j]) => { if (!map.has(i) && !used.has(j)) { map.set(i, j); used.add(j); } });
+    return map;
+  };
+  const P = {m:list(mine), b:list(base), t:list(theirs)}, ads = g => Array.isArray(g.ads) ? g.ads : [];
+  const names = {b:P.b.map((_, i) => 'b' + i)};
+  for (const side of ['m', 't']) {
+    const map = match(P.b, P[side]);
+    names[side] = P[side].map((_, j) => { for (const [i, k] of map) if (k === j) return 'b' + i; return side + j; });
   }
-  return result;
- };
- const next=merge(target,baseline,actual);
- if(!same(target.items,baseline.items)&&Array.isArray(target.items)){
-  const old=new Map((baseline.items||[]).map(item=>[item.id,item])),saved=new Map((actual.items||[]).map(item=>[item.id,item])),local=new Map(target.items.map(item=>[item.id,item]));
-  const ids=items=>(items||[]).map(item=>item.id),localStructure=!same(ids(target.items),ids(baseline.items)),remoteStructure=!same(ids(actual.items),ids(baseline.items));
-  if(localStructure&&remoteStructure&&!same(ids(target.items),ids(actual.items)))throw Error('商品清單或排序已被更新，本次修改仍保留，請重新載入確認');
-  for(const item of target.items)if(old.has(item.id)&&!saved.has(item.id)&&!same(item,old.get(item.id)))throw Error('商品已被移除，本次修改仍保留，請重新載入確認');
-  const order=localStructure?target.items:actual.items;
-  next.items=order.map(item=>old.has(item.id)&&saved.has(item.id)&&local.has(item.id)?merge(local.get(item.id),old.get(item.id),saved.get(item.id)):structuredClone(item));
+  // The same new canvas on both sides (already merged once) is one canvas.
+  names.m.forEach((k, i) => { if (k[0] !== 'm') return; const j = P.t.findIndex((q, n) => names.t[n][0] === 't' && equal(q, P.m[i])); if (j >= 0) names.m[i] = names.t[j]; });
+  const panelOf = (side, key) => { const i = names[side].indexOf(key); return i < 0 ? undefined : {...P[side][i], __ad:ads({m:mine, b:base, t:theirs}[side])[i]}; };
+  const sentPanels = prior ? list(prior) : null;
+  const panelWhere = key => ({panel:Math.max(0, names.t.indexOf(key) >= 0 ? names.t.indexOf(key) : names.m.indexOf(key) >= 0 ? names.m.indexOf(key) : names.b.indexOf(key))});
+  const removed = (m, b, t, path, where, hold, sentSame) => {
+    // One side removed it. Untouched on the other side: gone. Edited there: ask.
+    const kept = m || t;
+    if (equal(kept, b)) return null;
+    const answer = ask(path, 'removed', {...where, removed:m ? 'theirs' : 'mine'}, [m && copy(m), copy(b), t && copy(t)], hold, sentSame);
+    return (answer === 'mine' ? m : t) || null;
+  };
+  const panels = new Map(), panelKeys = [...new Set([...names.b, ...names.t, ...names.m])];
+  for (const key of panelKeys) {
+    const m = panelOf('m', key), b = panelOf('b', key), t = panelOf('t', key), hold = {type:'panel', at:names.t.indexOf(key), from:names.b.indexOf(key)};
+    if (!b) { panels.set(key, copy(m || t)); continue; }
+    if (!m && !t) continue;
+    if (!m || !t) {
+      // Moving products between canvases touches the list only; that is no reason to ask.
+      const bare = p => p && {...p, productIds:undefined, showSmallPrintIds:undefined, __ad:undefined};
+      const kept = equal(bare(m || t), bare(b)) ? null : removed(m, b, t, 'panel/' + key + '/removed', panelWhere(key), {...hold, removed:true}, prior && {before:0, sent:1});
+      if (kept) panels.set(key, copy(kept));
+      continue;
+    }
+    const out = copy(t);
+    mergeFields(out, m, b, t, {path:'panel/' + key + '/', where:panelWhere(key), hold,
+      sent:prior && {before:sentPanels[names.b.indexOf(key)]},
+      special:k => k === '__ad' ? copy(equal(m.adTitle, b.adTitle) ? t.__ad : m.__ad) || null
+        : ['productIds', 'showSmallPrintIds'].includes(k) ? mergeKeys(...[m, b, t].map(p => [...new Set(Array.isArray(p[k]) ? p[k] : [])]))
+        : ['imageX', 'imageY', 'imageScale'].includes(k) ? copy(m[k]) : undefined});
+    panels.set(key, out);
+  }
+  const panelOrder = mergeKeys(names.m, names.b, names.t, k => panels.has(k)).filter(k => panels.has(k));
+  const panelsTouched = !equal(P.m, P.b) || !equal(ads(mine), ads(base));
+
+  // ---- Products
+  for (const g of [base, mine, theirs]) {
+    const ids = Array.isArray(g.items) ? g.items.map(x => x && typeof x.id === 'string' ? x.id : '') : [''];
+    if (ids.some(x => !x) || new Set(ids).size !== ids.length) throw Error('商品識別碼重複或無效，請重新載入確認；本次修改仍保留');
+  }
+  const items = {m:new Map(mine.items.map(x => [x.id, x])), b:new Map(base.items.map(x => [x.id, x])), t:new Map(theirs.items.map(x => [x.id, x]))};
+  const sentItems = prior ? new Map((prior.items || []).map(x => [x.id, x])) : null;
+  // The answer to my own save may tidy up what I sent; only a field I did not touch shows another person.
+  const changedByOther = (id, sent, answer) => { const old = sentItems.get(id); return !!old && !!answer && Object.keys({...sent, ...answer}).some(k => !equal(answer[k], sent[k]) && equal(old[k], sent[k])); };
+  // Which canvas a product sits on is stored as a number; compare the canvas itself instead.
+  const seat = (side, item) => names[side][Number(item.panel || 0)] || null;
+  const merged = new Map(), kept = new Set();
+  for (const id of new Set([...items.b.keys(), ...items.t.keys(), ...items.m.keys()])) {
+    const m = items.m.get(id), b = items.b.get(id), t = items.t.get(id), one = t || m || b, where = {itemId:id, itemName:String(one.name || b?.name || ''), itemRole:String(one.role || '')};
+    const seats = {m:m && seat('m', m), b:b && seat('b', b), t:t && seat('t', t)};
+    const finish = (item, key) => { const i = panelOrder.indexOf(key); if (own(item, 'panel')) item.panel = i >= 0 ? i : 0; merged.set(id, item); };
+    if (!b) {
+      if (m && t) { const out = copy(t); mergeFields(out, m, t, t, {path:'item/' + id + '/', where, hold:{type:'item', id}}); finish(out, seats.m); }
+      else finish(copy(m || t), m ? seats.m : seats.t);
+      continue;
+    }
+    if (!m && !t) continue;
+    if (!m || !t) {
+      const bare = x => x && {...x, panel:undefined};
+      const keep = equal(bare(m || t), bare(b)) ? null : removed(m, b, t, 'item/' + id + '/removed', where, {type:'item', id, removed:true}, prior && {before:0, sent:changedByOther(id, b, t) ? 0 : 1});
+      if (keep) { kept.add(id); finish(copy(keep), m ? seats.m : seats.t); }
+      continue;
+    }
+    const out = copy(t);
+    // The business layer does not send master references; keep the editor's until the save answers.
+    for (const key of ['productMasterId', 'productMasterBase']) if (!own(t, key) && own(m, key)) out[key] = copy(m[key]);
+    mergeFields(out, m, b, t, {path:'item/' + id + '/', where, hold:{type:'item', id}, skip:key => key === 'panel', sent:prior && {before:sentItems.get(id)}, special:key => {
+      if (b.url === m.url && b.url === t.url && key === 'images') return mergeCutouts(b, m, t);
+      if (key !== 'salePriceVariantSources') return;
+      const map = {...(t[key] || {})};
+      for (const k of new Set([...Object.keys(b[key] || {}), ...Object.keys(m[key] || {})])) if (!equal(m[key]?.[k] ?? null, b[key]?.[k] ?? null)) map[k] = copy(m[key]?.[k] ?? null);
+      return map;
+    }});
+    finish(out, seats.m !== seats.b && panels.has(seats.m) ? seats.m : panels.has(seats.t) ? seats.t : seats.m);
+  }
+  const order = mergeKeys([...items.m.keys()], [...items.b.keys()], [...items.t.keys()], id => kept.has(id)).filter(id => merged.has(id));
+
+  // ---- The group itself
+  const group = {...copy(theirs)};
+  const fields = ['name', 'canvasTitle', 'adName', 'images', 'mainColor', 'shipDate', 'closeDate', 'closeTime', 'openDate', 'openTime', 'domesticShipping', 'secondShipping', 'noFreeShipping', 'needsSecondPayment', 'noGuarantee', 'footer', 'storefrontNote', 'tags', 'shortUrl', 'websiteUrl', 'publishToPrize', 'odmMadeToOrder', 'cardColumns'];
+  const covers = g => list(g).map(p => p.image || '').filter(Boolean), drawn = panelsTouched || panelOrder.some((k, i) => k !== names.t[i]) || panelOrder.length !== names.t.length;
+  const firstTitle = g => String(list(g)[0]?.adTitle || '');
+  const ordered = panelOrder.map(k => panels.get(k));
+  const pick = Object.fromEntries(fields.map(k => [k, 1]));
+  const side = g => Object.fromEntries(Object.entries(g).filter(([k]) => pick[k]));
+  const B = side(base), M = side(mine), T = side(theirs);
+  for (const key of ['publishToPrize', 'closeTime', 'odmMadeToOrder']) if (M[key] === undefined) { delete M[key]; if (own(B, key)) M[key] = B[key]; }
+  mergeFields(group, M, B, T, {path:'group/', where:{}, hold:{type:'group'}, sent:prior && {before:prior}, special:key => {
+    if (key === 'images' && ordered.length && equal(base.images || [], covers(base))) return ordered.map(p => p.image || '').filter(Boolean);
+    if (key === 'canvasTitle' && ordered.length && (String(mine.canvasTitle || '') === firstTitle(mine) || String(theirs.canvasTitle || '') === firstTitle(theirs))) return String(ordered[0].adTitle || '');
+    if (key === 'adName') return String(group.canvasTitle || group.name || '');
+    if (key === 'mainColor' && ordered[0]?.mainColor) return ordered[0].mainColor;
+  }});
+  if (drawn && Array.isArray(theirs.panels) && ordered.length) {
+    const wantAds = ads(mine).length || ads(theirs).length, width = Math.max(ads(mine).length - P.m.length, ads(theirs).length - P.t.length, 0);
+    const ids = new Set(order), knew = new Set([...items.b.keys(), ...items.m.keys(), ...items.t.keys()]);
+    if (wantAds) group.ads = ordered.map(p => p.__ad || {name:p.adTitle || group.name || '', image:''}).concat(ads(theirs).slice(P.t.length, P.t.length + width));
+    group.panels = ordered.map(({__ad, ...p}) => {
+      for (const key of ['productIds', 'showSmallPrintIds']) if (Array.isArray(p[key])) p[key] = p[key].filter(id => ids.has(id) || !knew.has(id));
+      return p;
+    });
+    if (equal(theirs.images || [], covers(theirs))) group.images = covers(group);
+  }
+  group.items = order.map(id => merged.get(id));
+
+  // Until a question is answered, the next merge starts from the other person's
+  // version with only the undecided fields put back, so the same question comes up again.
+  let nextBase = null;
+  if (conflicts.length) {
+    nextBase = copy(theirs);
+    for (const h of heldBase) {
+      if (h.type === 'group') put(nextBase, base, h.key);
+      else if (h.type === 'item') {
+        const from = items.b.get(h.id), at = nextBase.items.findIndex(x => x.id === h.id);
+        if (h.removed) { if (at >= 0) nextBase.items[at] = copy(from); else nextBase.items.splice(Math.max(0, base.items.findIndex(x => x.id === h.id)), 0, copy(from)); }
+        else if (at >= 0) for (const key of h.key === 'images' ? ['images', 'url'] : [h.key]) put(nextBase.items[at], from || {}, key);
+      } else {
+        if (h.removed) { if (h.at >= 0) nextBase.panels[h.at] = copy(P.b[h.from]); else nextBase.panels.splice(h.from, 0, copy(P.b[h.from])); }
+        else if (h.at >= 0) put(nextBase.panels[h.at], P.b[h.from], h.key);
+      }
+    }
+  }
+  return {group, conflicts, nextBase, panelMap:names.m.map(k => panelOrder.indexOf(k))};
+}
+// launch-merge-core:end
+// launch-two-editors:start
+// Another person's saved changes join this editor while it still holds unsaved ones.
+// Keyed by the editor object, so discarding or reopening a group drops its questions too.
+const launchMergeHolds=new WeakMap();
+let launchMergeWaiting=null;
+function launchMergeNormal(group){
+ const copy=structuredClone(group);launchPreserveEmptyPanels(copy);launchNormalizeGroupURLs(copy);
+ if(copy.items?.some(p=>p.catalogCover?.family||(!p.apparelOptions&&p.japaneseName&&p.url?.includes("odm-shop.talking.design"))))launchPrepareCatalogCovers(copy);
+ return copy;
+}
+function launchMergeBase(group){return launchMergeHolds.get(group)?.base||launchExactEditorBase(group.id,group.revision);}
+function launchCanMergeRemote(){
+ return !!launchCurrent?.revision&&!launchAuxPage&&!launchSavePendingByGroup.get(launchCurrent.id)&&!launchMergeWaiting&&!!launchMergeBase(launchCurrent);
+}
+// Replace the open editor with a merged copy, keeping its place, undo steps and pending work.
+function launchMergeAdopt(result,latest,base){
+ const before=launchCurrent,after=result.group;
+ after.revision=latest.revision;
+ launchCurrent=after;launchStatus=after.status;
+ launchCarryStagedPresentation(before,after);
+ if(launchRepairPending.has(before))launchRepairPending.set(after,launchRepairPending.get(before));
+ if(result.conflicts.length)launchMergeHolds.set(after,{base:result.nextBase,latest});
+ const place=result.panelMap[launchPanelIndex];
+ launchPanelIndex=place>=0?place:Math.max(0,Math.min(launchPanelIndex,(after.panels?.length||1)-1));
+ if(base)for(const step of launchUndoStack){
+  if(step.group?.id!==after.id)continue;
+  try{
+   const undone=launchMergeCore(launchMergeNormal(step.group),base,latest);
+   undone.group.revision=latest.revision;if(undone.conflicts.length)launchMergeHolds.set(undone.group,{base:undone.nextBase,latest});
+   step.panel=undone.panelMap[step.panel]>=0?undone.panelMap[step.panel]:0;step.group=undone.group;step.dirty=true;
+  }catch{}
  }
- return next;
+ const same=launchSaveSignature(launchMergeNormal(after))===launchSaveSignature(latest);
+ launchDirty=!same||launchStagedPresentation.has(after);
+ sessionStorage.setItem(LAUNCH_OPEN_KEY,after.id);sessionStorage.setItem(LAUNCH_STATUS_KEY,after.status);
+}
+function launchMergeRepaint(){
+ if(document.body.dataset.page!=='launch')return;
+ const scroll=launchOrderScrollState();launchRenderEditor();if(launchDirty)launchMark();launchRestoreProductScroll(scroll);
+}
+function launchReceiveRemote(group){
+ const base=launchCurrent&&launchMergeBase(launchCurrent);
+ if(!base||group?.id!==launchCurrent.id)return false;
+ if(group.revision===launchCurrent.revision)return true;
+ const asked=launchMergeHolds.get(launchCurrent)?.asked,normalBase=launchMergeNormal(base),latest=launchMergeNormal(group),before=launchCurrent;
+ const result=launchMergeCore(launchMergeNormal(launchCurrent),normalBase,latest);
+ launchMergeAdopt(result,latest,normalBase);saveBackendSnapshot('launchGroup_'+group.id,group);
+ launchMergeRepaint();
+ const paths=result.conflicts.map(c=>c.path).join();
+ if(paths){launchMergeHolds.get(launchCurrent).asked=paths;if(paths!==asked)launchCompletionToast('對方也改了'+launchMergeName(result.conflicts[0])+(result.conflicts.length>1?'等 '+result.conflicts.length+' 處':'')+'，儲存時會請你選要用哪一個');}
+ else if(launchSaveSignature(launchMergeNormal(before))!==launchSaveSignature(launchCurrent))launchCompletionToast('已加入對方剛存的修改，你還沒存的內容都在');
+ return true;
+}
+// The product form addresses products by position. While it is open, a save that brought in
+// another person's products waits until the form has closed.
+function launchMergeFlush(){
+ const waiting=launchMergeWaiting;if(!waiting)return;
+ launchMergeWaiting=null;
+ if(launchCurrent!==waiting.group)return;
+ const result=launchMergeCore(launchMergeNormal(launchCurrent),launchMergeNormal(waiting.sent),waiting.latest,{prior:waiting.prior&&launchMergeNormal(waiting.prior)});
+ launchMergeAdopt(result,waiting.latest,launchMergeNormal(waiting.sent));launchMergeRepaint();
+}
+document.addEventListener('close',event=>{if(event.target?.id==='launchDialog')launchMergeFlush();},true);
+function launchMergeName(c){
+ const panel=c.panel===undefined?'':'畫布 '+launchPanelLabel(c.panel);
+ const place=c.itemId?'「'+(c.itemRole?c.itemRole+' ':'')+c.itemName+'」':panel;
+ return c.key==='removed'?place:(place?place+'的':'')+c.label;
+}
+function launchMergeValue(c,side){
+ if(c.key==='removed')return '<b>'+(c.removed===side?'刪除':'保留')+'</b><small>'+(c.removed===side?'不要這個'+(c.itemId?'商品':'畫布'):'保留，並用改過的內容')+'</small>';
+ const v=c[side],picture=url=>launchSafeURL(url)?`<img src="${esc(launchSafeURL(url))}" alt="" loading="lazy" referrerpolicy="no-referrer">`:'';
+ if(v===undefined||v===null||v===''||Array.isArray(v)&&!v.length)return '<i>空白</i>';
+ if(c.key==='isDraft')return '<b>'+(v?'未上架':'已上架')+'</b>';
+ if(typeof v==='boolean')return '<b>'+(v?'開啟':'關閉')+'</b>';
+ if(c.key==='image')return picture(v)||esc(v);
+ if(c.key==='mainColor')return `<b><span class="launchMergeSwatch" style="background:${/^#[0-9a-f]{3,8}$/i.test(v)?v:'transparent'}"></span>${esc(v)}</b>`;
+ if(Array.isArray(v)&&v.every(x=>typeof x==='string'))return v.slice(0,6).map(x=>picture(x)||esc(x)).join(' ');
+ if(typeof v==='object'){
+  const colors=Array.isArray(v.colors)?v.colors.join('、'):'',sizes=Array.isArray(v.sizes)?v.sizes.join('、'):'';
+  return '<b>'+esc([colors,sizes].filter(Boolean).join('／')||'自訂內容')+'</b><small>整組選項一起選</small>';
+ }
+ return '<b>'+esc(v)+'</b>';
+}
+function launchMergeAsk(conflicts){
+ return new Promise(resolve=>{
+  document.getElementById('launchMergeDialog')?.remove();
+  const box=document.createElement('dialog');box.id='launchMergeDialog';box.setAttribute('aria-labelledby','launchMergeTitle');
+  box.innerHTML=`<form method="dialog"><h2 id="launchMergeTitle">對方也改了同一個地方</h2><p>請選要用哪一個。其他修改都已自動合併，不會遺失。</p>${conflicts.length>1?'<div class="launchMergeAll"><button type="button" class="btn light" data-all="mine">全部用我的</button><button type="button" class="btn light" data-all="theirs">全部用對方的</button></div>':''}<div class="launchMergeList">${conflicts.map((c,i)=>`<fieldset><legend>${esc(launchMergeName(c))}</legend>${['mine','theirs'].map(side=>`<label><input type="radio" name="c${i}" value="${side}" required><span><em>${side==='mine'?'我改的':'對方已存的'}</em>${launchMergeValue(c,side)}</span></label>`).join('')}</fieldset>`).join('')}</div><div class="launchMergeActions"><button type="button" class="btn light" data-cancel>先不儲存</button><button type="submit" class="btn">用選好的儲存</button></div></form>`;
+  let answer=null;
+  box.addEventListener('click',event=>{
+   const all=event.target.closest?.('[data-all]');
+   if(all)box.querySelectorAll('input[value="'+all.dataset.all+'"]').forEach(input=>{input.checked=true;});
+   if(event.target.closest?.('[data-cancel]'))box.close();
+  });
+  box.querySelector('form').addEventListener('submit',event=>{event.preventDefault();const form=new FormData(event.target);answer=Object.fromEntries(conflicts.map((c,i)=>[c.path,form.get('c'+i)]));box.close();});
+  box.addEventListener('close',()=>{box.remove();resolve(answer);},{once:true});
+  document.body.appendChild(box);box.showModal();
+ });
+}
+let launchMergeAsking=null;
+// Ask about every undecided field of the open group. Resolves to true when nothing is left to ask.
+function launchResolveMerge(){
+ if(launchMergeAsking)return launchMergeAsking;
+ launchMergeAsking=(async()=>{
+  for(;;){
+   const source=launchCurrent,hold=source&&launchMergeHolds.get(source);if(!hold)return true;
+   const merge=choices=>launchMergeCore(launchMergeNormal(source),hold.base,hold.latest,{choices});
+   let result=merge({});
+   if(result.conflicts.length){
+    const choices=await launchMergeAsk(result.conflicts);
+    if(!choices||launchCurrent!==source){if(choices)continue;return false;}
+    result=merge(choices);
+   }
+   launchMergeAdopt(result,hold.latest,null);launchMergeRepaint();
+  }
+ })().finally(()=>{launchMergeAsking=null;});
+ return launchMergeAsking;
+}
+const launchMergeError=/已被其他作業修改|商品已被移除，本次修改仍保留|上架狀態已變動|試算表資料已變動|資料已被其他操作更新/;
+// The save met a newer version: read it, merge, ask only if needed, then save again.
+async function launchMergeRecover(id,tries,resave){
+ try{
+  const auth=authToken,{group}=await api('launchGet',{id});
+  if(auth!==authToken||launchCurrent?.id!==id)return;
+  if(!group?.revision)throw Error('這團已被刪除，你的修改仍留在畫面上');
+  if(!launchReceiveRemote(group))throw Error('無法自動合併，修改仍保留，請重新載入確認');
+  if(!await launchResolveMerge())return;
+  if(resave)await launchSaveClick({userInitiated:true,skipAutoShipping:true,mergeTries:tries+1});
+ }catch(error){launchCompletionToast(error,true,'，修改仍保留，請重新儲存');}
+}
+// launch-two-editors:end
+function launchRebaseQueuedSave(target,baseline,actual,prior=null){
+ if(!baseline||!actual||target.id!==baseline.id||target.id!==actual.id)return target;
+ const {group,conflicts:[first]}=launchMergeCore(launchMergeNormal(target),launchMergeNormal(baseline),launchMergeNormal(actual),{prior:prior&&launchMergeNormal(prior)});
+ if(first)throw Error(first.key==='removed'?'商品已被移除，本次修改仍保留，請重新載入確認':'「'+first.label+'」已被其他作業修改，請重新載入確認；本次修改仍保留');
+ group.status=target.status;return group;
 }
 let launchSaveTail=Promise.resolve(),launchPendingSaves=0,launchToastTimer;
 const launchSubmittedSignatures=new Map(),launchSavedRevisions=new Map(),launchFailedSaves=new Map();
@@ -5369,7 +5760,13 @@ async function launchReviewNameSaveConflict(progressId){
  }catch(error){launchCompletionToast(String(error.message||error));}
 }
 async function launchSaveClick(options={}){
- const source=options.group||launchCurrent,explicitSave=arguments.length===0||options.userInitiated===true;
+ const explicitSave=arguments.length===0||options.userInitiated===true;
+ if(launchMergeWaiting&&(!options.group||options.group===launchCurrent)){launchMergeFlush();if(options.group)options={...options,group:launchCurrent};}
+ if(launchCurrent&&launchMergeHolds.has(launchCurrent)&&(!options.group||options.group===launchCurrent)){
+  if(!await launchResolveMerge())return false;
+  if(options.group)options={...options,group:launchCurrent};
+ }
+ const source=options.group||launchCurrent;
  if(!explicitSave&&launchPresentationNeedsSave(source))return false;
  // Background moves clear launchCurrent immediately; capture their snapshot before yielding.
  if(!options.previousStatus&&!options.skipAutoShipping&&!options.publishItemIds?.length&&source===launchCurrent){await launchAutoDomesticShipping();if(source!==launchCurrent)return;}
@@ -5427,8 +5824,9 @@ async function launchSaveClick(options={}){
   let acknowledged=predecessor;
   while(acknowledged&&(!acknowledged.savedRevision||acknowledged.savedRevision!==confirmedBase?.revision))acknowledged=acknowledged.predecessor;
   const queueBase=acknowledged?acknowledged.snapshot:submittedBase;
-  snapshot=launchRebaseQueuedSave(snapshot,queueBase,confirmedBase);
+  snapshot=launchRebaseQueuedSave(snapshot,queueBase,confirmedBase,acknowledged?.sentBase);
   launchMergeProductMasterValues(snapshot,queueBase,confirmedBase);
+  saveContext.sentBase=confirmedBase&&structuredClone(confirmedBase);
   snapshot.revision=launchSavedRevisions.get(id);
   if(options.previousStatus&&!snapshot.revision){
    const initial=await launchPost('launchSave',{group:{...snapshot,status:'尚未上架'}},progressId);
@@ -5476,15 +5874,24 @@ async function launchSaveClick(options={}){
    const currentEditor=launchCurrent;
    const clean=!launchStagedPresentation.has(currentEditor)&&
     (signature(currentEditor)===savedSignature||signature(currentEditor)===signature(snapshot));
-   if(clean){launchCurrent=structuredClone(d.group);if(typeof launchPreserveEmptyPanels==='function')launchPreserveEmptyPanels(launchCurrent);}else{try{launchCurrent=launchRebaseQueuedSave(launchCurrent,editorSnapshot,d.group);launchCurrent.revision=d.group.revision;}catch(error){editorMergeError=error;launchDirty=true;}}
-   if(launchCarryStagedPresentation(currentEditor,launchCurrent))launchMark();
+   const places=g=>JSON.stringify([(g.items||[]).map(item=>item.id),(g.panels||[]).length]);
+   const formOpen=document.getElementById('launchDialog')?.open&&places(currentEditor)!==places(d.group);
+   if(formOpen)launchMergeWaiting={group:currentEditor,sent:editorSnapshot,prior:saveContext.sentBase,latest:launchMergeNormal(d.group)};
+   else if(clean){launchCurrent=structuredClone(d.group);if(typeof launchPreserveEmptyPanels==='function')launchPreserveEmptyPanels(launchCurrent);}else{try{const latest=launchMergeNormal(d.group),sent=launchMergeNormal(editorSnapshot);launchMergeAdopt(launchMergeCore(launchMergeNormal(launchCurrent),sent,latest,{prior:saveContext.sentBase&&launchMergeNormal(saveContext.sentBase)}),latest,sent);}catch(error){editorMergeError=error;launchDirty=true;}}
+   if(!formOpen&&launchCarryStagedPresentation(currentEditor,launchCurrent))launchMark();
    sessionStorage.setItem(LAUNCH_OPEN_KEY,id);sessionStorage.setItem(LAUNCH_STATUS_KEY,launchCurrent.status);
-   if(clean){launchDirty=false;const b=document.getElementById('launchSave');if(b)b.textContent='SAVE';document.querySelectorAll('[data-launch-save]').forEach(x=>x.textContent='SAVE');if(options.render!==false&&document.body.dataset.page==='launch'){const scroll=options.preserveScroll?launchOrderScrollState():null;launchRenderEditor();if(scroll)launchRestoreProductScroll(scroll);}}
+   if(clean&&!formOpen){launchDirty=false;const b=document.getElementById('launchSave');if(b)b.textContent='SAVE';document.querySelectorAll('[data-launch-save]').forEach(x=>x.textContent='SAVE');if(options.render!==false&&document.body.dataset.page==='launch'){const scroll=options.preserveScroll?launchOrderScrollState():null;launchRenderEditor();if(scroll)launchRestoreProductScroll(scroll);}}
   }
   saveProgress(scrapeError?'失敗':'完成',scrapeError);if(options.onSuccess)options.onSuccess(d.group);
   const warning=editorMergeError?.message||(scrapeError?'商品資料抓取未完成，'+scrapeError:'');
   launchCompletionToast(warning?'已儲存；'+warning:scrapeMessage||options.successMessage||'已完成：'+completed,!!warning);
  }).catch(error=>{
+  const tries=Number(options.mergeTries)||0,plain=ordinary&&!options.onStart&&!options.onSuccess&&!options.onFailure&&!options.airTwokyoItemId;
+  if(ordinary&&launchCurrent?.id===id&&tries<3&&launchMergeError.test(String(error?.message||''))&&launchMergeBase(launchCurrent)){
+   launchSubmittedSignatures.delete(id);launchDirty=true;
+   if(plain){launchMoveProgressJobs.delete(progressId);launchPaintMoveProgress();}else{saveProgress('失敗',error);if(options.onFailure)options.onFailure(error);}
+   setTimeout(()=>void launchMergeRecover(id,tries,plain),0);return;
+  }
   if(ordinary&&progressId&&launchCurrent?.id===id&&/的「名稱」已被其他作業修改/.test(String(error?.message||''))&&launchNameOnlyChanges(launchCurrent,submittedBase)){
    launchNameSaveConflicts.set(progressId,{id,base:submittedBase,auth:authToken});
   }
@@ -5514,6 +5921,8 @@ function launchPaintMoveProgress(){
  box.innerHTML=[...launchMoveProgressJobs].map(([id,j])=>`<div class="saveProgressJob" data-progress-id="${esc(id)}"><button type="button" class="saveProgressStep" ${j.state==='失敗'?'onclick="backendRestoreFailedDialog(this.parentElement.dataset.progressId)"':''} title="${esc(j.error||'')}">${esc(j.action)}</button>${j.cutout?`<div class="cutoutBatchCount">已回填 ${j.cutout.done}/${j.cutout.total}</div>`:''}<progress class="saveProgressBar" aria-label="${esc(j.action)}${esc(j.state)}" ${j.cutout?`max="${j.cutout.total}" value="${j.cutout.done}"`:j.state==='完成'?'max="1" value="1"':j.state==='失敗'?'max="1" value="0"':''}></progress><div class="saveProgressTime ${j.state==='失敗'?'saveProgressFailed':''}">${esc(j.state)} · ${Math.floor(((j.end||Date.now())-j.start)/1000)}秒${j.state==='失敗'&&backendFailedRetries.has(id)?` <button type="button" class="saveProgressRetry" onclick="backendRetryFailedWrite(this.closest('.saveProgressJob').dataset.progressId)">重試</button>`:''}${typeof inventoryAvailabilityBatch!=='undefined'&&inventoryAvailabilityBatch?.id===id&&!['完成','失敗'].includes(j.state)?` <button type="button" class="saveProgressStop" onclick="stopInventoryAvailabilityBatch()" ${inventoryAvailabilityBatch.stop?'disabled':''}>${inventoryAvailabilityBatch.stop?'停止中':'停止檢查'}</button>`:''}${j.state==='失敗'?` <button type="button" class="saveProgressClose" aria-label="關閉失敗提示" data-id="${esc(id)}" onclick="launchNameSaveConflicts.delete(this.dataset.id);launchMoveProgressJobs.delete(this.dataset.id);backendDiscardFailedDialog(this.dataset.id);launchPaintMoveProgress()">×</button>`:''}</div>${j.state==='失敗'&&j.error?`<div class="saveProgressError" style="font-size:10px;line-height:1.4;color:#b54b58;white-space:normal;overflow-wrap:anywhere;margin-top:4px">${esc(j.error)}</div>${launchNameSaveConflicts.has(id)?'<button class="btn light" type="button" onclick="launchReviewNameSaveConflict(this.closest(&quot;.saveProgressJob&quot;).dataset.progressId)">核對名稱</button>':''}`:''}</div>`).join('');
 }
 function launchMove(status){
+ if(launchMergeWaiting)launchMergeFlush();
+ if(launchCurrent&&launchMergeHolds.has(launchCurrent)){void launchResolveMerge().then(done=>{if(done)launchMove(status);});return;}
  if(launchPresentationNeedsSave())return;
  if(['已收單','最新開團'].includes(status)&&launchCurrent){
   if(launchCurrent.status===status)return;
@@ -21332,7 +21741,7 @@ function backendSyncCanApply(page,manual=false){
  if(page==='inventory'&&(inventoryLoadPromise||inventoryProductSaves.size||inventoryOrderSaving||inventoryOrderGesture||inventoryStatusCheckingRows.size||inventoryComposing))return false;
  if(page==='ship'&&(shipPendingWrites||shipLoadPromise))return false;
  if(page==='store'&&(storeSalesPromise||cartPendingWrites||cartUnsaved||cartOperationBusy))return false;
- if(page==='launch'&&(launchBusy||launchHasUnsentChanges()||launchPendingSaves||launchWorkDirty||document.querySelector('.launchDragging')))return false;
+ if(page==='launch'&&(launchBusy||document.getElementById('launchMergeDialog')||(launchHasUnsentChanges()&&(manual||!launchCanMergeRemote()))||launchPendingSaves||launchWorkDirty||document.querySelector('.launchDragging')))return false;
  return backendSyncPages.includes(page);
 }
 function backendSyncScrollSnapshot(){
@@ -21403,6 +21812,7 @@ async function backendSyncRefreshCurrent(page,manual=false,fromSync=null){
   if(backendSyncPendingPaint.has(page)||JSON.stringify(data)!==JSON.stringify(storeSalesData)){storeSalesData=data;if(document.getElementById('storeSalesResult'))drawStoreSales();}storeSalesLoadedAt=Date.now();saveBackendSnapshot('storeSales',data);
  }else if(page==='launch'){
   if(launchAuxPage){if(JSON.stringify(data)!==JSON.stringify(launchAuxData)){launchAuxData=data;saveBackendSnapshot('launchAux_'+launchAuxPage,data);launchRenderAux();}}
+  else if(launchCurrent&&data.group&&launchHasUnsentChanges()){launchReceiveRemote(data.group);launchPaintAvailabilityTime();}
   else if(launchCurrent&&data.group){const changed=launchGroupVisualSignature(data.group)!==launchGroupVisualSignature(launchCurrent);launchCurrent=data.group;launchStatus=launchCurrent.status;launchPanelIndex=Math.min(launchPanelIndex,Math.max(0,(launchCurrent.panels?.length||1)-1));saveBackendSnapshot('launchGroup_'+launchCurrent.id,launchCurrent);if(changed)launchRenderEditor();launchPaintAvailabilityTime();}
   else{const groups=data.groups||[],changed=launchListVisualSignature(groups)!==launchListVisualSignature(launchGroups);launchGroups=groups;launchSaveListCache(launchStatus,launchGroups);launchPaintAvailabilityTime();if(backendSyncPendingPaint.has(page)||changed)launchRenderList();}
  }
@@ -24608,5 +25018,26 @@ function launchSelectionNamePaint(){
 }
 </script>
 
+<style id="launch-two-editors-style">
+#launchMergeDialog{width:min(560px,calc(100vw - 24px));max-height:calc(100dvh - 32px);padding:0;border:0;border-radius:16px;background:#fff;color:#222;box-shadow:0 18px 60px #0004}
+#launchMergeDialog::backdrop{background:#0006}
+#launchMergeDialog form{display:flex;flex-direction:column;max-height:calc(100dvh - 32px);box-sizing:border-box;padding:20px}
+#launchMergeDialog h2{margin:0 0 6px;font-size:20px;line-height:1.35}
+#launchMergeDialog p{margin:0 0 14px;font-size:14px;line-height:1.6;color:#555}
+.launchMergeAll{display:flex;gap:8px;margin-bottom:12px}
+.launchMergeList{overflow-y:auto;min-height:0;margin:0 -6px;padding:0 6px}
+#launchMergeDialog fieldset{display:grid;grid-template-columns:1fr 1fr;gap:8px;min-width:0;margin:0 0 14px;padding:0;border:0}
+#launchMergeDialog legend{padding:0 0 6px;font-size:15px;font-weight:700;overflow-wrap:anywhere}
+#launchMergeDialog label{display:block;min-width:0;cursor:pointer}
+#launchMergeDialog label input{position:absolute;opacity:0;width:1px;height:1px}
+#launchMergeDialog label span:not(.launchMergeSwatch){display:block;box-sizing:border-box;height:100%;min-height:72px;padding:10px 12px;border:2px solid #ddd;border-radius:12px;overflow-wrap:anywhere}
+#launchMergeDialog label input:checked+span{border-color:#2f6b4f;background:#eef6f1}
+#launchMergeDialog label input:focus-visible+span{outline:3px solid #2f6b4f66;outline-offset:2px}
+#launchMergeDialog em{display:block;margin-bottom:4px;font-size:12px;font-style:normal;color:#666}
+#launchMergeDialog b{font-size:17px}#launchMergeDialog small{display:block;margin-top:2px;font-size:12px;color:#666}#launchMergeDialog i{color:#777}
+#launchMergeDialog img{width:56px;height:56px;object-fit:cover;border-radius:8px}
+.launchMergeSwatch{display:inline-block;width:18px;height:18px;margin-right:6px;border:1px solid #0003;border-radius:5px;vertical-align:-3px}
+.launchMergeActions{display:flex;justify-content:flex-end;gap:8px;padding-top:12px}
+</style>
 </body>
 </html>
