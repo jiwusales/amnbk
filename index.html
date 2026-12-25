@@ -14279,12 +14279,13 @@ function purchaseAutoChannel(input){const name=purchaseChannelFromURL(input.valu
 function purchaseGroupOptions(groups){return `<datalist id="purchaseGroupSuggestions"><option value="客訂"></option>${[...new Set(groups.map(group=>group.name).filter(Boolean))].map(name=>`<option value="${esc(name)}"></option>`).join('')}</datalist>`;}
 async function purchaseLoadGroupOptions(dialog){
  try{
-  const results=await Promise.all(['最新開團','已收單'].map(status=>api('launchList',{status})));
+  const results=await Promise.allSettled(['最新開團','已收單'].map(status=>purchaseSummaryCatalogRead('launchList',{status})));
   if(!dialog.isConnected)return;
-  const groups=[...new Map(results.flatMap(result=>result.groups||[]).map(group=>[group.id,group])).values()];
+  const groups=[...new Map([...(dialog.querySelector('form').purchaseGroups||[]),
+   ...results.flatMap(result=>result.status==='fulfilled'?result.value.groups||[]:[])].map(group=>[group.id,group])).values()];
   dialog.querySelector('form').purchaseGroups=groups;
   dialog.querySelector('#purchaseGroupSuggestions').outerHTML=purchaseGroupOptions(groups);
- }catch(error){if(dialog.isConnected){dialog.querySelector('[name="groupName"]').placeholder='資料暫時逃跑ㄌ，小法師捕捉中請稍等(๑⁼̴̀д⁼̴́๑)';}}
+ }catch(_){/* Keep the editable group field and any existing suggestions. */}
 }
 function purchaseCancelOrder(i){
  const order=purchaseOrders[i];if(!order)return;
@@ -14356,7 +14357,17 @@ function purchaseFindFormat(catalog,label,item={},group=''){
 }
 const purchaseFormatCatalogCache=new WeakMap();
 async function purchaseReadFormatCatalog(read=api){
- const result=await purchaseSummaryCatalogRead('helperSnapshot',{sheets:['最新開團','商品庫存'],helperView:'pending'},read);
+ let result;
+ try{
+  result=await purchaseSummaryCatalogRead('helperSnapshot',{sheets:['最新開團','商品庫存'],helperView:'pending'},read);
+ }catch(_){
+  // A large combined response can fail while individual sheets remain available.
+  const parts=await Promise.allSettled(['最新開團','商品庫存'].map(sheet=>
+   purchaseSummaryCatalogRead('helperSnapshot',{sheets:[sheet],helperView:'pending'},read)));
+  const tables=Object.assign({},...parts.filter(part=>part.status==='fulfilled').map(part=>part.value.tables||{}));
+  if(!Object.keys(tables).length)throw Error('商品選項暫時無法載入，請稍後重試');
+  result={tables};
+ }
  if(purchaseFormatCatalogCache.has(result))return purchaseFormatCatalogCache.get(result);
  const products=[];
  for(const sheet of ['最新開團','商品庫存']){
@@ -14576,7 +14587,17 @@ async function purchaseEditDialog(i){
    select.onchange=()=>{if(select.value==='')return;const c=candidates[Number(select.value)];input.value=purchaseEditProductName(c);row.purchaseCandidate=c;};
   });
   void purchaseLoadNameSuggestions(dialog).catch(error=>{if(dialog.isConnected)document.getElementById('purchaseEditError').textContent=jiwuErrorText(error,'data');});
- }catch(e){if(dialog.isConnected){dialog.querySelectorAll('.purchaseEditChoice').forEach(select=>{select.innerHTML='<option>資料暫時逃跑ㄌ，小法師捕捉中請稍等(๑⁼̴̀д⁼̴́๑)</option>';});document.getElementById('purchaseEditError').textContent=jiwuErrorText(e,'data');}}
+ }catch(e){
+  if(dialog.isConnected){
+   dialog.querySelectorAll('.purchaseEditChoice').forEach(select=>{
+    select.disabled=false;select.replaceChildren(new Option('輸入名稱搜尋相關商品',''));
+   });
+   // Name suggestions have their own catalog request and can succeed independently.
+   void purchaseLoadNameSuggestions(dialog).catch(()=>{
+    if(dialog.isConnected)document.getElementById('purchaseEditError').textContent='商品選項暫時無法載入，現有名稱與數量已保留。';
+   });
+  }
+ }
 }
 async function purchaseDeleteOrder(i,button){const savedDialog=document.getElementById('appDialog');
  const order=purchaseOrders.find(o=>o.number===document.querySelector('#appDialog form').dataset.orderNumber),error=document.getElementById('purchaseEditError');
