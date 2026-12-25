@@ -13522,7 +13522,7 @@ function purchaseVerifiedNameMatch(order,item){
  return (sku?purchaseVerifiedByCode.get(sku)||purchaseVerifiedByCode.get(purchaseStatisticsPreorderCode(item,sku)):purchaseVerifiedByName.get(purchaseJapaneseMatchName(item)))||null;
 }
 
-async function purchaseReadSummaryCatalogMatches(orders,publish=()=>{},current=()=>true,read=api){
+async function purchaseReadChiikawaSummaryCatalogMatches(orders,publish=()=>{},current=()=>true,read=api){
  const official=orders.filter(order=>purchaseChiikawaMarketOrder(order)&&!launchSummaryCancelled(order.status));
  const needsCatalog=official.filter(order=>order.items.some(item=>!launchSummaryCancelled(item.status)&&(launchPurchaseSku(item)||purchaseJapaneseMatchName(item))));
  // Verified aliases already take precedence in both the detail labels and the totals.
@@ -13642,7 +13642,7 @@ function purchaseOrderHasPreorderTag(item){
 }
 function purchaseOrderContentName(order,item){
  const displayName=purchaseOrderRegion(order)===''&&!item.name&&!item.originalName&&!item.sharedDisplayName&&!item.code?'未命名商品':purchaseProductName(item);
- if(!purchaseChiikawaMarketOrder(order))return displayName;
+ if(!purchaseChiikawaMarketOrder(order))return purchaseSummaryCatalogMatches.get(item)?.name||displayName;
  const name=purchaseVerifiedNameMatch(order,item)?.name||purchaseSummaryCatalogMatches.get(item)?.name||displayName;
  if(!purchaseOrderHasPreorderTag(item))return name;
  return '【予約】'+name.replace(/^\s*(?:【[^】]*予約[^】]*】\s*|〖[^〗]*予約[^〗]*〗\s*)+/,'');
@@ -13651,7 +13651,7 @@ function purchasePaintOrderContentNames(orders){
  const byNumber=new Map(orders.map(order=>[String(order.number),order]));
  document.querySelectorAll('#purchaseManagement .purchaseOrderCard[data-purchase-number]').forEach(card=>{
   const order=byNumber.get(card.dataset.purchaseNumber);
-  if(!order||!purchaseChiikawaMarketOrder(order))return;
+  if(!order)return;
   card.querySelectorAll('[data-purchase-item-index]').forEach(label=>{
    const item=order.items[Number(label.dataset.purchaseItemIndex)];
    if(!item||(!purchaseOrderHasPreorderTag(item)&&!purchaseSummaryCatalogMatches.has(item)))return;
@@ -13672,6 +13672,52 @@ async function purchasePaintSummaryCatalog(orders,ticket,read=api){
   purchasePaintProductCards();
  };
  paint(await purchaseReadSummaryCatalogMatches(orders,paint,()=>ticket===purchaseImageTicket&&auth===authToken,read));
+}
+async function purchaseReadSummaryCatalogMatches(orders,publish=()=>{},current=()=>true,read=api){
+ const matches=new WeakMap();
+ const merge=source=>{
+  if(!source)return;
+  for(const order of orders)for(const item of order.items||[]){
+   const match=source.get(item);if(match)matches.set(item,match);
+  }
+  if(current())publish(matches);
+ };
+ const special=await purchaseReadChiikawaSummaryCatalogMatches(orders,merge,current,read).catch(()=>null);
+ if(!current())return null;
+ merge(special);
+ const items=orders.filter(order=>!launchSummaryCancelled(order.status))
+  .flatMap(order=>(order.items||[]).filter(item=>!matches.has(item)&&!launchSummaryCancelled(item.status)&&
+   (item.code||item.originalName||item.name)));
+ for(let start=0;start<items.length&&current();start+=100){
+  const batch=items.slice(start,start+100);
+  let result;
+  try{
+   result=await purchaseSummaryCatalogRead('purchaseMatch',{
+    codes:JSON.stringify([...new Set(batch.map(item=>item.code).filter(Boolean))]),
+    items:JSON.stringify(batch.map(({code,originalName,name,url})=>({code,originalName,name,url})))
+   },read);
+  }catch(_){continue;}
+  if(!current())return null;
+  batch.forEach((item,index)=>{
+   const candidates=(result.itemMatches?.[index]||[]).filter(candidate=>
+    ['最新開團','已收單','尚未上架','商品庫存'].includes(candidate.source));
+   const priority=['最新開團','已收單','商品庫存','尚未上架'];
+   const source=priority.find(name=>candidates.some(candidate=>candidate.source===name));
+   if(!source)return;
+   const rows=candidates.filter(candidate=>candidate.source===source);
+   const identities=new Set(rows.map(candidate=>JSON.stringify([
+    purchaseNameWithRole(candidate.name,candidate.role),candidate.group||'',candidate.url||''
+   ])));
+   if(identities.size!==1)return;
+   const candidate=rows[0],image=launchSummaryImageURLs(candidate.image)[0]||'';
+   const name=purchaseNameWithRole(candidate.name,candidate.role);
+   if(!name)return;
+   const key=JSON.stringify(['catalog',candidate.group||'',name,candidate.url||'']);
+   matches.set(item,{key,name,image,code:item.code||''});
+  });
+  publish(matches);
+ }
+ return current()?matches:null;
 }
 function purchasePackingProductKey(item,sku){
  const normalize=value=>String(value??'').normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
