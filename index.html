@@ -9379,14 +9379,14 @@ function launchResetPageCutout(box){
  launchProductImageCutoutStatus(box,'');
 }
 async function launchPageCutout(button,selected=null){
- const box=button.closest('.launchProductImages'),form=button.form,dialog=form?.closest('dialog');
- if(!box||!form||!dialog?.open||!launchCurrent)return;
+ const box=button.closest('.launchProductImages'),form=button.form,dialog=form?.closest('dialog,#appDialog');
+ if(!box||!form||!dialog?.open||(!launchCurrent&&dialog.id!=='appDialog'))return;
  if(box.jiwuPageJob){
   if(selected)box.jiwuPageJob.enqueue(selected);
   else box.jiwuPageJob.stop();
   return;
  }
- const print=form.jiwuPrintEditor,session=authToken,groupId=launchCurrent.id;
+ const print=form.jiwuPrintEditor,session=authToken,groupId=launchCurrent?.id;
  const say=(message,error=false)=>launchProductImageCutoutStatus(box,message,error);
  if(!session){say('請先登入後台。',true);return;}
  if(print&&(print.active.form!==form||print.saving||!launchPrintCutoutOpen(form)))return;
@@ -16525,158 +16525,6 @@ if(!inventoryProductSaves.size)inventorySaveNotice.timer=setTimeout(()=>notice.r
 }
 window.addEventListener('beforeunload',event=>{if(inventoryProductSaves.size){event.preventDefault();event.returnValue='';}});
 let inventoryCutoutEditor=null,inventoryCutoutSession='',inventoryCutoutJob=null;
-async function inventoryImageCutout(button,row){
- const form=button.closest('form'),overlay=form?.closest('#appDialog');
- const input=form?.querySelector('#inventoryEditImage'),status=form?.querySelector('[data-inventory-cutout-status]');
- const cancel=form?.querySelector('[data-inventory-cutout-cancel]');
- if(!input||!status||!overlay||!cancel)return;
- const owner=inventoryRows.find(item=>Number(item.row)===row);
- const base=input.value.trim(),lead=base.split(/[、\s]+/,1)[0],otherImages=base.slice(lead.length),sourceUrl=launchProductImageToolSource(lead),login=authToken;
- const show=(message,error=false)=>{status.hidden=!message;status.textContent=message;status.classList.toggle('isError',error);};
- if(!owner||!sourceUrl){show('請先填入有效的圖片網址。',true);return;}
- if(!login){show('請先登入後台。',true);return;}
- if(jiwuCutoutLooking)return;
- if(launchProductCutoutJob&&!launchProductCutoutJob.done&&!launchProductCutoutJob.canceled&&launchProductCutoutWindow&&!launchProductCutoutWindow.closed){
-  try{launchProductCutoutWindow.focus();}catch{};show('開團圖片還在修圖，請先完成或取消。');return;
- }
- if(inventoryCutoutJob?.active()){
-  try{inventoryCutoutEditor?.focus();}catch{}
-  return;
- }
- inventoryCutoutJob?.finish();
- const tool=new URL('https://jiwusales.github.io/amnbk/cutout/remove.html');
- const requestId=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
- tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,auth:'parent',v:'20261222-existing-tab-1'});
- const currentInventory=inventoryCutoutEditor&&!inventoryCutoutEditor.closed;
- const currentLaunch=launchProductCutoutWindow&&!launchProductCutoutWindow.closed;
- let editor=currentInventory?inventoryCutoutEditor:currentLaunch?launchProductCutoutWindow:null;
- let previousSession=currentInventory?inventoryCutoutSession:currentLaunch?launchProductCutoutSessionId:'';
- let found=!!editor&&jiwuCutoutTabProxies.has(editor)&&!previousSession;
- if(!editor||jiwuCutoutTabProxies.has(editor)){
-  const old=editor,discovery=jiwuCutoutFind(tool);
-  if(discovery){
-   jiwuCutoutLooking=true;
-   try{editor=await discovery;if(editor!==old)previousSession='';found=!!editor&&!previousSession;}finally{jiwuCutoutLooking=false;}
-   if(!form.isConnected||input.value.trim()!==base||authToken!==login||button.disabled)return;
-  }
- }
- const reuse=!!editor&&!editor.closed&&!found;
- if(reuse&&!previousSession){
-  try{editor.location.href=tool.href;}catch{editor=null;}
- }
- if(!reuse&&!found)editor=null;
- if(!editor)editor=window.open(tool.href,'jiwu-inventory-cutout-'+requestId);
- if(!editor){show('請允許開啟新分頁後，再按「去背」。',true);return;}
- inventoryCutoutEditor=editor;
- if(!reuse)inventoryCutoutSession='';
- const stop=new AbortController();
- let ready=false,sourceTask=null,staged=false,receipt=null,sending=false,timer;
- const sameOwner=()=>{
-  const current=inventoryRows.find(item=>Number(item.row)===row);
-  return !!current&&(owner.itemId?String(current.itemId)===String(owner.itemId):current===owner);
- };
- const current=()=>form.isConnected&&overlay.isConnected&&document.getElementById('appDialog')===overlay&&input.isConnected&&input.form===form&&authToken===login&&sameOwner();
- const active=()=>!stop.signal.aborted&&current()&&input.value.trim()===base&&!form.querySelector('[type=submit]')?.disabled;
- const post=(type,extra={})=>{try{editor.postMessage({type,requestId,...extra},tool.origin);}catch{}};
- const observer=new MutationObserver(()=>{
-  if(!current())finish();
- });
- const finish=(message='',error=false)=>{
-  if(stop.signal.aborted)return;
-  stop.abort();observer.disconnect();clearInterval(timer);
-  if(inventoryCutoutJob===job)inventoryCutoutJob=null;
-  cancel.hidden=true;button.textContent='去背';button.removeAttribute('aria-busy');
-  if(current())show(message,error);
- };
- const job={active,finish};
- inventoryCutoutJob=job;
- cancel.hidden=false;button.textContent='去背中';button.setAttribute('aria-busy','true');
- show('已開啟吉物工具箱。'+(otherImages?'目前去背第一張圖，其他圖會保留。':'上傳成品後會回填，請再按 SAVE。'));
- observer.observe(overlay.parentNode,{childList:true});
- const changed=()=>{if(!active())finish('圖片網址已變更，沒有覆蓋你的修改。');};
- input.addEventListener('input',changed,{signal:stop.signal});
- input.addEventListener('change',changed,{signal:stop.signal});
- cancel.addEventListener('click',()=>finish('已取消回填，保留原圖。'),{signal:stop.signal});
- form.addEventListener('submit',()=>finish(),{capture:true,signal:stop.signal});
- const started=Date.now();
- timer=setInterval(()=>{
-  if(editor.closed){inventoryCutoutSession='';finish('工具箱已關閉，保留原圖。');}
-  else if(!active())finish('商品或圖片已變更，已取消回填。');
-  else if(!ready&&Date.now()-started>15000){inventoryCutoutSession='';finish('工具箱未切換，請確認工具箱畫面後重試。',true);}
- },600);
- window.addEventListener('message',async event=>{
-  const data=event.data;
-  if(event.source!==editor||event.origin!==tool.origin||data?.requestId!==requestId)return;
-  if(data.type==='jiwu-image-edit-ready'){
-   if(!active())return;
-   ready=true;inventoryCutoutSession=requestId;
-   if(editor===launchProductCutoutWindow)launchProductCutoutSessionId=requestId;
-   if(editor===inventoryCutoutEditor)inventoryCutoutSession=requestId;
-   if(sourceTask)return;
-   try{
-    sourceTask=launchProductImageToolData(sourceUrl,stop.signal);
-    const source=await sourceTask;
-    if(!active())return;
-    if(typeof source?.dataUrl!=='string'||!source.dataUrl.startsWith('data:image/'))throw Error('圖片讀取失敗');
-    post('jiwu-image-edit-source',{sourceUrl,dataUrl:source.dataUrl,delegated:true,batchKey:requestId});
-   }catch{
-    if(active()){post('jiwu-image-edit-error',{message:'圖片讀取失敗，請回後台重新點去背。'});finish('圖片讀取失敗，保留原圖。',true);}
-   }
-   return;
-  }
-  if(data.type==='jiwu-image-edit-upload-start'){
-   const accepted=active()&&ready&&data.confirmApply===true&&data.lanUpload===true;
-   staged=accepted||staged;
-   post('jiwu-image-edit-upload-start-ack',{accepted,confirmApply:true,lanUpload:accepted});
-   if(accepted)show(data.staged===true?'圖片已暫存，在工具箱按上傳後才會回填。':'工具箱正在處理成品…');
-   return;
-  }
-  if(data.type==='jiwu-image-edit-lan-upload'){
-   const port=event.ports[0];if(!port)return;
-   const {stamp,dataUrl}=data;
-   const valid=()=>active()&&ready&&staged;
-   const fail=error=>port.postMessage({error:String(error).slice(0,180)});
-   try{
-    if(!valid()||sending||typeof stamp!=='string'||!/^20\d{6}_\d{6}$/.test(stamp)||typeof dataUrl!=='string'||
-       dataUrl.length>14*1024*1024||!/^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/]+={0,2}$/i.test(dataUrl)){
-     fail('商品或登入狀態已變更，或圖片格式不正確。');return;
-    }
-    if(receipt?.stamp===stamp&&receipt.dataUrl===dataUrl){port.postMessage({url:receipt.url});return;}
-    sending=true;
-    try{
-     port.postMessage({started:true});
-     const [url]=await launchSendCutoutImage(dataUrl,{stamps:[stamp],signal:stop.signal,onSetup:()=>port.postMessage({setup:true})},valid);
-     if(!valid()||!launchCutoutGitHubURL(url,null))throw Error('後台無法確認這張圖片，未回填。');
-     receipt={stamp,dataUrl,url};port.postMessage({url});
-    }finally{sending=false;}
-   }catch(error){fail(error?.message||'上傳未完成，請重試。');}
-   finally{port.close();}
-   return;
-  }
-  if(data.type==='jiwu-image-edit-result'){
-   if(!active()||!receipt||receipt.url!==data.url||!launchCutoutGitHubURL(data.url,null)){
-    post('jiwu-image-edit-ack',{url:data.url,applied:false,message:'尚未確認圖庫上傳，或原商品已變更。'});return;
-   }
-   finish('去背圖已回填，請按 SAVE 儲存商品。');
-   const output=receipt.url+otherImages;
-   input.value=output;input.dispatchEvent(new Event('input',{bubbles:true}));
-   launchRememberCutout(requestId,editor,tool.origin,receipt.url,()=>current()&&input.value===output);
-   post('jiwu-image-edit-ack',{url:receipt.url,applied:true});
-  }else if(data.type==='jiwu-image-edit-pending'){
-   if(active())show('去背圖尚未回填，請回工具箱重試。',true);
-  }else if(data.type==='jiwu-image-edit-uploading'){
-   if(active())show('去背圖上傳中…');
-  }else if(data.type==='jiwu-image-edit-error'){
-   if(active())finish(typeof data.message==='string'&&data.message?data.message.slice(0,180):'工具箱無法完成，已保留原圖。',true);
-  }
- },{signal:stop.signal});
- if(found)jiwuCutoutTabs.claim(editor,requestId);
- else if(reuse&&previousSession&&editor===inventoryCutoutEditor)try{
-  editor.postMessage({type:'jiwu-image-edit-switch',requestId:previousSession,nextRequestId:requestId},tool.origin);
- }catch{}
- try{editor.focus();}catch{}
-}
-
 // Inventory cards share the same cutout tool and confirmation workflow as the
 // existing inventory edit dialog. Bind the displayed image and durable record
 // before opening it; do not infer a different variant or overwrite another row.
@@ -16700,13 +16548,10 @@ document.addEventListener('contextmenu',event=>{
  event.preventDefault();
  openInventoryEditDialog(row);
  const form=document.querySelector('#appDialog .inventoryEditDialog form');
- const input=form?.querySelector('#inventoryEditImage'),button=form?.querySelector('[data-inventory-image-cutout]');
- if(!input||!button)return;
- const lead=String(input.value||'').trim().split(/[、\s]+/,1)[0];
- if(launchProductImageToolSource(lead)!==source){
-  inventorySaveNotice('商品圖片已變更，未送出修圖；請重新整理後重試。');return;
- }
- void inventoryImageCutout(button,row);
+ const input=[...form?.querySelectorAll('[data-product-image-url]')||[]].find(input=>launchProductImageToolSource(input.value)===source);
+ const button=input?.closest('.launchProductImageRow').querySelector('[data-launch-image-cutout]');
+ if(!button){inventorySaveNotice('商品圖片已變更，未送出修圖；請重新整理後重試。');return;}
+ void launchProductImageCutout(button);
 });
 
 const inventoryApparelSelection=new Map();
@@ -16847,16 +16692,6 @@ function inventoryApparelMaySwitch(form){
  return !form.querySelector('[type=submit]')?.disabled&&
   (inventoryApparelFormSignature(form)===form.jiwuInventorySizeSignature||confirm('這個規格尚未儲存。要放棄修改並切換嗎？'));
 }
-function inventoryApparelClickEditSize(button){
- const form=button.closest('form'),row=Number(button.dataset.inventoryEditSizeRow);
- const group=inventoryApparelGroups.get(row);
- if(!form||!group||group.key!==form.dataset.inventoryApparelKey||!inventoryApparelMaySwitch(form))return;
- const item=group.variants.find(v=>Number(v.item.row)===row)?.item;
- if(!item)return;
- inventoryApparelSelection.set(group.key,String(item.itemId??row));
- closeDialog();openInventoryEditDialog(row);
- document.querySelector('#appDialog [aria-pressed="true"][data-inventory-edit-size-row]')?.focus({preventScroll:true});
-}
 function inventoryApparelStartAddSize(button,row){
  const edit=button.closest('form'),group=inventoryApparelGroups.get(row),item=group?.variants.find(v=>Number(v.item.row)===row)?.item;
  if(!item||!edit||!inventoryApparelMaySwitch(edit))return;
@@ -16867,85 +16702,102 @@ function inventoryApparelStartAddSize(button,row){
   price:field(['售價','價格','銷售價']),image:field(['圖片','商品圖片','圖片網址','圖片連結','商品圖','照片'])
  });
 }
-function inventoryEditorResponsive(form,row,item,group){
- const wrap=(cls,nodes)=>{const d=document.createElement('div');d.className=cls;nodes.filter(Boolean).forEach(n=>d.append(n));return d;};
- const field=key=>form.querySelector('[data-edit-field="'+key+'"]');
- const grid=form.querySelector('.dialogGrid');form.classList.add('inventoryCommonEditor');
- const ip=field('ip'),old=ip.querySelector('input'),selected=old.value;
- const select=document.createElement('select');select.id=old.id;select.setAttribute('aria-label','IP');
- const options=[...new Set([selected,...inventoryAllCategoryValues].filter(x=>x&&x!=='全部'))];
- if(!selected)select.add(new Option('請選擇 IP','',true,true));
- options.forEach(value=>select.add(new Option(value,value,value===selected,value===selected)));
- old.replaceWith(select);ip.querySelectorAll('span').forEach(x=>x.remove());
- ip.className='inventoryCommonIp';grid.before(ip);
- for(const key of ['kind','role','name','original','price','stock','store','nonstock','code','format','size','url','japanesename','image','note','storebarcode']){
-  const node=field(key);if(!node)continue;
-  const text=node.querySelector('.inventoryMobileLabel')?.textContent;
-  node.querySelectorAll('.inventoryDesktopLabel,.inventoryMobileLabel').forEach(n=>n.remove());
-  const title=document.createElement('span');title.className='inventoryCommonLabel';title.textContent=key==='nonstock'?'預訂':key==='url'?'商品網址':key==='size'&&group&&!group.draw?'實際尺寸':({image:'圖　　片',code:'貨　　號',size:'尺　　寸',japanesename:'原　　名',kind:'種　　類',original:'原　　價'}[key]||text);
-  node.prepend(title);if(key==='format'&&group)title.classList.add('inventoryCommonSizeFormat');
- }
- grid.prepend(wrap('inventoryCommonTop',[field('kind'),field('role'),field('name')]),wrap('inventoryCommonNumbers',[field('original'),field('price'),field('stock'),field('store'),field('nonstock')]));
- const image=field('image');image.before(wrap('inventoryCommonExtra',[field('japanesename'),field('storebarcode')]));
- if(group&&group.variants.length>1){
-  const sizes=document.createElement('section');sizes.className='inventoryCommonSizes';
-  const heading=document.createElement('div');heading.className='inventoryCommonSizeHeading';
-  const plus=document.createElement('button');plus.type='button';plus.className='inventoryCommonBare';plus.textContent='+';plus.setAttribute('aria-label','新增尺寸');
-  plus.onclick=()=>inventoryApparelStartAddSize(plus,row);if(group.draw)heading.append('單抽／抱盒資料');else heading.append(plus,'尺寸資料');sizes.append(heading);
-  const format=form.querySelector('#inventoryEditFormat'),activeSize=group.draw?format.value:inventoryApparelSize(item);
-  const displayFormat=document.createElement('span');displayFormat.className='inventoryCommonLabel inventoryCommonSizeFormat';displayFormat.textContent='格式';
-  const editableFormat=document.createElement('input');editableFormat.setAttribute('aria-label','格式');editableFormat.value=activeSize;editableFormat.defaultValue=activeSize;
-  editableFormat.onchange=()=>{if(group.draw){format.value=editableFormat.value.trim();return;}const entered=inventoryApparelNormalizeSize(editableFormat.value);if(!entered||group.variants.some(v=>v.item!==item&&v.size===entered)){editableFormat.setCustomValidity('請輸入未重複的衣服尺寸');editableFormat.reportValidity();return;}editableFormat.setCustomValidity('');format.value=entered===activeSize?format.defaultValue:entered;};
-  editableFormat.oninput=()=>editableFormat.setCustomValidity('');
-  const activeFormat=wrap('inventoryCommonFormat',[displayFormat,editableFormat]);
-  for(const peer of group.variants){
-   const peerRow=Number(peer.item.row);
-   if(peerRow===row){
-    const active=wrap('inventoryCommonVariant',[field('url'),wrap('inventoryCommonFormatCode',[activeFormat,field('code')]),field('size')]);
-    active.dataset.inventoryActiveSize=peer.size;active.setAttribute('aria-label','正在編輯 '+peer.size);sizes.append(active);
-   }else{
-    const f=(title,value,key)=>{const l=document.createElement('label'),cap=document.createElement('span'),input=document.createElement('input');cap.className='inventoryCommonLabel'+(key==='format'?' inventoryCommonSizeFormat':'');cap.textContent=title;input.value=value;input.readOnly=true;input.dataset.inventoryPeerField=key;l.append(cap,input);return l;};
-    const val=names=>String(inventoryValue(peer.item,names,false)??'');
-    const inactive=wrap('inventoryCommonVariant',[f('商品網址',val(['商品網址','官網網址','網址','URL']),'url'),wrap('inventoryCommonFormatCode',[f('格式',peer.size,'format'),f('貨　　號',val(['貨號','條碼','SN']),'code')]),f(group.draw?'尺　　寸':'實際尺寸',val(['尺寸','大小','商品尺寸']),'size')]);
-    const switchTo=source=>{source.dataset.inventoryEditSizeRow=String(peerRow);inventoryApparelClickEditSize(source);};
-    inactive.querySelectorAll('input').forEach(input=>{input.addEventListener('click',()=>switchTo(input));input.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();switchTo(input);}});});sizes.append(inactive);
-   }
-  }
-  image.after(sizes);
- }else image.after(wrap('inventoryCommonSingleSpec',[field('url'),field('code'),field('format'),field('size')]));
- // After moving fields into the common groups, the legacy empty wrappers must
- // not consume flex gaps. Keep hidden size-format inputs in the same form.
- for(const oldGroup of grid.querySelectorAll(':scope > .inventoryEditTopFields,:scope > .inventoryNameFields,:scope > .inventoryPriceFields,:scope > .inventoryEditStockFields')){
-  if([...oldGroup.children].every(node=>node.matches('input[type="hidden"]'))){
-   for(const hidden of [...oldGroup.children])form.append(hidden);
-   oldGroup.remove();
-  }
- }
+// 庫存編輯視窗比照最新開團：一個視窗同時編輯單抽與抱盒，或同款衣服的所有尺寸。
+// 每個欄位用 data-inv-rows 記住會寫入哪幾筆庫存；沒改過的欄位不會送出。
+function inventoryEditColumns(){
+ return {ip:['IP','IP分類','IP類別'],role:['角色'],kind:['種類','類型','商品種類','品項'],name:['名稱','商品名稱','品名','商品'],japaneseName:['日文名','日文原名'],code:['貨號','商品貨號','條碼','SN'],storeBarcode:['店面條碼'],format:['格式'],original:['原價','定價','原售價','牌價'],price:['售價','價格','銷售價'],stock:['庫存','總庫存','數量','庫存量','商品庫存'],store:['店面','店面庫存','店鋪庫存','店面數量'],nonstock:inventoryNonstockHeaders,size:['尺寸','大小','商品尺寸'],image:['圖片','商品圖片','圖片網址','圖片連結','商品圖','照片'],url:['商品網址','官網網址','商品連結','官網連結','網址','URL','連結','來源網址'],note:['備註','備註欄','說明']};
 }
-
+function inventoryDrawNameParts(value){
+ const text=String(value??'').trim(),base=text.replace(inventoryDrawSuffix,'').replace(/\s*[（(]一包\d+枚[)）]\s*$/,'').trim();
+ return base?{base,tail:text.slice(base.length)}:{base:text,tail:''};
+}
+function inventoryEditImages(value){return launchSplitProductImages(value).join('、');}
+function inventoryEditorModel(item){
+ const row=Number(item.row),group=inventoryApparelGroups.get(row),columns=inventoryEditColumns();
+ const draw=!!group?.draw&&group.variants.length>1,apparel=!!group&&!group.draw;
+ const variants=draw||apparel?group.variants:[{item,size:''}];
+ const entries=variants.map(({item,size})=>{
+  const base=Object.fromEntries(Object.entries(columns).map(([key,names])=>[key,String(inventoryValue(item,names)??'')]));
+  const mermaid=inventoryIsMermaidIsland(item),quantity=mermaid?inventoryMermaidNonstock(item):null;
+  if(mermaid){if(base.stock.trim()==='-')base.stock='0';base.nonstock=quantity.value;}
+  base.original=launchOriginalInputValue(base.original);base.image=inventoryEditImages(base.image);
+  if(apparel)base.format=size;
+  const parts=draw?inventoryDrawNameParts(base.name):null;if(parts)base.name=parts.base;
+  return {item,row:Number(item.row),itemId:String(item.itemId??''),size,base,tail:parts?.tail||'',mermaid,legacy:!!quantity?.legacy};
+ });
+ const primary=draw?entries[0]:entries.find(entry=>entry.row===row);
+ return {draw,apparel,key:group?.key||'',entries,primary,grouped:entries.length>1};
+}
+function inventoryEditorMarkup(model){
+ const {entries,primary,draw,apparel,grouped}=model;
+ const attrs=(key,rows,value,id)=>`data-inv-field="${key}" data-inv-rows="${rows.join(',')}" data-original-value="${esc(value)}"${id?` id="inventoryEdit${key[0].toUpperCase()+key.slice(1)}"`:''}${id&&['name','role','url','code','format','japaneseName'].includes(key)?` name="${key}"`:''}${['code','storeBarcode','format','original','price','stock','store','nonstock','size'].includes(key)?' data-inv-half':''}`;
+ const extra={original:'inputmode="text" placeholder="數字／R99／$99"',price:'inputmode="decimal"',stock:'placeholder="整數、x 或 ?"',store:'inputmode="numeric"',nonstock:'inputmode="numeric" placeholder="0"',storeBarcode:'placeholder="選填，貨號查無商品時使用"',name:'required',japaneseName:'placeholder="由官網抓取，可手動填寫"'};
+ const titles={role:'角　　色',name:'名　　稱',original:'原　　價',price:'售　　價',code:'貨　　號',stock:'庫　　存',store:'店　　面',nonstock:'預　　訂',storeBarcode:'店面條碼',format:'格　　式',size:'尺　　寸',url:'商品網址',japaneseName:'日 文 名',note:'備　　註'};
+ // 共用欄位只寫入原本內容相同（或空白）的規格，避免蓋掉各規格不同的資料。
+ const shared=key=>{
+  const value=primary.base[key]||entries.map(entry=>entry.base[key]).find(Boolean)||'';
+  const targets=entries.filter(entry=>entry.base[key]===value||!entry.base[key]);
+  return {value,rows:targets.map(entry=>entry.row),partial:targets.length<entries.length?'各規格不同，只改 '+targets.map(entry=>entry.size).join('、'):''};
+ };
+ const own=(entry,key)=>({value:entry.base[key],rows:[entry.row],id:entry===primary,entry});
+ const input=(key,source,label='',more='')=>`<input type="${key==='url'?'url':'text'}" ${attrs(key,source.rows,source.value,source.id!==false)} ${key==='nonstock'&&source.entry?.mermaid?'data-mermaid-nonstock':''} aria-label="${esc((label||'')+(titles[key]||'').replace(/　| /g,''))}" ${extra[key]||''} ${more} value="${esc(source.value)}">`;
+ const field=(key,source,cls,{title=titles[key],label='',more='',after=''}={})=>`<label class="${cls}" data-edit-field="${key.toLowerCase()}"><span>${title}</span>${input(key,source,label,more)}${after}</label>`;
+ const hint=source=>source.partial?`<small class="invHint">${esc(source.partial)}</small>`:'';
+ const sharedField=(key,cls,options={})=>{const source=shared(key);return field(key,source,cls,{...options,after:(options.after||'')+hint(source)});};
+ const stock=(entry,label,cls,short=false)=>['stock',...(entry.mermaid?[]:['store']),'nonstock'].map(key=>field(key,own(entry,key),cls,{label,title:short?titles[key].replace(/　/g,''):titles[key]})).join('');
+ const images=(value,rows,name,inherit,sizes='')=>`<div class="invImages" data-inv-images="${rows.join(',')}"${inherit?' data-inv-inherit':''} data-inv-original="${esc(value)}" data-inv-name="${name}">${launchProductImagesMarkup(inherit?[]:launchSplitProductImages(value),name,true).replace('>商品圖片<','>商品圖片'+(sizes?'（'+esc(sizes)+'）':'')+'<')}</div>`;
+ // 各尺寸內容不同時（例如各自的圖片），每組不同的內容各有一個欄位，不會有改不到的規格。
+ const distinct=key=>[...new Set(entries.map(entry=>entry.base[key]))].map(value=>{const targets=entries.filter(entry=>entry.base[key]===value);return {value,rows:targets.map(entry=>entry.row),sizes:targets.map(entry=>entry.size).join('、'),id:targets.includes(primary)};});
+ const remove=entry=>grouped?`<button type="button" class="invVariantDelete" aria-label="刪除 ${esc(entry.size)}" onclick="deleteInventoryProductFromDialog([${entry.row}],this)">刪除</button>`:'';
+ const note=(source,label='',title=titles.note)=>`<label class="invFull invNote" data-edit-field="note"><span>${title}</span><textarea ${attrs('note',source.rows,source.value,source.id!==false)} aria-label="${label}備註" rows="3" placeholder="數量優惠可填：優惠：3包150；其他文字或網址可另起一行">${esc(source.value)}</textarea></label>`;
+ const kind=shared('kind'),ip=shared('ip');
+ const ips=[...new Set([ip.value,...inventoryAllCategoryValues].filter(value=>value&&value!=='全部'))];
+ let body=`<label class="invThird" data-edit-field="kind"><span>種　　類</span><select ${attrs('kind',kind.rows,kind.value,true)} name="kind" aria-label="種類" data-kind-value="${esc(kind.value)}" onchange="launchChooseKind(this)">${launchKindOptions(kind.value)}</select></label>`+sharedField('role','invThird')+sharedField('name','invThird invName',{after:`<button class="invNameClear" type="button" aria-label="清空名稱" title="清空名稱" onpointerdown="event.preventDefault()" onclick="const input=this.previousElementSibling;input.value='';input.focus();input.dispatchEvent(new Event('input',{bubbles:true}));">×</button>`});
+ const japanese=()=>{const source=shared('japaneseName');return field('japaneseName',source,'invFull',{after:`<button type="button" class="btn light" data-inventory-grab onclick="inventoryGrabJapaneseName(this)">抓抓</button>`+hint(source)});};
+ if(draw){
+  body+=entries.map((entry,index)=>{
+   const label=index?'抱盒':'單抽',legend=index&&entry.size!=='抱盒'?'抱盒（'+entry.size+'）':label,single=entries[0].base;
+   const sameURL=index&&entry.base.url&&entry.base.url===single.url,sameImage=!!index&&!!entry.base.image&&entry.base.image===single.image;
+   const url=own(entry,'url'),urlInput=sameURL?input('url',{...url,value:''},label,'data-inv-inherit placeholder="與單抽共用網址時可留空"').replace('data-original-value=""',`data-original-value="${esc(entry.base.url)}"`):input('url',url,label,index?'placeholder="與單抽共用網址時可留空"':'');
+   return `<fieldset class="invVariant"><legend>${esc(legend)}</legend>${remove(entry)}${field('code',own(entry,'code'),'invWide',{title:'貨號',label})}${field('original',own(entry,'original'),'invMoney',{title:'原價',label})}${field('price',own(entry,'price'),'invMoney',{title:'售價',label})}${field('storeBarcode',own(entry,'storeBarcode'),'invWide',{label})}${stock(entry,label,entry.mermaid?'invMoney':'invCount',true)}<label class="invAll" data-edit-field="url"><span>商品網址</span>${urlInput}</label>${images(entry.base.image,[entry.row],index?'inventoryBoxImages':'images',sameImage)}</fieldset>`;
+  }).join('')+sharedField('size','invFull')+japanese()+note(own(entries[0],'note'),'單抽',entries[1].base.note?'單抽備註':titles.note)+(entries[1].base.note?note(own(entries[1],'note'),'抱盒','抱盒備註'):'');
+ }else if(apparel){
+  const one=['original','price'].every(key=>entries.every(entry=>entry.base[key]===primary.base[key])),photos=distinct('image'),notes=distinct('note');
+  if(one)body+=sharedField('original','invHalf')+sharedField('price','invHalf');
+  body+=photos.map(source=>images(source.value,source.rows,source.id?'images':'inventorySizeImages',false,photos.length>1?source.sizes:'')).join('');
+  body+=`<section class="invSizes"><div class="invSizeHeading"><button type="button" aria-label="新增尺寸" onclick="inventoryApparelStartAddSize(this,${primary.row})">+</button><strong>尺寸資料</strong></div>${entries.map(entry=>`<div class="invSizeBlock">${field('format',own(entry,'format'),'invFormat',{title:'格式',label:entry.size})}${field('url',own(entry,'url'),'invSizeUrl',{label:entry.size})}${field('code',own(entry,'code'),'invSizeCode',{title:'貨號',label:entry.size})}${field('size',own(entry,'size'),'invSizeActual',{title:'實際尺寸',label:entry.size,more:'data-inventory-apparel-measures placeholder="例如 長73 寬55 肩50 袖22"'})}${field('storeBarcode',own(entry,'storeBarcode'),'invSizeBarcode',{label:entry.size})}${stock(entry,entry.size,'invSizeCount',true)}${one?'':field('original',own(entry,'original'),'invSizePrice',{title:'原價',label:entry.size})+field('price',own(entry,'price'),'invSizePrice',{title:'售價',label:entry.size})}${remove(entry)}</div>`).join('')}</section>`;
+  body+=japanese()+notes.map(source=>note(source,notes.length>1?source.sizes:'',notes.length>1?'備註 '+source.sizes:titles.note)).join('');
+ }else{
+  const only=entries[0];
+  body+=field('original',own(only,'original'),'invThird')+field('price',own(only,'price'),'invThird')+field('code',own(only,'code'),'invThird invCode')+stock(only,'',only.mermaid?'invHalf':'invThird')+field('storeBarcode',own(only,'storeBarcode'),'invFull')+field('format',own(only,'format'),'invHalf')+field('size',own(only,'size'),'invHalf')+images(only.base.image,[only.row],'images',false)+field('url',own(only,'url'),'invFull')+japanese()+note(own(only,'note'));
+ }
+ return `<div class="invIp" data-edit-field="ip"><select ${attrs('ip',ip.rows,ip.value,true)} aria-label="IP">${ip.value?'':'<option value="" selected>請選擇 IP</option>'}${ips.map(value=>`<option value="${esc(value)}"${value===ip.value?' selected':''}>${esc(value)}</option>`).join('')}</select>${hint(ip)}</div><div class="invFields">${body}</div><div class="dialogActions"><button type="button" class="btn orderDelete" style="margin-right:auto" onclick="deleteInventoryProductFromDialog([${entries.map(entry=>entry.row).join(',')}],this)">刪除商品</button><button type="button" class="btn light" onclick="closeDialog()">取消</button><button class="btn" type="submit">確定</button></div>`;
+}
 function openInventoryEditDialog(row){
-if(inventoryProductSaves.has(Number(row))){inventorySaveNotice('此商品正在背景儲存，請稍候再編輯');return;}
-const item=inventoryRows.find(entry=>Number(entry.row)===Number(row));if(!item)return;
-const val=names=>String(inventoryValue(item,names)??'');
-const apparelGroup=inventoryApparelGroups.get(Number(row));
-const grouped=apparelGroup?.variants.length>1?apparelGroup:null;
-const mermaid=inventoryIsMermaidIsland(item);
-const stockValue=val(['庫存','總庫存','數量','庫存量','商品庫存']);
-const stockInputValue=stockValue.trim()==='-'&&mermaid?'0':stockValue;
-const mermaidQuantity=mermaid?inventoryMermaidNonstock(item):null;
-const label=(desktop,mobile=desktop.replace(/　/g,''))=>`<span class="inventoryDesktopLabel">${desktop}</span><span class="inventoryMobileLabel">${mobile}</span>`;
-const storeField=mermaid?'':`<label data-edit-field="store">${label('店　　面','店面')}<input id="inventoryEditStore" inputmode="numeric" value="${esc(val(['店面','店面庫存','店鋪庫存','店面數量']))}"></label>`;
-document.body.insertAdjacentHTML('beforeend',`<div id="appDialog" class="dialogOverlay"><div class="dialogCard inventoryEditDialog${mermaid?' isMermaidInventoryEdit':''}"><form onsubmit="submitInventoryEdit(event,${Number(row)})"><div class="dialogGrid"><div class="inventoryEditTopFields"><label data-edit-field="ip">${label('IP','IP')}<input id="inventoryEditIp" value="${esc(val(['IP','IP分類','IP類別']))}"></label><label data-edit-field="role">${label('角　　色','角色')}<input id="inventoryEditRole" value="${esc(val(['角色']))}"></label><label data-edit-field="kind">${label('種　　類','種類')}<select id="inventoryEditKind" name="kind" aria-label="種類" data-original-value="${esc(val(['種類','類型','商品種類','品項']))}" data-kind-value="${esc(val(['種類','類型','商品種類','品項']))}" onchange="launchChooseKind(this)">${launchKindOptions(val(['種類','類型','商品種類','品項']))}</select></label></div><div class="inventoryNameFields"><label data-edit-field="name">${label('名　　稱','名稱')}<input id="inventoryEditName" value="${esc(val(['名稱','商品名稱','品名','商品']))}" required></label><label data-edit-field="japanesename">${label('原　　名','原名')}<div style="display:flex;gap:10px;align-items:center"><input id="inventoryEditJapaneseName" value="${esc(val(['日文名','日文原名']))}" style="flex:1;min-width:0"><button type="button" class="btn light inventoryDesktopGrab" data-inventory-grab onclick="inventoryGrabJapaneseName(this)">抓抓</button></div></label></div><div class="inventoryPriceFields"><label data-edit-field="code">${label('貨　　號','貨號')}<input id="inventoryEditCode" value="${esc(val(['貨號','商品貨號','條碼','SN']))}"></label>${grouped?`<input type="hidden" id="inventoryEditFormat" value="${esc(val(['格式']))}">`:`<label class="inventoryMobileFormat" data-edit-field="format">${label('格　　式')}<input id="inventoryEditFormat" value="${esc(val(['格式']))}"></label>`}<label data-edit-field="original">${label('原　　價','原價')}<input id="inventoryEditOriginal" inputmode="text" placeholder="數字／R99 人民幣／$99 美元" value="${esc(launchOriginalInputValue(val(['原價','定價','原售價','牌價'])))}"></label><label data-edit-field="price">${label('售　　價','售價')}<input id="inventoryEditPrice" inputmode="decimal" value="${esc(val(['售價','價格','銷售價']))}"></label></div><div class="inventoryEditStockFields"><label data-edit-field="stock">${label('庫　　存','庫存')}<input id="inventoryEditStock" value="${esc(stockInputValue)}" placeholder="整數、x 或 ?"></label>${storeField}<label data-edit-field="nonstock">${label('非　　現','非現')}<input id="inventoryEditNonstock" inputmode="numeric" ${mermaid?'data-mermaid-nonstock':''} value="${esc(mermaidQuantity?.value??val(inventoryNonstockHeaders))}" placeholder="0"></label></div><label data-edit-field="storebarcode" class="full stackField">${label('店面條碼','店面條碼')}<input id="inventoryEditStoreBarcode" type="text" value="${esc(val(['店面條碼']))}" placeholder="選填，貨號查無商品時使用"></label><label data-edit-field="size" class="full stackField">${apparelGroup?label('實際尺寸','實際尺寸'):label('尺　　寸','尺寸')}<input id="inventoryEditSize" value="${esc(val(['尺寸','大小','商品尺寸']))}" ${apparelGroup?'data-inventory-apparel-measures aria-label="實際尺寸（用空格分隔）" placeholder="以空格分隔，例如 長73 寬55 肩50 袖22"':''}></label><label data-edit-field="image" class="full stackField">${label('圖片網址','圖片')}<div class="inventoryEditImageRow"><input id="inventoryEditImage" placeholder="貼圖片或網址" type="url" value="${esc(val(['圖片','商品圖片','圖片網址','圖片連結','商品圖','照片']))}"><button class="btn light" type="button" data-inventory-image-cutout onclick="inventoryImageCutout(this,${Number(row)})">去背</button><button class="btn light" type="button" data-inventory-cutout-cancel hidden aria-label="取消去背回填">×</button></div></label><p class="inventoryEditCutoutStatus" data-inventory-cutout-status role="status" hidden></p><label data-edit-field="url" class="full stackField">${label('網　　址','網址')}<input id="inventoryEditUrl" type="url" value="${esc(val(['商品網址','官網網址','商品連結','官網連結','網址','URL','連結','來源網址']))}"></label><label data-edit-field="note" class="full stackField">${label('備　　註','備註')}<textarea id="inventoryEditNote" rows="3" placeholder="數量優惠可填：優惠：3包150；其他文字或網址可另起一行">${esc(val(['備註','備註欄','說明']))}</textarea></label></div><div class="dialogActions"><button type="button" class="btn orderDelete" style="margin-right:auto" onclick="deleteInventoryProductFromDialog(${Number(row)},this)">${label('刪除商品','刪除')}</button><button type="button" class="btn light inventoryMobileGrab" data-inventory-grab onclick="inventoryGrabJapaneseName(this)">抓抓</button><button type="button" class="btn light" onclick="closeDialog()">取消</button><button class="btn" type="submit">SAVE</button></div></form></div></div>`);
-const form=document.getElementById('inventoryEditUrl').closest('form');
-if(apparelGroup){form.dataset.inventoryApparelKey=apparelGroup.key;form.dataset.inventoryApparelSize=apparelGroup.draw?'':inventoryApparelSize(item);form.jiwuInventoryApparelItemId=String(item.itemId??'');form.jiwuInventoryApparelOwner=item;form.jiwuInventorySizeSignature=inventoryApparelFormSignature(form);}
-inventoryEditorResponsive(form,Number(row),item,grouped);
-if(apparelGroup)form.jiwuInventorySizeSignature=inventoryApparelFormSignature(form);
-inventoryBindProductInfo(form,'inventoryEdit',!!apparelGroup);inventoryBindPriceHistory(form);
-if(mermaidQuantity?.legacy){
- const input=document.getElementById('inventoryEditNonstock');
- input.addEventListener('input',()=>{input.dataset.legacyEdited='1';});
-}
-void launchLoadProductKinds(document.getElementById('appDialog'));
+ const item=inventoryRows.find(entry=>Number(entry.row)===Number(row));if(!item)return;
+ const model=inventoryEditorModel(item);
+ if(model.entries.some(entry=>inventoryProductSaves.has(entry.row))){inventorySaveNotice('此商品正在背景儲存，請稍候再編輯');return;}
+ document.body.insertAdjacentHTML('beforeend',`<div id="appDialog" class="dialogOverlay"><div class="dialogCard inventoryEditDialog"><form class="invEditor" onsubmit="submitInventoryEdit(event)">${inventoryEditorMarkup(model)}</form></div></div>`);
+ const overlay=document.getElementById('appDialog'),form=overlay.querySelector('form');
+ overlay.open=true;form.jiwuInventoryEditor=model;
+ for(const holder of form.querySelectorAll('.invImages')){
+  const hidden=holder.querySelector('input[type="hidden"]');
+  hidden.dataset.invField='image';hidden.dataset.invRows=holder.dataset.invImages;hidden.dataset.originalValue=holder.dataset.invOriginal;
+  if(holder.hasAttribute('data-inv-inherit'))hidden.dataset.invInherit='';
+  if(holder.dataset.invName==='images')hidden.id='inventoryEditImage';
+ }
+ // 儲存時欄位會自動轉半形與換算尺寸，原值先用同樣規則換算，沒動過的欄位才不會被當成修改。
+ for(const input of form.querySelectorAll('[data-inv-half]')){
+  const shown=input.value;input.value=input.dataset.originalValue;inventoryNormalizeField(input,true);
+  input.dataset.originalValue=input.value;input.value=shown;
+ }
+ for(const entry of model.entries)if(entry.legacy){
+  const input=form.querySelector(`[data-inv-field="nonstock"][data-inv-rows="${entry.row}"]`);
+  input.addEventListener('input',()=>{input.dataset.legacyEdited='1';});
+ }
+ form.jiwuInventorySizeSignature=inventoryApparelFormSignature(form);
+ inventoryBindProductInfo(form,'inventoryEdit',model.draw||model.apparel);inventoryBindPriceHistory(form);
+ void launchLoadProductKinds(overlay);
 }
 let inventoryNameGrabBusy=false;
 async function inventoryGrabVisibleNames(button){
@@ -16982,7 +16834,7 @@ function inventoryNormalizeField(input,convertSize=false){
  if(value!==before){input.value=value;if(start!=null&&input.setSelectionRange)input.setSelectionRange(start,end??start);}
  return value;
 }
-function inventoryIsHalfWidthField(input){return !!input?.matches?.('.inventoryOrderInput,.inventoryStockInput,.inventoryInlinePriceInput,#inventoryEditCode,#inventoryEditStoreBarcode,#inventoryEditFormat,#inventoryEditOriginal,#inventoryEditPrice,#inventoryEditStock,#inventoryEditStore,#inventoryEditNonstock,#inventoryEditSize,#inventoryAddCode,#inventoryAddStoreBarcode,#inventoryAddOriginal,#inventoryAddPrice,#inventoryAddFormat,#inventoryAddSize,[data-launch-product-form] [name=code],[data-launch-product-form] [name=original],[data-launch-product-form] [name=price],[data-launch-product-form] [name=format],[data-launch-product-form] [name=size]');}
+function inventoryIsHalfWidthField(input){return !!input?.matches?.('[data-inv-half],.inventoryOrderInput,.inventoryStockInput,.inventoryInlinePriceInput,#inventoryEditCode,#inventoryEditStoreBarcode,#inventoryEditFormat,#inventoryEditOriginal,#inventoryEditPrice,#inventoryEditStock,#inventoryEditStore,#inventoryEditNonstock,#inventoryEditSize,#inventoryAddCode,#inventoryAddStoreBarcode,#inventoryAddOriginal,#inventoryAddPrice,#inventoryAddFormat,#inventoryAddSize,[data-launch-product-form] [name=code],[data-launch-product-form] [name=original],[data-launch-product-form] [name=price],[data-launch-product-form] [name=format],[data-launch-product-form] [name=size]');}
 document.addEventListener('input',event=>{if(!event.isComposing&&inventoryIsHalfWidthField(event.target))inventoryNormalizeField(event.target);});
 document.addEventListener('compositionend',event=>{if(inventoryIsHalfWidthField(event.target))inventoryNormalizeField(event.target);});
 document.addEventListener('change',event=>{if(inventoryIsHalfWidthField(event.target))inventoryNormalizeField(event.target,true);});
@@ -17035,7 +16887,7 @@ function inventoryBindProductInfo(form,prefix,apparelManual=false){
     }
     let count=0;for(const field of automaticFields){
      const value=field.key==='image'?preparedImage:data.item?.[field.key];
-     if(!field.input.value.trim()&&value!==undefined&&value!==null&&String(value).trim()){field.input.value=field.key==='original'?launchOriginalInputValue(value):inventoryIsHalfWidthField(field.input)?inventoryHalfWidth(value):String(value);count++;}
+     if(!field.input.value.trim()&&value!==undefined&&value!==null&&String(value).trim()){field.input.value=field.key==='original'?launchOriginalInputValue(value):inventoryIsHalfWidthField(field.input)?inventoryHalfWidth(value):String(value);if(field.input.type==='hidden'&&field.key==='image')launchProductImageRender(field.input.closest('.launchProductImages'),launchSplitProductImages(field.input.value));count++;}
     }
     form.jiwuInventoryDetected={...data.item,url};
     const absent=automaticFields.filter(field=>field.key!=='format'&&!field.input.value.trim()).map(field=>field.label);
@@ -17055,47 +16907,104 @@ function inventoryBindProductInfo(form,prefix,apparelManual=false){
 }
 async function inventoryGrabJapaneseName(button){const form=button.closest('form');if(!form.jiwuFillInventoryInfo)inventoryBindProductInfo(form,'inventoryEdit');await form.jiwuFillInventoryInfo(true);}
 
-async function deleteInventoryProductFromDialog(row,button){const savedDialog=document.getElementById('appDialog');
-if(!confirm('確定刪除此庫存商品？'))return;
-button.disabled=true;
-try{await apiBackground('deleteInventoryProduct',{row});inventoryRows=inventoryRows.filter(item=>Number(item.row)!==Number(row));prepareInventoryRows();saveInventorySessionCache();savedDialog?.remove();renderInventoryContent();inventoryLoadedAt=0;await loadInventory(true);}catch(error){console.error('刪除失敗：'+error.message);button.disabled=false;}
+async function deleteInventoryProductFromDialog(rows,button){const savedDialog=document.getElementById('appDialog');
+const targets=rows.map(row=>inventoryRows.find(item=>Number(item.row)===Number(row))).filter(Boolean);if(!targets.length)return;
+const entries=button.form?.jiwuInventoryEditor?.entries||[],names=targets.map(item=>entries.find(entry=>entry.row===Number(item.row))?.size).filter(Boolean);
+const title=String(inventoryValue(targets[0],['名稱','商品名稱','品名','商品'])||'');
+if(!confirm(entries.length>1?'確定刪除「'+title+'」的 '+names.join('、')+'（共 '+targets.length+' 筆庫存）？':'確定刪除此庫存商品？'))return;
+button.disabled=true;let failure='',removed=0;
+for(const item of targets){
+ try{await apiBackground('deleteInventoryProduct',{row:Number(item.row)});removed++;inventoryRows=inventoryRows.filter(entry=>Number(entry.row)!==Number(item.row));}
+ catch(error){failure=error.message;break;}
 }
-function groupedEditCollision(form,data,item){
- if(!form.dataset.inventoryApparelKey)return false;
- if(data.code&&inventoryRows.some(peer=>peer!==item&&['貨號','店面條碼'].some(key=>inventoryBarcodeKey(inventoryValue(peer,[key],false))===inventoryBarcodeKey(data.code)))){alert('這個貨號已使用，請填寫此尺寸自己的貨號。');return true;}
- return false;
+if(removed){prepareInventoryRows();saveInventorySessionCache();savedDialog?.remove();renderInventoryContent();inventoryLoadedAt=0;}
+if(failure){button.disabled=false;alert('刪除未完成：'+failure);}
+if(removed)await loadInventory(true);
 }
 function inventoryEditFieldValue(key,value){let text=toHalfWidthDigits(String(value??'')).trim();if(key==='original')return inventoryNormalizeOriginal(text);if(key==='price')return text.replace(/[，,\s]/g,'');if(key==='stock')return text.toLowerCase()||'0';if(['store','nonstock'].includes(key))return text||'0';return text;}
-async function submitInventoryEdit(event,row){
+function inventoryEditInputValue(input,value=input.value){
+ const key=input.dataset.invField;
+ if(key==='image')return inventoryEditImages(value);
+ return ['original','price','stock','store','nonstock'].includes(key)?inventoryEditFieldValue(key,value):String(value??'').trim();
+}
+function inventoryCollectEdits(form){
+ const {entries,draw,apparel,grouped}=form.jiwuInventoryEditor,edits=new Map(entries.map(entry=>[entry.row,{}]));
+ const problem=(message,input)=>{const error=Error(message);error.input=input;throw error;};
+ for(const input of form.querySelectorAll('[data-inv-rows]')){
+  const key=input.dataset.invField,original=inventoryEditInputValue(input,input.dataset.originalValue);
+  let value=inventoryEditInputValue(input);
+  if(!value&&input.dataset.invInherit!==undefined)value=inventoryEditInputValue(form.querySelector(`[data-inv-field="${key}"][data-inv-rows="${entries[0].row}"]`));
+  if(value===original&&input.dataset.legacyEdited!=='1')continue;
+  if(key==='name'&&!value)problem('請填寫商品名稱',input);
+  if(key==='stock'&&!/^\d+$/.test(value)&&!['x','?'].includes(value))problem('庫存請輸入整數、x 或 ?',input);
+  if(key==='store'&&!/^\d+$/.test(value))problem('店面數量請輸入非負整數',input);
+  if(key==='nonstock'&&(!/^\d+$/.test(value)||!Number.isSafeInteger(Number(value))))problem('預訂數量請輸入非負整數',input);
+  if(key==='original'&&value!==''&&!/^(?:R|USD)?\d+(?:\.\d+)?$/.test(value))problem('原價請輸入數字，人民幣可填 R99，美元可填 $99',input);
+  if(key==='price'&&value!==''&&!/^\d+(?:\.\d+)?$/.test(value))problem('售價請輸入有效數字',input);
+  if(key==='image'&&value&&value.split('、').some(url=>!launchSafeURL(url)))problem('請填寫有效圖片網址',input);
+  if(key==='format'&&apparel){value=inventoryApparelNormalizeSize(value);if(!value)problem('請填一個有效衣服尺寸，例如 L 或 XL',input);}
+  for(const row of input.dataset.invRows.split(',').map(Number)){
+   const entry=entries.find(item=>item.row===row);
+   if(key==='nonstock'&&input.hasAttribute('data-mermaid-nonstock'))edits.get(row).preorderQuantity=value;
+   else edits.get(row)[key]=key==='name'?value+entry.tail:value;
+  }
+ }
+ if(apparel){
+  const sizes=entries.map(entry=>edits.get(entry.row).format||entry.size);
+  if(new Set(sizes).size!==sizes.length)problem('衣服尺寸不能重複');
+ }
+ for(const entry of entries){
+  const data=edits.get(entry.row);
+  if(apparel&&data.size!==undefined&&data.format===undefined&&!String(inventoryValue(entry.item,['格式'],false)||'').trim()){
+   const prefix=data.size.normalize('NFKC').trim().match(/^([^\s/／:：|｜]+)(?=$|[\s/／:：|｜])/u)?.[1];
+   if(inventoryApparelNormalizeSize(prefix)!==entry.size)data.format=entry.size;
+  }
+  if(!Object.keys(data).length){edits.delete(entry.row);continue;}
+  if(apparel&&(data.size!==undefined||data.format!==undefined))data.inventoryApparelExactSize=true;
+  let sameCode=false;
+  if(grouped&&data.code){
+   const code=inventoryBarcodeKey(data.code),rows=new Set(entries.map(item=>item.row));
+   const uses=peer=>['貨號','店面條碼'].some(key=>inventoryBarcodeKey(inventoryValue(peer,[key],false))===code);
+   // 官網的單抽與抱盒常用同一個貨號，和開團一樣允許；衣服各尺寸仍要用自己的貨號。
+   if(inventoryRows.some(peer=>Number(peer.row)!==entry.row&&!(draw&&rows.has(Number(peer.row)))&&uses(peer))||
+      apparel&&entries.some(peer=>peer!==entry&&inventoryBarcodeKey(edits.get(peer.row)?.code||'')===code))problem('貨號 '+data.code+' 已使用，請填寫這個規格自己的貨號。');
+   sameCode=draw&&entries.some(peer=>peer!==entry&&uses(peer.item));
+  }
+  if(grouped&&entry.itemId&&!sameCode)data.expectedInventoryId=entry.itemId;
+ }
+ return edits;
+}
+async function submitInventoryEdit(event){
 event.preventDefault();const form=event.currentTarget,button=form.querySelector('[type=submit]');if(button.disabled)return;
-const currentItem=inventoryRows.find(item=>Number(item.row)===Number(row));
-if(form.dataset.inventoryApparelKey&&(!currentItem||(form.jiwuInventoryApparelItemId?String(currentItem.itemId)!==form.jiwuInventoryApparelItemId:currentItem!==form.jiwuInventoryApparelOwner))){alert('此尺寸的商品資料已變更，請關閉後重新編輯。');return;}
-button.disabled=true;button.textContent='SAVE…';
-await form.jiwuFillInventoryInfo?.();form.querySelectorAll('input').forEach(input=>{if(inventoryIsHalfWidthField(input))inventoryNormalizeField(input,true);});
-const storeInput=form.querySelector('#inventoryEditStore'),nonstockInput=form.querySelector('#inventoryEditNonstock');
-const mermaid=nonstockInput.hasAttribute('data-mermaid-nonstock');
-const data={row,ip:document.getElementById('inventoryEditIp').value.trim(),role:document.getElementById('inventoryEditRole').value.trim(),kind:document.getElementById('inventoryEditKind').value.trim(),name:document.getElementById('inventoryEditName').value.trim(),japaneseName:document.getElementById('inventoryEditJapaneseName').value.trim(),code:document.getElementById('inventoryEditCode').value.trim(),storeBarcode:document.getElementById('inventoryEditStoreBarcode').value.trim(),format:document.getElementById('inventoryEditFormat').value.trim(),original:inventoryNormalizeOriginal(normalizeMoneyInput(document.getElementById('inventoryEditOriginal'))),price:normalizeMoneyInput(document.getElementById('inventoryEditPrice')).replace(/[，,\s]/g,''),stock:toHalfWidthDigits(document.getElementById('inventoryEditStock').value).trim().toLowerCase()||'0',...(storeInput?{store:toHalfWidthDigits(storeInput.value).trim()||'0'}:{}),nonstock:toHalfWidthDigits(nonstockInput.value).trim()||'0',size:document.getElementById('inventoryEditSize').value.trim(),image:document.getElementById('inventoryEditImage').value.trim(),url:document.getElementById('inventoryEditUrl').value.trim(),note:document.getElementById('inventoryEditNote').value.trim()};
-if(!/^\d+$/.test(data.stock)&&!['x','?'].includes(data.stock)){alert('庫存請輸入整數、x 或 ?');button.disabled=false;button.textContent='SAVE';return;}if(data.store!==undefined&&!/^\d+$/.test(data.store)){alert('店面數量請輸入非負整數');button.disabled=false;button.textContent='SAVE';return;}for(const [label,value] of [['原價',data.original],['售價',data.price]])if(value!==''&&!(label==='原價'?/^(?:R|USD)?\d+(?:\.\d+)?$/:/^\d+(?:\.\d+)?$/).test(value)){alert(label==='原價'?'原價請輸入數字，人民幣可填 R99，美元可填 $99':label+'請輸入有效數字');button.disabled=false;button.textContent='SAVE';return;}
-const item=inventoryRows.find(entry=>Number(entry.row)===Number(row));if(!item)return;
-const fields={ip:['IP','IP分類','IP類別'],role:['角色'],kind:['種類','類型','商品種類','品項'],name:['名稱','商品名稱','品名','商品'],japaneseName:['日文名','日文原名'],code:['貨號','商品貨號','條碼','SN'],storeBarcode:['店面條碼'],format:['格式'],original:['原價','定價','原售價','牌價'],price:['售價','價格','銷售價'],stock:['庫存','總庫存','數量','庫存量','商品庫存'],store:['店面','店面庫存','店鋪庫存','店面數量'],nonstock:inventoryNonstockHeaders,size:['尺寸','大小','商品尺寸'],image:['圖片','商品圖片','圖片網址','圖片連結','商品圖','照片'],url:['商品網址','官網網址','商品連結','官網連結','網址','URL','連結','來源網址'],note:['備註','備註欄','說明']};
-for(const key of Object.keys(fields)){const input=document.getElementById('inventoryEdit'+key[0].toUpperCase()+key.slice(1));if(key==='nonstock'&&mermaid&&nonstockInput.dataset.legacyEdited==='1')continue;if(input&&inventoryEditFieldValue(key,input.dataset.originalValue??input.defaultValue)===String(data[key]??''))delete data[key];}
-if(form.dataset.inventoryApparelSize&&data.size!==undefined&&!form.querySelector('#inventoryEditFormat').value.trim()){const known=form.dataset.inventoryApparelSize,prefix=data.size.normalize('NFKC').trim().match(/^([^\s/／:：|｜]+)(?=$|[\s/／:：|｜])/u)?.[1];if(inventoryApparelNormalizeSize(prefix)!==known)data.format=known;}
-if(data.nonstock!==undefined&&(!/^\d+$/.test(data.nonstock)||mermaid&&!Number.isSafeInteger(Number(data.nonstock)))){alert('非現數量請輸入非負整數');button.disabled=false;button.textContent='SAVE';return;}
-if(mermaid&&data.nonstock!==undefined){data.preorderQuantity=data.nonstock;delete data.nonstock;fields.preorderQuantity=inventoryNonstockHeaders;}
-if(Object.keys(data).length===1){closeDialog();return;}
-if(groupedEditCollision(form,data,currentItem)){button.disabled=false;button.textContent='SAVE';return;}
-if(form.jiwuInventoryApparelItemId)data.expectedInventoryId=form.jiwuInventoryApparelItemId;
-if(data.stock!==undefined&&data.nonstock===undefined&&data.preorderQuantity===undefined&&data.ip===undefined){data.adjustPreorder='1';data.expectedInventoryId=String(item.itemId??'');data.expectedStock=String(inventoryValue(item,['庫存','總庫存','數量'],false)??'');}
-if(form.dataset.inventoryApparelSize&&(data.size!==undefined||data.format!==undefined))data.inventoryApparelExactSize=true;
-const previous=[],lockedRows=[Number(row)];
-for(const [key,names] of Object.entries(fields)){if(!Object.hasOwn(data,key))continue;let col=inventoryHeaderIndex(names);if(col<0&&key==='japaneseName'){col=inventoryHeaders.length;inventoryHeaders.push('日文名');while(item.values.length<=col)item.values.push('');if(item.display)while(item.display.length<=col)item.display.push('');}if(col<0)continue;previous.push({col,value:item.values[col],display:item.display?.[col]});const value=key==='preorderQuantity'?String(Number(data[key]))+'v':data[key];item.values[col]=value;if(item.display)item.display[col]=value;}
+const model=form.jiwuInventoryEditor;
+if(form.jiwuImageCutouts?.size||form.jiwuCutoutUploads?.size){alert('圖片還在處理，請等回填後再按確定。');return;}
+button.disabled=true;button.textContent='儲存中…';
+const reopen=()=>{button.disabled=false;button.textContent='確定';};
+await form.jiwuFillInventoryInfo?.();if(!form.isConnected)return;
+form.querySelectorAll('input').forEach(input=>{if(inventoryIsHalfWidthField(input))inventoryNormalizeField(input,true);});
+const items=new Map(model.entries.map(entry=>[entry.row,inventoryRows.find(item=>Number(item.row)===entry.row)]));
+if(model.entries.some(entry=>{const item=items.get(entry.row);return !item||(entry.itemId?String(item.itemId??'')!==entry.itemId:model.grouped&&item!==entry.item);})){alert('商品資料已變更，請關閉後重新編輯。');reopen();return;}
+if(model.entries.some(entry=>inventoryProductSaves.has(entry.row))){alert('此商品正在背景儲存，請稍候再試。');reopen();return;}
+let edits;
+try{edits=inventoryCollectEdits(form);}catch(error){alert(error.message);reopen();if(error.input?.type!=='hidden')error.input?.focus();return;}
+if(!edits.size){closeDialog();return;}
+const columns={...inventoryEditColumns(),preorderQuantity:inventoryNonstockHeaders},jobs=[];
+for(const [row,changes] of edits){
+ const item=items.get(row),data={row,...changes},previous=[];
+ for(const [key,names] of Object.entries(columns)){if(!Object.hasOwn(data,key))continue;let col=inventoryHeaderIndex(names);if(col<0&&key==='japaneseName'){col=inventoryHeaders.length;inventoryHeaders.push('日文名');while(item.values.length<=col)item.values.push('');if(item.display)while(item.display.length<=col)item.display.push('');}if(col<0)continue;previous.push({col,value:item.values[col],display:item.display?.[col]});const value=key==='preorderQuantity'?String(Number(data[key]))+'v':data[key];item.values[col]=value;if(item.display)item.display[col]=value;}
+ jobs.push({row,item,data,previous,label:String(inventoryValue(item,['名稱','商品名稱'])||'')+(model.grouped?' '+model.entries.find(entry=>entry.row===row).size:'')});
+}
 closeDialog();prepareInventoryRows();renderInventoryContent();
 const pending=Promise.resolve().then(async()=>{
-try{const result=await api('updateInventoryProduct',data);if(data.preorderQuantity!==undefined&&result.nonstock!==String(Number(data.preorderQuantity))+'v')throw Error('非現數量未儲存，請重新整理後再試');if(result.shortageCol!==undefined)inventoryApplyShortageResult(item,result);if(result.nonstock!==undefined){const col=inventoryHeaderIndex(inventoryNonstockHeaders);if(col>=0){item.values[col]=result.nonstock;if(item.display)item.display[col]=String(result.nonstock);}}if(result.roleRename){const ids=new Set(result.roleRename.rows.map(Number)),roleCol=inventoryHeaderIndex(['角色']);if(roleCol>=0)inventoryRows.forEach(peer=>{if(ids.has(Number(peer.row))){peer.values[roleCol]=result.roleRename.to;if(peer.display)peer.display[roleCol]=result.roleRename.to;}});}inventoryLoadedAt=Date.now();}
-catch(error){for(const old of previous){item.values[old.col]=old.value;if(item.display)item.display[old.col]=old.display;}inventoryLoadedAt=0;alert('「'+(data.name||inventoryValue(item,['名稱','商品名稱']))+jiwuErrorText(error,'system'));}
-finally{lockedRows.forEach(key=>{if(inventoryProductSaves.get(key)===pending)inventoryProductSaves.delete(key);});prepareInventoryRows();if(!inventoryProductSaves.size)saveInventorySessionCache();renderInventoryContent();inventorySaveNotice(inventoryProductSaves.size?'商品背景儲存中…':'背景儲存作業已結束');}
+const failures=[];
+for(const {item,data,previous,label} of jobs){
+try{const result=await api('updateInventoryProduct',data);if(data.preorderQuantity!==undefined&&result.nonstock!==String(Number(data.preorderQuantity))+'v')throw Error('預訂數量未儲存，請重新整理後再試');if(result.shortageCol!==undefined)inventoryApplyShortageResult(item,result);if(result.nonstock!==undefined){const col=inventoryHeaderIndex(inventoryNonstockHeaders);if(col>=0){item.values[col]=result.nonstock;if(item.display)item.display[col]=String(result.nonstock);}}inventoryLoadedAt=Date.now();}
+catch(error){for(const old of previous){item.values[old.col]=old.value;if(item.display)item.display[old.col]=old.display;}failures.push('「'+label+'」'+jiwuErrorText(error,'system'));}
+}
+if(failures.length){inventoryLoadedAt=0;alert(failures.join('\n'));}
+jobs.forEach(({row})=>{if(inventoryProductSaves.get(row)===pending)inventoryProductSaves.delete(row);});prepareInventoryRows();if(!inventoryProductSaves.size)saveInventorySessionCache();renderInventoryContent();inventorySaveNotice(inventoryProductSaves.size?'商品背景儲存中…':failures.length?'有商品未儲存':'背景儲存作業已結束');
 });
-lockedRows.forEach(key=>inventoryProductSaves.set(key,pending));inventorySaveNotice('已關閉編輯，商品背景儲存中…');
+jobs.forEach(({row})=>inventoryProductSaves.set(row,pending));inventorySaveNotice('已關閉編輯，商品背景儲存中…');
 await pending;
 }
 function beginInventoryPriceEdit(row,button){if(inventoryProductSaves.has(Number(row))){inventorySaveNotice('此商品正在背景儲存，請稍候再編輯');return;}const item=inventoryRows.find(x=>Number(x.row)===Number(row));if(!item)return;const current=inventoryValue(item,['售價','價格','銷售價']);const input=document.createElement('input');input.className='inventoryInlinePriceInput';input.type='text';input.inputMode='decimal';input.value=String(current??'');input.setAttribute('aria-label','修改售價');button.replaceWith(input);input.focus();input.select();let finished=false;const finish=async save=>{if(finished)return;finished=true;if(!save){renderInventoryContent();return;}const price=normalizeMoneyInput(input).replace(/[，,\s]/g,'');if(!/^\d+(?:\.\d+)?$/.test(price)){alert('請輸入有效售價');renderInventoryContent();return;}const old=String(current??'').replace(/,/g,'');if(price===old){renderInventoryContent();return;}input.disabled=true;try{await api('setInventoryPrice',{row,price});const colIndex=inventoryHeaderIndex(['售價','價格','銷售價']);if(colIndex>=0){item.values[colIndex]=Number(price);if(item.display)item.display[colIndex]=price;}inventoryLoadedAt=Date.now();saveInventorySessionCache();renderInventoryContent();}catch(e){alert(jiwuErrorText(e,'system'));renderInventoryContent();}};input.addEventListener('blur',()=>finish(true));input.addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();input.blur();}else if(event.key==='Escape'){event.preventDefault();finish(false);}});}
@@ -24193,6 +24102,77 @@ body:has(.launchCatalogCard :is([data-launch-clothing-size],[data-odm-color]):ac
  .launchDialog .launchProductFields>.launchProductCompactField:has([name="price"]){grid-area:3 / 2!important}
  .launchDialog .launchProductFields>.launchProductCompactField:has([name="format"]){grid-area:4 / 1!important}
  .launchDialog .launchProductFields>.launchProductCompactField:has([name="size"]){grid-area:4 / 2!important}
+}
+</style>
+<style id="inventory-launch-style-editor">
+#appDialog .inventoryEditDialog:has(.invEditor){width:min(680px,100%)!important;max-width:680px!important;padding:24px!important;box-sizing:border-box}
+#appDialog .invEditor :is(.invIp,.invHint){display:block}
+#appDialog .invIp{margin:0 0 14px}
+#appDialog .invIp select{width:auto;min-width:100px;height:38px;margin:0;color:#555}
+#appDialog .invFields{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:14px 15px;width:100%}
+#appDialog .invFields label{position:relative;display:flex;flex-direction:row;align-items:center;gap:4px;min-width:0;margin:0}
+#appDialog .invFields label>span{flex:0 0 3.75em;white-space:pre;font-size:14px;color:#555}
+#appDialog .invFields :is(input:not([type=hidden]),select,textarea){box-sizing:border-box;flex:1 1 0;width:0;min-width:0;height:40px;margin:0;font-size:16px;color:#555}
+#appDialog .invFields textarea{height:76px;min-height:76px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;font-family:inherit;resize:vertical}
+#appDialog .invFields .invThird{grid-column:span 2}
+#appDialog .invFields .invHalf{grid-column:span 3}
+#appDialog .invFields :is(.invFull,.invVariant,.invSizes,.invImages,[data-inventory-product-info]){grid-column:1/-1}
+#appDialog .invFields .invFull>span{flex-basis:4em}
+#appDialog .invFields .invFull .btn{flex:none;padding:9px 12px;font-size:14px}
+#appDialog .invFields .invName>input{padding-right:28px}
+#appDialog .invNameClear{position:absolute;right:3px;top:50%;transform:translateY(-50%);width:26px;height:30px;padding:0;border:0;background:transparent;color:#999;font-size:20px;line-height:1;cursor:pointer}
+#appDialog .invHint{font-size:11px;color:#a67761}
+#appDialog .invFields label>.invHint{position:absolute;right:4px;top:100%;line-height:13px;white-space:nowrap}
+#appDialog .invVariant{position:relative;display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:8px 12px;min-width:0;margin:0;padding:9px 12px 12px;border:1px solid var(--border);border-radius:10px}
+#appDialog .invVariant legend{padding:0 5px;font-weight:600}
+#appDialog .invVariant>label{flex-direction:column;align-items:stretch;gap:6px}
+#appDialog .invVariant>label>span{flex:none}
+#appDialog .invFields .invVariant>label>input:not([type=hidden]){flex:none;width:100%}
+#appDialog .invVariant>.invWide{grid-column:span 6}
+#appDialog .invVariant>.invMoney{grid-column:span 3}
+#appDialog .invVariant>.invCount{grid-column:span 2}
+#appDialog .invVariant>:is(.invAll,.invImages,[data-inventory-product-info]){grid-column:1/-1}
+#appDialog .invVariantDelete{white-space:nowrap;border:0;background:none;padding:2px 4px;color:#c0666c;font-size:12px;cursor:pointer}
+#appDialog .invVariant>.invVariantDelete{position:absolute;right:10px;top:4px;z-index:1}
+#appDialog .invImages{min-width:0}
+#appDialog .invFields .launchProductImageRow input[data-product-image-url]{width:100%;flex:none;height:auto;padding:7px;font-size:12px}
+#appDialog .invImages .launchProductImageActions .btn,#appDialog .invImages .launchProductImageTools .btn{white-space:nowrap}
+#appDialog .invSizes{display:grid;gap:8px;min-width:0;color:#555}
+#appDialog .invSizeHeading{display:flex;align-items:center;gap:6px}
+#appDialog .invSizeHeading button{min-width:30px;min-height:32px;padding:2px 8px;border:0;background:transparent;color:#555;font-size:20px;line-height:1;cursor:pointer}
+#appDialog .invSizeBlock{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:8px;align-items:center;padding:6px 0 10px;border-bottom:1px solid #eee}
+#appDialog .invSizeBlock label>span{flex:none}
+#appDialog .invSizeBlock .invFormat{grid-column:span 3}
+#appDialog .invSizeBlock .invSizeUrl{grid-column:span 8}
+#appDialog .invSizeBlock .invSizeCode{grid-column:span 6}
+#appDialog .invSizeBlock .invSizeActual{grid-column:span 7}
+#appDialog .invSizeBlock .invSizeBarcode{grid-column:span 9}
+#appDialog .invSizeBlock .invSizeCount{grid-column:span 4}
+#appDialog .invSizeBlock .invSizePrice{grid-column:span 6}
+#appDialog .invSizeBlock>.invVariantDelete{grid-column:-3/-1;justify-self:end}
+#appDialog .invSizeBlock input:not([type=hidden]){padding-inline:7px}
+#appDialog .invEditor .dialogActions{margin-top:18px}
+@media(max-width:600px){
+ #appDialog .inventoryEditDialog:has(.invEditor){padding:18px 14px!important;width:100%!important}
+ #appDialog:has(.invEditor){padding:8px}
+ #appDialog .invFields{gap:12px 8px}
+ #appDialog .invFields .invThird:is([data-edit-field=kind],[data-edit-field=role],[data-edit-field=original],[data-edit-field=price]){grid-column:span 3}
+ #appDialog .invFields :is(.invName,.invCode){grid-column:1/-1}
+ #appDialog .invFields .invThird:is([data-edit-field=stock],[data-edit-field=store],[data-edit-field=nonstock]){flex-direction:column;align-items:stretch}
+ #appDialog .invFields .invThird:is([data-edit-field=stock],[data-edit-field=store],[data-edit-field=nonstock])>:is(span,input:not([type=hidden])){flex:none;width:100%}
+ #appDialog .invVariant{gap:8px;padding:8px}
+ #appDialog .invVariant>.invWide{grid-column:span 6}
+ #appDialog .invVariant>.invCount{grid-column:span 4}
+ #appDialog .invVariant>label:is([data-edit-field=storebarcode]){grid-column:1/-1}
+ #appDialog .invFields .invVariant input:not([type=hidden]){padding-inline:8px}
+ #appDialog .invVariant:has(>.invMoney[data-edit-field=stock])>.invMoney:is([data-edit-field=stock],[data-edit-field=nonstock]){grid-column:span 6}
+ #appDialog .invSizeBlock .invSizeUrl{order:-1}
+ #appDialog .invSizeBlock .invFormat{grid-column:span 9}
+ #appDialog .invSizeBlock .invSizeCode{grid-column:span 15}
+ #appDialog .invSizeBlock :is(.invSizeUrl,.invSizeActual,.invSizeBarcode){grid-column:1/-1}
+ #appDialog .invSizeBlock .invSizeCount{grid-column:span 8}
+ #appDialog .invSizeBlock .invSizePrice{grid-column:span 12}
+ #appDialog .invEditor .launchProductImageRow{grid-template-columns:18px 48px minmax(0,1fr) auto}
 }
 </style>
 <style id="launch-product-name-clear-20261105">
