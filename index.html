@@ -13496,7 +13496,7 @@ function purchaseChiikawaMarketOrder(order){
 }
 function purchaseSummaryCatalogRead(action,params,read=api){
  // Keep the most recent catalog per request. Editing an order doesn't change the product lists.
- const pages=action==='helperSnapshot'?['launch','inventory']:action==='inventory'?['inventory']:['launch'];
+ const pages=['helperSnapshot','purchaseMatch'].includes(action)?['launch','inventory']:action==='inventory'?['inventory']:['launch'];
  const version=JSON.stringify([authToken,backendSyncLegacyRevision,...pages.map(page=>[backendSyncPageEpochs.get(page)||0,backendSyncPageVersions.get(page)||backendSyncRevision])]);
  const key=JSON.stringify([action,params]);
  const cached=purchaseSummaryCatalogCache.get(key);
@@ -13698,8 +13698,23 @@ async function purchaseReadSummaryCatalogMatches(orders,publish=()=>{},current=(
    },read);
   }catch(_){continue;}
   if(!current())return null;
+  // Some catalog rows keep the Japanese title in the name column only.
+  // Try that column as well when the original-name lookup found no catalog row.
+  const retry=batch.map((item,index)=>({item,index})).filter(({item,index})=>
+   item.originalName&&!(result.itemMatches?.[index]||[]).some(c=>
+    ['最新開團','已收單','尚未上架','商品庫存'].includes(c.source)));
+  const alternate=new Map();
+  if(retry.length){
+   try{
+    const response=await purchaseSummaryCatalogRead('purchaseMatch',{
+     codes:'[]',items:JSON.stringify(retry.map(({item})=>({name:item.originalName})))
+    },read);
+    retry.forEach(({index},i)=>alternate.set(index,response.itemMatches?.[i]||[]));
+   }catch(_){}
+  }
+  if(!current())return null;
   batch.forEach((item,index)=>{
-   const candidates=(result.itemMatches?.[index]||[]).filter(candidate=>
+   const candidates=(alternate.get(index)||result.itemMatches?.[index]||[]).filter(candidate=>
     ['最新開團','已收單','尚未上架','商品庫存'].includes(candidate.source));
    const priority=['最新開團','已收單','商品庫存','尚未上架'];
    const source=priority.find(name=>candidates.some(candidate=>candidate.source===name));
@@ -21100,7 +21115,13 @@ async function backendSyncPoll(){
   if(state.revision!==backendSyncRevision){
    const legacyChanged=backendSyncLegacyRevision!==null&&state.legacyRevision!==undefined&&backendSyncLegacyRevision!==state.legacyRevision,scoped=!legacyChanged&&state.pageRevisions&&Object.keys(state.pageRevisions).length>0,changed=scoped?backendSyncPages.filter(page=>backendSyncPageVersions.get(page)!==(state.pageRevisions[page]||'')):backendSyncPages;
    backendSyncRevision=state.revision;backendSyncLegacyRevision=state.legacyRevision??null;for(const page of backendSyncPages)backendSyncPageVersions.set(page,state.pageRevisions?.[page]||'');
-   changed.forEach(page=>backendSyncDirty.add(page));if(changed.includes('online')&&onlineLoadedAt)onlineLoadedAt=1;if(changed.includes('inventory')&&inventoryLoadedAt)inventoryLoadedAt=1;if(changed.includes('ship'))shipLoadedAt=1;if(changed.includes('store'))storeSalesLoadedAt=1;
+   changed.forEach(page=>backendSyncDirty.add(page));
+   // Recheck visible orders when catalog data is added or corrected, even if
+   // the purchase rows themselves did not change. This only repaints display.
+   if((changed.includes('launch')||changed.includes('inventory'))&&document.body.dataset.page==='purchase'){
+    void purchaseLoadImages(backendAutoRead);
+   }
+   if(changed.includes('online')&&onlineLoadedAt)onlineLoadedAt=1;if(changed.includes('inventory')&&inventoryLoadedAt)inventoryLoadedAt=1;if(changed.includes('ship'))shipLoadedAt=1;if(changed.includes('store'))storeSalesLoadedAt=1;
   }
   }
   const page=document.body.dataset.page;
