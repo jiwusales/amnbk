@@ -3137,9 +3137,17 @@ function jiwuPhysicalSizeGroups(sizeValue) {
 
 // Shared conservative projection; never changes name/role/SKU/ID/price.
 // inferFormat=false permits a client explicitly sending format:'' to clear it.
+// Only one labelled height/width; do not reinterpret compound dimensions or size options.
+function jiwuNormalizeSingleAxisSize(value){
+ const text=String(value??'').normalize('NFKC').trim();
+ const m=text.match(/^(高(?:さ)?|寬|宽)\s*[:：]?\s*(約|约)?\s*(\d+(?:\.\d+)?)\s*(mm|cm|毫米|公厘|公分|厘米|公尺|m)?\s*(以[内內]|[内內])?$/i);
+ if(!m)return null;
+ return (/^高/.test(m[1])?'H':'W')+(m[2]||'')+m[3]+(m[4]||'')+(m[5]?'內':'');
+}
 function jiwuSplitProductSpec(sizeValue, formatValue, inferFormat = true) {
   const normalizeFormat=value=>String(value??'').normalize('NFKC').trim().replace(/\bBOX\s+([1-9]\d*(?:入|款)?)(?=$|[\s/])/gi,'BOX$1').replace(/(單抽|单抽|抱盒)\s+([1-9]\d*(?:入|款))(?=$|[\s/])/g,'$1$2').replace(/[\s/]+/g,' ').trim();
   const originalSize=String(sizeValue??'').trim(),explicitFormat=normalizeFormat(formatValue);
+  const singleAxis=jiwuNormalizeSingleAxisSize(originalSize);if(singleAxis!==null)return {format:explicitFormat,size:singleAxis};
   const normalized=originalSize.normalize('NFKC'),parts=normalized.split('/').map(value=>value.trim()),optionParts=normalizeFormat(originalSize).split(' ');
   const clothing=value=>/^(?:XXXS|XXS|XS|S|M|L|XL|XXL|XXXL|[2-5]XL|F|FREE|SML)$/i.test(value);
   const option=value=>clothing(value)||/^(?:(?:單抽|单抽|抱盒)(?:\s*[1-9]\d*(?:入|款))?|BOX(?:\s*[1-9]\d*(?:入|款)?)?|針式|针式|夾式|夹式|針|针|夾|夹)$/i.test(value);
@@ -3172,6 +3180,7 @@ function jiwuLaunchSizeDescription(value){
 function launchProductSpec(item){
  if(item?.apparelOptions||launchOdmLegacyOption(item))return launchNormalizeProductSpec(item.size,item.format,item);
  const spec=jiwuSplitProductSpec(item?.size,item?.format);
+ if(jiwuNormalizeSingleAxisSize(item?.size)!==null||/^[HW](?:約|约)?\d+(?:\.\d+)?(?:公分|毫米|公厘|厘米|公尺)?(?:內)?$/i.test(spec.size)&&/(?:約|约|公分|毫米|公厘|厘米|公尺)/.test(spec.size))return spec;
  if(launchKeepSockCentimeters(spec.size,item))return spec;
  const compact=jiwuCompactProductSize(spec.size,item||{});
  if(compact!==null)return {...spec,size:compact};
@@ -7366,6 +7375,7 @@ function launchApparelMetadataMerge(next,previous){
 function launchApparelHasField(item,field){const variants=item?.apparelOptions?.variants;return Array.isArray(variants)&&variants.length&&variants.every(variant=>String(variant[field==='code'?'sku':'original']||variant[field]||'').trim());}
 function launchApparelURLKey(value){try{const url=new URL(value),handle=url.pathname.match(/\/products\/([^/]+)/)?.[1];return handle?url.origin+'/products/'+handle:url.origin+url.pathname;}catch{return '';}}
 function launchNormalizeProductSpec(size,format,item={}){
+ const singleAxis=jiwuNormalizeSingleAxisSize(size),preserved=String(size??'').trim();if((singleAxis!==null||/^[HW](?:約|约)?\d+(?:\.\d+)?(?:公分|毫米|公厘|厘米|公尺)?(?:內)?$/i.test(preserved)&&/(?:約|约|公分|毫米|公厘|厘米|公尺)/.test(preserved))&&!item.apparelOptions&&!launchOdmLegacyOption(item))return {format:jiwuSplitProductSpec(size,format).format,size:singleAxis??preserved};
  const legacy=launchOdmLegacyOption(item);
  if(legacy)return {format:launchTalkingRegularFormat(legacy)??legacy.format,size:launchApparelCleanDimensions(size)};
  if(item.apparelOptions)return {format:launchTalkingRegularFormat(item)??String(format??'').trim(),size:launchApparelCleanDimensions(size)};const spec=jiwuSplitProductSpec(size,format);return {format:spec.format,size:(productInfoIsBibisamaSockURL(item.url)||productInfoIsNintendoSock(item))?productInfoNormalizeEnteredSize(spec.size,item.url,item):launchFormatProductSize(spec.size,item)};}
@@ -7395,7 +7405,7 @@ function jiwuCompactProductSize(value,item={}){
  const plush=/^(?:娃|吊娃|玩偶|毛絨玩偶|絨毛玩偶)$/.test(kind)||(!/^(?:包袋|文具|3C|貼紙|立牌|服飾|餐廚|毛巾)$/.test(kind)&&/ぬいぐるみ|マスコット|玩偶|吊娃|吊偶|娃娃|絨毛娃|毛絨娃/.test(wording));
  return (axis||(plush?'H':''))+numbers[0]+(inside?'內':'');
 }
-function launchFormatProductSize(input,item={}){if(/^47\s*[x×*]\s*160\s*公分$/i.test(String(input??'').trim()))return '47x160公分';if(launchKeepSockCentimeters(input,item))return String(input);
+function launchFormatProductSize(input,item={}){const singleAxis=jiwuNormalizeSingleAxisSize(input);if(singleAxis!==null)return singleAxis;const preserved=String(input??'').trim();if(/^[HW](?:約|约)?\d+(?:\.\d+)?(?:公分|毫米|公厘|厘米|公尺)?(?:內)?$/i.test(preserved)&&/(?:約|约|公分|毫米|公厘|厘米|公尺)/.test(preserved))return preserved;if(/^47\s*[x×*]\s*160\s*公分$/i.test(String(input??'').trim()))return '47x160公分';if(launchKeepSockCentimeters(input,item))return String(input);
  const compact=jiwuCompactProductSize(input,item);
  if(compact!==null)return compact;
  if(/ø/i.test(input))return String(input).trim();
