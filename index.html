@@ -8498,6 +8498,80 @@ function detachedStudioHaze({width:w,height:h,data:d},detectOnly=false){
  return ()=>{for(const patch of patches)for(const p of patch)d[4*p+3]=0;};
 }
 
+// Printed product outlines on digitally rendered white images provide a
+// much stronger edge than almost-white JPEG pixels. Use them only when
+// closed cyan contours explain virtually all of the artwork.
+function launchRobotOutlinedStudioMask(before,photo){
+ const {width:w,height:h,data:s}=before,n=w*h,W=photo.naturalWidth,H=photo.naturalHeight;
+ const left=Math.floor((w-W)/2),top=Math.floor((h-H)/2);
+ const line=new Uint8Array(n),q=new Uint32Array(n);
+ let blue=0;
+ for(let p=0;p<n;p++){const i=4*p,r=s[i],g=s[i+1],b=s[i+2];if(s[i+3]>=250&&b-r>=27&&g-r>=18&&b>=140&&g>=110){line[p]=1;blue++;}}
+ if(blue<Math.max(80,W*H*.002))return null;
+ function morph(a,r,grow){
+  const b=new Uint8Array(n),c=new Uint8Array(n);
+  for(let y=0;y<h;y++){let sum=0;for(let x=-r;x<=r;x++)if(x>=0&&x<w)sum+=a[y*w+x];for(let x=0;x<w;x++){b[y*w+x]=grow?sum>0:sum===2*r+1;if(x-r>=0)sum-=a[y*w+x-r];if(x+r+1<w)sum+=a[y*w+x+r+1];}}
+  for(let x=0;x<w;x++){let sum=0;for(let y=-r;y<=r;y++)if(y>=0&&y<h)sum+=b[y*w+x];for(let y=0;y<h;y++){c[y*w+x]=grow?sum>0:sum===2*r+1;if(y-r>=0)sum-=b[(y-r)*w+x];if(y+r+1<h)sum+=b[(y+r+1)*w+x];}}
+  return c;
+ }
+ const radius=Math.max(1,Math.round(Math.max(W,H)/500));
+ const closed=morph(morph(line,radius,true),radius,false);
+ const outside=new Uint8Array(n);let tail=0,head=0;
+ const push=p=>{if(!outside[p]&&!closed[p]){outside[p]=1;q[tail++]=p;}};
+ for(let x=0;x<w;x++){push(x);push((h-1)*w+x);}for(let y=0;y<h;y++){push(y*w);push(y*w+w-1);}
+ while(head<tail){const p=q[head++],x=p%w;if(x)push(p-1);if(x<w-1)push(p+1);if(p>=w)push(p-w);if(p<n-w)push(p+w);}
+ const body=new Uint8Array(n),seen=new Uint8Array(n);
+ let coverage=0,count=0,lowY=0;
+ for(let p=0;p<n;p++){
+  if(outside[p]||seen[p])continue;
+  head=0;tail=1;q[0]=p;seen[p]=1;
+  const psh=k=>{if(!outside[k]&&!seen[k]){seen[k]=1;q[tail++]=k;}};
+  while(head<tail){const k=q[head++],x=k%w;if(x)psh(k-1);if(x<w-1)psh(k+1);if(k>=w)psh(k-w);if(k<n-w)psh(k+w);}
+  let interior=0;for(let j=0;j<tail;j++)if(!closed[q[j]])interior++;
+  if(tail<Math.max(80,W*H*.0018)||interior<tail*.12)continue;
+  coverage+=tail;count++;
+  for(let j=0;j<tail;j++){const k=q[j];body[k]=1;lowY=Math.max(lowY,Math.floor(k/w));}
+ }
+ if(!count||coverage<W*H*.075||coverage>W*H*.85)return null;
+ // Include the actual outline where it borders filled interiors. Detached ink
+ // (e.g. copyright footer) stays distinct, and white objects are never erased.
+ const margin=morph(body,radius+1,true),inside=morph(body,1,false);
+ const footStart=Math.max(top+Math.round(H*.92),lowY+Math.max(8,Math.round(H*.02)));
+ let ink=0,outInk=0,footInk=0,contour=0;
+ for(let p=0;p<n;p++){
+  const i=4*p;if(!s[i+3])continue;
+  if(line[p]&&margin[p])contour++;
+  const y=Math.floor(p/w),mn=Math.min(s[i],s[i+1],s[i+2]);
+  // Footer is retained separately rather than treated as another product.
+  if(y>=footStart){if(mn<205&&!margin[p])footInk++;continue;}
+  if(mn<205){ink++;if(!margin[p])outInk++;}
+ }
+ if(contour<blue*.45||!ink||outInk>ink*.025||footInk>Math.min(W*H*.012,ink*.20))return null;
+ const result=new ImageData(new Uint8ClampedArray(s),w,h),d=result.data;
+ for(let p=0;p<n;p++){
+  const i=p*4;if(!s[i+3])continue;
+  if(inside[p]){d[i+3]=255;continue;}
+  const r=s[i],g=s[i+1],b=s[i+2],mn=Math.min(r,g,b);
+  // The unfilled ring and antialias at the actual coloured outline use
+  // a white-matte alpha reconstruction (no opaque white fringe).
+  if(body[p]||(margin[p]&&line[p])){
+   let a=Math.min(1,Math.max((b-r)/80,(g-r)/72,(255-mn)/110));
+   if(a<.045){d[i+3]=0;continue;}
+   d[i+3]=Math.round(255*a);
+   for(let c=0;c<3;c++)d[i+c]=Math.max(0,Math.min(255,Math.round(255+(s[i+c]-255)/a)));
+   continue;
+  }
+  if(Math.floor(p/w)>=footStart&&mn<235){
+   // Preserve separate lettering/attribution from the original raster.
+   const a=Math.min(1,(255-mn)/150);d[i+3]=Math.round(255*a);
+   for(let c=0;c<3;c++)d[i+c]=Math.max(0,Math.min(255,Math.round(255+(s[i+c]-255)/a)));
+   continue;
+  }
+  d[i+3]=0;
+ }
+ return result;
+}
+
 function launchRobotWhiteStudioMask(before,photo,ringHole=false){
  const {width:w,height:h,data:src}=before,W=photo.naturalWidth,H=photo.naturalHeight;
  if(Math.min(W,H)<64)return null;
@@ -8508,6 +8582,8 @@ function launchRobotWhiteStudioMask(before,photo,ringHole=false){
  for(let y=top;y<=bottom;y+=2){for(const p of [y*w+left,y*w+right]){edge++;if(white(p,253))whiteEdge++;}}
  // Not an essentially uniform white studio background: use the existing model.
  if(whiteEdge<edge*.98)return null;
+ const outlined=launchRobotOutlinedStudioMask(before,photo);
+ if(outlined)return outlined;
  function flood(limit){
   const seen=new Uint8Array(w*h),queue=new Uint32Array(w*h);let tail=0,head=0;
   const push=p=>{if(!seen[p]&&white(p,limit)){seen[p]=1;queue[tail++]=p;}};
