@@ -1714,6 +1714,84 @@ function quickCutSafe(result,before){
  return solid>0&&visible>=solid*.025&&clear>=solid*.02;
 }
 
+// Flat paper goods are often photographed/exported on a white studio sheet.
+// Detect isolated, nearly axis-aligned panels before using a soft ML mask.
+// Transparent inputs can use the same detector to remove hard white fringe
+// without inventing artwork or changing the user's crop.
+function launchRectangularProductMask(before,photo){
+ const {width:w,height:h,data:s}=before,n=w*h,W=photo.naturalWidth,H=photo.naturalHeight;
+ if(Math.min(W,H)<64||W*H>n)return null;
+ const l=Math.floor((w-W)/2),t=Math.floor((h-H)/2),r=l+W-1,b=t+H-1;
+ let rim=0,white=0,transparent=0;
+ for(let x=l;x<=r;x+=2)for(const p of [t*w+x,b*w+x]){const i=4*p;rim++;if(s[i+3]<=10)transparent++;else if(s[i+3]>=250&&Math.min(s[i],s[i+1],s[i+2])>=248)white++;}
+ for(let y=t;y<=b;y+=2)for(const p of [y*w+l,y*w+r]){const i=4*p;rim++;if(s[i+3]<=10)transparent++;else if(s[i+3]>=250&&Math.min(s[i],s[i+1],s[i+2])>=248)white++;}
+ const clear=transparent>=rim*.94;
+ if(!clear&&white<rim*.98)return null;
+ const ink=new Uint8Array(n),labels=new Int32Array(n),queue=new Uint32Array(n);
+ for(let y=t;y<=b;y++)for(let x=l;x<=r;x++){const p=y*w+x,i=p*4;if(clear?s[i+3]>=160:(s[i+3]>=245&&Math.min(s[i],s[i+1],s[i+2])<=242))ink[p]=1;}
+ let id=0;const components=[];
+ for(let p=0;p<n;p++){
+  if(!ink[p]||labels[p])continue;
+  let head=0,tail=1,x0=w,y0=h,x1=0,y1=0,lab=++id;
+  queue[0]=p;labels[p]=lab;
+  const add=k=>{if(ink[k]&&!labels[k]){labels[k]=lab;queue[tail++]=k;}};
+  while(head<tail){let k=queue[head++],x=k%w,y=(k/w)|0;x0=Math.min(x,x0);x1=Math.max(x,x1);y0=Math.min(y,y0);y1=Math.max(y,y1);if(x)add(k-1);if(x<w-1)add(k+1);if(y)add(k-w);if(y<h-1)add(k+w);}
+  if(tail<W*H*.018||x1-x0<W*.085||y1-y0<H*.085)continue;
+  const rows=new Uint32Array(h),cols=new Uint32Array(w),starts=new Int32Array(h).fill(w),ends=new Int32Array(h).fill(-1);
+  for(let k=0;k<tail;k++){const v=queue[k],x=v%w,y=(v/w)|0;rows[y]++;cols[x]++;starts[y]=Math.min(starts[y],x);ends[y]=Math.max(ends[y],x);}
+  const maxR=Math.max(...rows),maxC=Math.max(...cols);
+  while(y0<y1&&rows[y0]<maxR*.22)y0++;while(y1>y0&&rows[y1]<maxR*.22)y1--;
+  while(x0<x1&&cols[x0]<maxC*.22)x0++;while(x1>x0&&cols[x1]<maxC*.22)x1--;
+  const ww=x1-x0+1,hh=y1-y0+1;
+  if(ww<W*.085||hh<H*.085||ww/hh<.30||ww/hh>3.4||tail<ww*hh*.50||tail>ww*hh*1.07)continue;
+  const band=Math.max(2,Math.round(Math.min(ww,hh)*.018));
+  let left=0,right=0,span=0,top=0,bottom=0;
+  for(let y=y0+band;y<=y1-band;y++){if(starts[y]<=x0+band&&starts[y]>=x0-band*2)left++;if(ends[y]>=x1-band&&ends[y]<=x1+band*2)right++;if(starts[y]<=x0+band&&ends[y]>=x1-band)span++;}
+  for(let x=x0+band;x<=x1-band;x++){
+   let a=false,c=false;for(let dy=0;dy<=band;dy++){a||=labels[(y0+dy)*w+x]===lab;c||=labels[(y1-dy)*w+x]===lab;}if(a)top++;if(c)bottom++;
+  }
+  if(left/(hh-2*band)<.82||right/(hh-2*band)<.72||span/(hh-2*band)<.72||top/(ww-2*band)<.80||bottom/(ww-2*band)<.80)continue;
+  components.push({x0,x1,y0,y1,starts,ends,lab,tail,band});
+ }
+ if(!components.length)return null;
+ const area=components.reduce((a,c)=>a+(c.x1-c.x0+1)*(c.y1-c.y0+1),0);
+ if(area<W*H*.14||area>W*H*.93)return null;
+ const body=new Uint8Array(n);
+ // Robust row extents: keep rounded corners and real semicircular document
+ // notches; trim single-pixel JPEG squares from straight edges.
+ const smooth=(arr,y,a,c)=>{const vals=[];for(let k=Math.max(a,y-2);k<=Math.min(c,y+2);k++)vals.push(arr[k]);vals.sort((x,z)=>x-z);return vals[(vals.length/2)|0];};
+ for(const c of components){
+  if(c.x0<=l||c.x1>=r||c.y0<=t||c.y1>=b)return null;
+  for(let y=c.y0;y<=c.y1;y++){
+   let x0=Math.max(c.x0,smooth(c.starts,y,c.y0,c.y1)),x1=Math.min(c.x1,smooth(c.ends,y,c.y0,c.y1));
+   if(x0-c.x0<=c.band)x0=c.x0;if(c.x1-x1<=c.band)x1=c.x1;
+   // Preserve rounded corners instead of extending to an artificial square.
+   if(y-c.y0<c.band*2||c.y1-y<c.band*2){x0=Math.max(c.x0,c.starts[y]);x1=Math.min(c.x1,c.ends[y]);}
+   if(x0>x1)continue;
+   for(let x=x0;x<=x1;x++)body[y*w+x]=1;
+  }
+ }
+ let total=0,outside=0,outsideDark=0,footer=0;
+ const last=Math.max(...components.map(c=>c.y1)),first=Math.min(...components.map(c=>c.y0));
+ for(let p=0;p<n;p++){if(!ink[p])continue;total++;if(body[p])continue;const y=(p/w)|0;if(y>last+H*.035||y<first-H*.035)footer++;else {outside++;if(Math.min(s[4*p],s[4*p+1],s[4*p+2])<115&&s[4*p+3]>=180)outsideDark++;}}
+ // Other substantial product components mean the photo is not solely panels.
+ if(!total||outside>total*.035||outsideDark>Math.max(12,total*.00015)||footer>total*.045)return null;
+ const result=new ImageData(new Uint8ClampedArray(s),w,h),d=result.data;
+ for(let p=0;p<n;p++){
+  const i=p*4;if(body[p]){if(!clear)d[i+3]=255;continue;}
+  const y=(p/w)|0;
+  // Outside-source text is retained (including rights information), not
+  // confused with the white/grey background adjacent to the actual product.
+  if(y>last+H*.035||y<first-H*.035){
+   if(clear)continue;
+   const mn=Math.min(s[i],s[i+1],s[i+2]);
+   if(mn<235){const a=Math.min(1,(255-mn)/145);d[i+3]=Math.round(255*a);for(let c=0;c<3;c++)d[i+c]=Math.max(0,Math.min(255,Math.round(255+(s[i+c]-255)/a)));continue;}
+  }
+  d[i+3]=0;
+ }
+ return result;
+}
+
 async function autoCut(kind='auto',getFile=null){
  if(!originalWork||autoBusy||splitUploading||drawing||!window.jiwuTools?.authenticated)return;
  if(finalTimer)updateFinal();
@@ -1748,13 +1826,16 @@ async function autoCut(kind='auto',getFile=null){
    }
    if(!result||!current())return;
   }else if(kind!=='web'){
-   const subject=paleSubjectSamples(before,originalSource);
-   const pale=subject||lightProduct(before,originalSource);
-   report('本機去背中…');
-   result=await localMask(before,subject,current);
-   if(!current())return;
-   if(!applyCutMask(result,before,pale)||(kind==='quick'&&!quickCutSafe(result,before))){
-    report('無法確認完整輪廓，已保留去背前的圖片。可按 Gemini 重試。');return;
+   result=launchRectangularProductMask(before,originalSource);
+   if(!result){
+    const subject=paleSubjectSamples(before,originalSource);
+    const pale=subject||lightProduct(before,originalSource);
+    report('本機去背中…');
+    result=await localMask(before,subject,current);
+    if(!current())return;
+    if(!applyCutMask(result,before,pale)||(kind==='quick'&&!quickCutSafe(result,before))){
+     report('無法確認完整輪廓，已保留去背前的圖片。可按 Gemini 重試。');return;
+    }
    }
   }
   keepHistory(previous);
