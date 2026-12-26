@@ -12233,9 +12233,7 @@ async function launchRunInlineRobot(button){
   if(session.robotProcessing)await session.robotProcessing;
   if(!launchURLImportActive(session)||!next.isConnected)return;
   const avatar=next.querySelector('.launchInlineRobotAvatar');
-  launchRobotStageDraftCheck({preventDefault(){},currentTarget:next});
-  const state=launchRobotStageData(session);
-  if(!state.draftPreview||!avatar)return;
+  if(!avatar)return;
   await launchRobotStageSave(avatar);
  }catch(error){
   const status=session.dialog.querySelector('[data-inline-robot-status]');
@@ -12462,6 +12460,7 @@ async function launchRobotStageProducts(session){
 function launchRobotStageDraftCheck(event){
  event.preventDefault();const session=launchURLImportSession,form=event.currentTarget;if(!session?.newGroup||!launchURLImportActive(session)||session.loading)return;
  const state=launchRobotStageData(session),status=form.querySelector('[data-url-import-validation]');
+ state.draftPreview=null;
  if(state.coverReading||form.querySelector('[data-direct-banner][data-uploading]')){status.textContent='首圖處理中，請稍候。';return;}if(state.busy){status.textContent='商品圖處理中，請等檢查完成。';return;}
  const directCover=String(form.elements.coverUrl.value||'').trim();if(directCover&&!launchSafeURL(directCover)){status.textContent='首圖網址格式不正確。';return;}
  const group=launchReadURLGroupForm(form),name=String(group.name||'').trim();
@@ -12480,6 +12479,7 @@ function launchRobotStageDraftCheck(event){
  status.textContent='尚未上架草稿預覽：'+name+'｜'+selected.length+' 項｜'+ok+'/'+photos.length+' 張圖可預覽'+(directCover?'｜已指定首圖網址':state.cover?.preview?'｜首圖可預覽':'｜首圖尚未確認')+(missing?'｜'+missing+' 項貨號待核對':'')+(untranslated?'｜'+untranslated+' 項品名有日文待核對':'')+'。此畫面尚未建立草稿或上傳圖片。';
  state.draftPreview={status:'尚未上架',name,items:selected,sourceSelections,photoURLs:photos,group,coverSource:state.cover?.fileName||'',photoReady:ok,signature:launchRobotDraftSignature(session,form)};
  const commit=form.querySelector('[data-robot-draft-save]');if(commit)commit.hidden=false;
+ return true;
 }
 function launchRobotStageCompare(session){
  const state=launchRobotStageData(session),available=[...state.photos.values()];
@@ -12520,8 +12520,18 @@ function launchRobotApprovedProduct(session,source,copy,originalImages){
 }
 async function launchRobotStageSave(button){
  const session=launchURLImportSession,form=button.form;if(!session?.newGroup||!launchURLImportActive(session)||session.loading||!form?.isConnected)return;
- const state=launchRobotStageData(session),draft=state.draftPreview,status=form.querySelector('[data-url-import-validation]');
- if(!draft||state.saving||state.busy||state.coverReading||form.querySelector('[data-direct-banner][data-uploading]')||draft.signature!==launchRobotDraftSignature(session,form)){status.textContent='內容已變更，請先重新檢查草稿。';return;}
+ const state=launchRobotStageData(session),status=form.querySelector('[data-url-import-validation]');
+ if(state.saving||state.checkingSave)return;
+ state.checkingSave=true;button.disabled=true;
+ try{
+  if(session.robotProcessing)await session.robotProcessing;
+  if(!launchURLImportActive(session)||!form.isConnected)return;
+  await launchAutoImportShipping(session);
+  if(!launchURLImportActive(session)||!form.isConnected)return;
+  if(!launchRobotStageDraftCheck({preventDefault(){},currentTarget:form}))return;
+ }finally{state.checkingSave=false;if(button.isConnected)button.disabled=false;}
+ const draft=state.draftPreview;
+ if(!draft||draft.signature!==launchRobotDraftSignature(session,form)){status.textContent='草稿資料仍在更新，請稍後再存。';return;}
  if(session.failures?.length){status.textContent='仍有網址未讀完，請更正或移除未完成網址，再預覽。';return;}
  const trim=String(form.elements.urls.value||'').trim();if(trim&&(!session.hasRead||trim!==String(session.urls).trim())){status.textContent='網址已變更，需重新讀取商品。';return;}
  state.saving=true;button.disabled=true;
