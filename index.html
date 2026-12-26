@@ -48,6 +48,19 @@
   if(image?.tagName!=='IMG'||!image.src||image.srcset)return;
   let u;
   try{u=new URL(image.src);}catch{return;}
+  // A just-published GitHub Raw object can return a cached 404. Retry only
+  // the launch canvas cover, never other images, with a fresh cache key.
+  if(image.matches?.('.launchBannerEdit img,.launchPositionPreview img')&&
+     u.origin==='https://raw.githubusercontent.com'&&!u.username&&!u.password&&!u.hash&&
+     /^\/jiwusales\/imgh\/main\/images\/jwimg_[0-9]{8}_[0-9]{6}(?:_[a-f0-9]{8,40})?\.(?:png|jpg|webp)$/.test(u.pathname)){
+   const attempt=Number(image.dataset.jiwuCoverRetry||0);
+   if(attempt<3){
+    image.dataset.jiwuCoverRetry=String(attempt+1);event.stopImmediatePropagation();
+    const source=image.src;
+    setTimeout(()=>{if(image.isConnected&&image.src===source){u.search='?v=cover-'+Date.now().toString(36)+'-'+attempt;image.src=u.href;}},1000*(attempt+1));
+    return;
+   }
+  }
   if(u.search||u.hash||u.username||u.password)return;
   const copyID=photoIDs.get(u.href),dbID=assetPath.exec(u.pathname)?.[1];
   let backup='';
@@ -10858,7 +10871,7 @@ async function launchDirectBannerFile(field,file){
   const stamp=new Date(Date.now()+8*3600000).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','_');
   const url=await launchDirectCoverReceipt(file,data,imageType,stamp,controller.signal);
   if(!active())return;
-  if(!launchCutoutGitHubURL(url,imageType))throw Error('圖床未回傳有效網址。');
+  if(!launchCoverStoredURL(url,imageType))throw Error('圖床未回傳有效網址。');
   if(input.value!==current){
    const link=document.createElement('a');link.href=url;link.target='_blank';link.rel='noopener';link.textContent='查看新上傳圖片網址';
    status.replaceChildren('現有網址已變更，未覆蓋。',link);
@@ -10959,48 +10972,68 @@ async function launchBannerColors(source){
 // The image host can finish the commit even when the relay loses its response.
 // Confirm exact original bytes before accepting a recovered URL; never guess
 // or re-upload automatically, and only probe the deterministic path of this upload.
+// Verify the exact URL that the canvas will use. A successful GitHub commit
+// alone cannot guarantee that the edge cache has received the new object.
+function launchCoverStoredURL(value,ext){
+ try{
+  const u=new URL(value);
+  if(u.hash||u.username||u.password)return false;
+  if(u.search&&!/^\?v=cover-[a-z0-9-]+$/.test(u.search))return false;
+  u.search='';return launchCutoutGitHubURL(u.href,ext);
+ }catch{return false;}
+}
 async function launchDirectCoverReceipt(file,data,ext,stamp,signal){
  let releaseVerified;
- const upload=launchGitHubImages([data],{signal,stamps:[stamp],onReceiptVerified:release=>{releaseVerified=release;}}).then(urls=>{
-  if(urls?.length!==1||!launchCutoutGitHubURL(urls[0],ext))throw Error('圖床未回傳有效網址。');
-  return urls[0];
- });
  const probeController=new AbortController();
  const stop=()=>probeController.abort();
+ if(signal.aborted)stop();
  signal.addEventListener('abort',stop,{once:true});
- const check=async()=>{
-  if(probeController.signal.aborted)return null;
-  const original=new Uint8Array(await file.arrayBuffer());
-  // The first candidate uses the exact server-side timestamp. Collisions
-  // fall back to the normal verified GitHub result, never a different image.
-  const url='https://raw.githubusercontent.com/jiwusales/imgh/main/images/jwimg_'+stamp+'.'+ext;
-  const own=new AbortController(),timer=setTimeout(()=>own.abort(),4500);
-  const abort=()=>own.abort();probeController.signal.addEventListener('abort',abort,{once:true});
-  try{
-   if(probeController.signal.aborted)return null;
-   const r=await fetch(url+'?coverReceipt='+Date.now(),{cache:'no-store',credentials:'omit',signal:own.signal,redirect:'error'});
-   if(!r.ok)return null;
-   const remote=new Uint8Array(await r.arrayBuffer());
-   if(remote.length!==original.length||!remote.every((b,i)=>b===original[i]))return null;
-   releaseVerified?.();return url;
-  }catch{return null;}finally{clearTimeout(timer);probeController.signal.removeEventListener('abort',abort);}
- };
+ const original=await file.arrayBuffer().then(b=>new Uint8Array(b));
+ const deterministic='https://raw.githubusercontent.com/jiwusales/imgh/main/images/jwimg_'+stamp+'.'+ext;
  const delay=ms=>new Promise(resolve=>{
   if(probeController.signal.aborted){resolve(false);return;}
   const done=()=>{clearTimeout(timer);probeController.signal.removeEventListener('abort',abort);resolve(!probeController.signal.aborted);};
   const abort=()=>done(),timer=setTimeout(done,ms);probeController.signal.addEventListener('abort',abort,{once:true});
  });
+ const check=async url=>{
+  if(probeController.signal.aborted||!launchCutoutGitHubURL(url,ext))return null;
+  const own=new AbortController(),timer=setTimeout(()=>own.abort(),4500),abort=()=>own.abort();
+  probeController.signal.addEventListener('abort',abort,{once:true});
+  // Persist exactly the cache-busting query that successfully returned identical bytes.
+  const token=Array.from(crypto.getRandomValues(new Uint8Array(6)),n=>n.toString(16).padStart(2,'0')).join('');
+  const versioned=url+'?v=cover-'+Date.now().toString(36)+'-'+token;
+  try{
+   if(probeController.signal.aborted)return null;
+   const r=await fetch(versioned,{cache:'no-store',credentials:'omit',signal:own.signal,redirect:'error'});
+   if(!r.ok||!/^image\//i.test(r.headers.get('content-type')||''))return null;
+   const remote=new Uint8Array(await r.arrayBuffer());
+   if(remote.length!==original.length||!remote.every((b,i)=>b===original[i]))return null;
+   return versioned;
+  }catch{return null;}finally{clearTimeout(timer);probeController.signal.removeEventListener('abort',abort);}
+ };
+ const confirm=async url=>{
+  for(let n=0;n<7&&!probeController.signal.aborted;n++){
+   const ready=await check(url);if(ready)return ready;
+   if(!await delay(Math.min(4000,1000*(n+1))))break;
+  }
+  throw Error(signal.aborted?'已取消上傳。':'圖床圖片尚未能讀取，已保留原圖；請稍後重試。');
+ };
+ // The deterministic probe may recover the successful commit if the upload
+ // response was lost. It may only release the lease after the bytes match.
+ const upload=launchGitHubImages([data],{signal,stamps:[stamp],onReceiptVerified:release=>{releaseVerified=release;}}).then(urls=>{
+  if(urls?.length!==1||!launchCutoutGitHubURL(urls[0],ext))throw Error('圖床未回傳有效網址。');
+  return confirm(urls[0]);
+ });
  const recover=(async()=>{
   if(!await delay(18000))return;
   for(let n=0;n<6&&!probeController.signal.aborted;n++){
-   const url=await check();if(url)return url;
+   const ready=await check(deterministic);if(ready){releaseVerified?.();return ready;}
    if(!await delay(8000))return;
   }
  })().catch(()=>undefined);
- // Only a confirmed matching URL may win this race.
  const never=new Promise(()=>{});
  try{
-  return await Promise.race([upload.catch(async err=>{if(signal.aborted||err?.code==='GITHUB_SETUP')throw err;const url=await check();if(url)return url;throw err;}),recover.then(u=>u||never)]);
+  return await Promise.race([upload.catch(async err=>{if(signal.aborted||err?.code==='GITHUB_SETUP')throw err;const ready=await check(deterministic);if(ready){releaseVerified?.();return ready;}throw err;}),recover.then(u=>u||never)]);
  }finally{stop();signal.removeEventListener('abort',stop);}
 }
 function launchPickBannerColor(colors=[]){
@@ -11020,11 +11053,12 @@ function launchUploadFiles(files){const file=Array.from(files)[0];if(!file)retur
  const dataUrl=await launchFileData(file,10*1024*1024),colors=await launchBannerColors(dataUrl);
  await launchRobotSaveBackup({id:"cover-"+launchId(),name:group?.name||"畫布首圖",created:new Date().toISOString(),cover:dataUrl,coverName:file.name,originals:[],products:[]});
  if(launchCurrent!==group||launchPanelIndex!==panel)throw Error("畫布已變更，已保留原圖。");
- const urls=await launchGitHubImages([dataUrl]);
  const ext={'image/png':'png','image/jpeg':'jpg','image/webp':'webp'}[file.type];
- if(!Array.isArray(urls)||urls.length!==1||!launchCutoutGitHubURL(urls[0],ext))throw Error('GitHub 未回傳有效的 Banner 圖片網址，已保留原圖。');
+ const stamp=new Date(Date.now()+8*3600000).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','_');
+ const url=await launchDirectCoverReceipt(file,dataUrl,ext,stamp,new AbortController().signal);
+ if(!launchCoverStoredURL(url,ext))throw Error('GitHub 未回傳有效的 Banner 圖片網址，已保留原圖。');
  if(launchCurrent!==group||launchPanelIndex!==panel)throw Error('畫布已變更，已保留原圖。');
- if(!Array.isArray(launchCurrent.panels))launchCurrent.panels=[];if(!launchCurrent.panels[launchPanelIndex])launchCurrent.panels[launchPanelIndex]={image:'',mainColor:launchCurrent.mainColor};launchCurrent.panels[launchPanelIndex].image=urls[0];launchCurrent.images=launchCurrent.panels.map(x=>x.image).filter(Boolean);launchMark();launchMessage='Banner 已上傳，請選擇主色系';launchRenderEditor();launchPickBannerColor(colors);});}
+ if(!Array.isArray(launchCurrent.panels))launchCurrent.panels=[];if(!launchCurrent.panels[launchPanelIndex])launchCurrent.panels[launchPanelIndex]={image:'',mainColor:launchCurrent.mainColor};launchCurrent.panels[launchPanelIndex].image=url;launchCurrent.images=launchCurrent.panels.map(x=>x.image).filter(Boolean);launchMark();launchMessage='Banner 已上傳，請選擇主色系';launchRenderEditor();launchPickBannerColor(colors);});}
 function launchFileDrop(e){e.preventDefault();if(e.dataTransfer.files.length)launchUploadFiles(e.dataTransfer.files);}
 // Preserve direct canvas paste (upload, apply, pick main color), but only on the actual canvas.
 function launchCanvasCoverReady(){return document.body.dataset.page==='launch'&&!!launchCurrent&&!!document.getElementById('launchPaper')&&!document.querySelector('dialog[open]');}
