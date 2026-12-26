@@ -1381,6 +1381,17 @@ font-size:13px
 .groupSummary{display:flex;align-items:center;gap:8px;flex-wrap:nowrap}
 .groupSummary .orderSummaryLabel{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .groupSummary .orderSummaryStats{flex:0 0 auto;margin-left:auto;text-align:right;white-space:nowrap;font-size:14px}
+.groupSummary.customerSummary>.customerBlockLabel{display:flex;align-items:center;gap:5px;min-width:0;overflow:hidden}
+.customerBlockLabel>.customerIdentity{min-width:0;flex:0 1 auto}
+.customerOrderBlockBtn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:30px;height:28px;border:0;border-radius:8px;padding:0;background:#e6e6e6;color:#777;font-weight:700;font-size:12px;line-height:1;cursor:pointer}
+.customerOrderBlockBtn[aria-pressed="true"]{background:#1a1a1a;color:#fff}
+.customerOrderBlockBtn:disabled{opacity:.5;cursor:wait}
+.customerOrderBlockBtn[hidden]{display:none}
+.customerBlockListRow{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:12px 15px;border-bottom:1px solid var(--border)}
+.customerBlockListRow:last-child{border-bottom:0}
+.customerBlockListName{flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;font-weight:700;border:0;background:none;color:inherit;padding:0;font:inherit;cursor:pointer}
+@media(max-width:850px){.groupSummary.customerSummary{gap:4px}.groupSummary.customerSummary>.customerBlockLabel{display:flex;gap:4px}.groupSummary.customerSummary .orderSummaryStats{font-size:clamp(10px,3vw,14px)}.customerOrderBlockBtn{width:27px;height:26px}}
+
 .restockSection .cardHead{background:#7E88A0;color:#fff}
 @media(max-width:850px){
   .inventoryTools{grid-template-columns:auto minmax(0,1fr) auto 38px auto;gap:5px;overflow:visible}
@@ -14094,7 +14105,7 @@ let isFaceToFaceView=false;isStarredView=false;
 /* =========================================================
    API
 ========================================================= */
-const apiReadActions=new Set(['inventoryClosedBarcodeLookup','launchSocialStatus','inventoryPhotoSearch','launchUsdReferenceRate','launchAnnouncementPreview','launchImportProductDetails','launchLineFriendsProductSizes','helperLoadPlan','customerBindingList','launchPriceHistory','manualOrderSuggestions','storeCart','launchImageProxy','backendSync','purchaseChannels','purchaseOrders','purchaseMatch','helperSnapshot','authWarmup','authCheck','storeProduct','inventory','storeActiveSalesperson','storeSales','launchList','launchGet','launchAuxSheet','online','onlineCustomer','group','ship','customerLineChatData']);
+const apiReadActions=new Set(['customerOrderBlockStatus','customerOrderBlockList','inventoryClosedBarcodeLookup','launchSocialStatus','inventoryPhotoSearch','launchUsdReferenceRate','launchAnnouncementPreview','launchImportProductDetails','launchLineFriendsProductSizes','helperLoadPlan','customerBindingList','launchPriceHistory','manualOrderSuggestions','storeCart','launchImageProxy','backendSync','purchaseChannels','purchaseOrders','purchaseMatch','helperSnapshot','authWarmup','authCheck','storeProduct','inventory','storeActiveSalesperson','storeSales','launchList','launchGet','launchAuxSheet','online','onlineCustomer','group','ship','customerLineChatData']);
 const apiPendingReads=new Map();
 function api(action,params={},progressId){
 if(!apiReadActions.has(action)){const snapshot=backendPrepareWrite(action,params);return backendTrackWrite(action,()=>apiRequest(action,snapshot),snapshot,progressId);}
@@ -20825,6 +20836,8 @@ return '全部'
 }
 function applyOnlineFilter(){
 syncOnlineBackButton();
+if(onlineSearchText.trim()==='黑名單'){showOnlineBlockedCustomers();return;}
+
 if(isStarredView){const included=new Set([...groupOnlineOrders(onlineRows).values()].filter(order=>order.items.some(isStarredOrderRow)).flatMap(order=>order.items));showOrderCards(onlineRows.filter(row=>included.has(row)),'✱ 標記訂單');return;}
 const openedFaceOrders=onlineCargo==='已開單';
 const eligibleRows=isFaceToFaceView
@@ -21327,6 +21340,70 @@ const productRows=key&&!isCustomerView&&!isGroupView&&!isFaceToFaceView&&!isStar
 ?rows.filter(row=>String(getOnlineData(row,['名稱','商品名稱','品名','商品'])||'').normalize('NFKC').toLowerCase().includes(key)||onlineGroupSearchMatches(row,key)):[];
 return {orderCount:orders.size,itemCount:productRows.length||rows.length};
 }
+const onlineBlockBusy=new Set();
+function renderCustomerOrderBlock(id,known=false,blocked=false){
+ return '<button type="button" class="customerOrderBlockBtn" data-block-customer="'+esc(id)+'" aria-label="'+(blocked?'解除黑名單':'加入黑名單')+'" title="'+(blocked?'解除黑名單':'加入黑名單')+'" aria-pressed="'+String(blocked)+'" '+(known?'':'disabled')+' onclick="toggleCustomerOrderBlock(this)">黑</button>';
+}
+function customerOrderBlockButton(rows){
+ const ids=[...new Set(rows.map(r=>String(getOnlineData(r,['顧客編號'])||'')).filter(id=>/^JIWU[0-9]{8}$/.test(id)))];
+ return ids.length===1?renderCustomerOrderBlock(ids[0]):'';
+}
+function paintCustomerOrderBlock(button,blocked,enabled=true){
+ button.setAttribute('aria-pressed',String(!!blocked));
+ button.title=blocked?'解除黑名單':'加入黑名單';
+ button.setAttribute('aria-label',button.title);
+ button.disabled=!enabled;
+}
+async function hydrateCustomerOrderBlock(root){
+ for(const button of root.querySelectorAll('.customerOrderBlockBtn[data-block-customer]:disabled')){
+  const id=button.dataset.blockCustomer;if(onlineBlockBusy.has(id))continue;
+  try{const result=await api('customerOrderBlockStatus',{customerId:id});if(!button.isConnected||button.dataset.blockCustomer!==id)return;
+   if(!result?.eligible||result.customerId!==id){button.hidden=true;return;}
+   paintCustomerOrderBlock(button,result.blocked);
+  }catch(error){if(button.isConnected){button.title='黑名單狀態無法讀取，請重新整理';button.setAttribute('aria-label',button.title);}}
+ }
+}
+async function toggleCustomerOrderBlock(button){
+ const id=button.dataset.blockCustomer;if(button.disabled||!/^JIWU[0-9]{8}$/.test(id)||onlineBlockBusy.has(id))return;
+ const was=button.getAttribute('aria-pressed')==='true',next=!was;
+ onlineBlockBusy.add(id);button.disabled=true;
+ try{const result=await apiRequest('setCustomerOrderBlock',{customerId:id,blocked:next});
+  if(result?.customerId!==id||result.blocked!==next)throw Error('黑名單狀態未確認');
+  document.querySelectorAll('.customerOrderBlockBtn[data-block-customer="'+id+'"]').forEach(node=>paintCustomerOrderBlock(node,next));
+  if(document.body.dataset.page==='online'&&onlineSearchText.trim()==='黑名單')showOnlineBlockedCustomers();
+ }catch(error){
+  try{const status=await api('customerOrderBlockStatus',{customerId:id});
+   if(status?.customerId===id&&status.eligible)document.querySelectorAll('.customerOrderBlockBtn[data-block-customer="'+id+'"]').forEach(node=>paintCustomerOrderBlock(node,status.blocked));
+   else if(button.isConnected)paintCustomerOrderBlock(button,was,false);
+  }catch(_){if(button.isConnected)paintCustomerOrderBlock(button,was,false);}
+  launchCompletionToast(error.message||'黑名單設定失敗',true);
+ }finally{onlineBlockBusy.delete(id);}
+}
+let onlineBlockListSequence=0;
+async function showOnlineBlockedCustomers(){
+ const root=document.getElementById('onlineResult');if(!root)return;
+ resetOnlineCardLayout();root.onlineOrderPage=null;
+ const sequence=++onlineBlockListSequence;
+ root.innerHTML='<div class="card"><div class="cardHead groupSummary"><span class="orderSummaryLabel">黑名單</span></div><div class="empty">讀取中...</div></div>';
+ try{
+  const result=await apiRequest('customerOrderBlockList',{});
+  if(sequence!==onlineBlockListSequence||onlineSearchText.trim()!=='黑名單'||document.body.dataset.page!=='online'||!root.isConnected)return;
+  const entries=Array.isArray(result?.customers)?result.customers:[];
+  root.innerHTML='<div class="card"><div class="cardHead groupSummary"><span class="orderSummaryLabel">黑名單</span><span class="orderSummaryStats">'+entries.length+' 人</span></div>'+ (entries.length?entries.map(entry=>{
+   const id=String(entry.customerId||''),name=String(entry.name||'');
+   if(!/^JIWU[0-9]{8}$/.test(id))return '';
+   const sameName=entries.filter(x=>x.name===name).length>1;
+   return '<div class="customerBlockListRow"><button type="button" class="customerBlockListName" data-name="'+esc(name)+'" data-id="'+esc(id)+'" onclick="openCustomerFromBlockList(this)">'+esc(name)+(sameName?' <small>('+esc(id)+')</small>':'')+'</button>'+renderCustomerOrderBlock(id,true,true)+'</div>';
+  }).join(''):'<div class="empty">沒有黑名單顧客</div>')+'</div>';
+ }catch(error){if(sequence===onlineBlockListSequence&&onlineSearchText.trim()==='黑名單'&&root.isConnected)root.innerHTML='<div class="empty">'+esc(error.message||'黑名單讀取失敗')+'</div>';}
+}
+function openCustomerFromBlockList(button){
+ const name=button.dataset.name,id=button.dataset.id;
+ const rows=onlineRows.filter(r=>String(getCustomerName(r)||'').trim()===name);
+ const ids=[...new Set(rows.map(r=>String(getOnlineData(r,['顧客編號'])||'')).filter(Boolean))];
+ if(rows.length&&ids.length===1&&ids[0]===id)openCustomer(name);
+ else launchCompletionToast('此顧客無可安全顯示的訂單，仍可直接使用黑名單按鈕。');
+}
 function showOrderCards(rows,summary,pageNumber){
 const res=document.getElementById('onlineResult');
 if(!res)return;
@@ -21361,7 +21438,7 @@ const summaryStats=isGroupView
 let html=isFaceToFaceView?'':`
 <div class="card">
 <div class="cardHead groupSummary ${singleCustomerView?'customerSummary':''}">
-${singleCustomerView?`${customerMessageButton(summary,false,rows)}<span class="orderSummaryLabel">${customerIdentity(summary||'未填姓名',rows)}</span>`:`${isGroupView?onlineGroupRestockHeading(summary,rows):`<span class="orderSummaryLabel">${esc(summary||'待出貨')}</span>`}`}<span class="orderSummaryStats">${summaryStats}</span>
+${singleCustomerView?`${customerMessageButton(summary,false,rows)}<span class="orderSummaryLabel customerBlockLabel">${customerIdentity(summary||'未填姓名',rows)}${customerOrderBlockButton(rows)}</span>`:`${isGroupView?onlineGroupRestockHeading(summary,rows):`<span class="orderSummaryLabel">${esc(summary||'待出貨')}</span>`}`}<span class="orderSummaryStats">${summaryStats}</span>
 </div>
 <div class="groupCards orderCards">
 `;
@@ -21473,6 +21550,7 @@ if(pageCount>1){
 html+=`<nav class="onlineOrderPager" aria-label="訂單分頁" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:10px;padding:18px;font-size:12px;color:#777"><button type="button" class="btn light" onclick="changeOnlineOrderPage(${currentPage-1})" ${currentPage===1?'disabled':''}>上一頁</button><label>第 <select aria-label="訂單頁數" onchange="changeOnlineOrderPage(this.value)">${Array.from({length:pageCount},(_,i)=>`<option value="${i+1}" ${i+1===currentPage?'selected':''}>${i+1}</option>`).join('')}</select> / ${pageCount} 頁</label><button type="button" class="btn light" onclick="changeOnlineOrderPage(${currentPage+1})" ${currentPage===pageCount?'disabled':''}>下一頁</button><span>每頁 ${pageSize} 筆｜共 ${ordersToRender.length} 筆訂單，統計包含全部結果</span></nav>`;
 }
 res.innerHTML=html;
+hydrateCustomerOrderBlock(res);
 prepareOnlineCardLayout(res);
 syncFaceButtons();
 window.jiwuPaymentCardRender?.();
