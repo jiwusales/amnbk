@@ -2704,6 +2704,28 @@ function launchNormalizeURL(value){
 }
 // Paper designations belong to size, not the Chinese folder title. Retain the
 // theme/variant text (including circled letters), original name, IDs and prices.
+function jiwuLaunchFolderPhysicalSize(value,name){
+ // A folder + art card, sticker or other set can have two different sizes.
+ if(/組|套裝|セット|set|藝術卡|小卡|明信片|貼紙|票卡|便條|筆記本|[&＆＋+]/i.test(name))return null;
+ const text=String(value??'').normalize('NFKC').trim();
+ const paper='([ABab][0-9])',num='\\d+(?:\\.\\d+)?',lengths=num+'(?:\\s*[xX×*]\\s*'+num+'){1,2}';
+ const dimension='('+lengths+'\\s*(?:mm|cm)?)';
+ let tag,actual,match=text.match(new RegExp('^'+paper+'(?:\\s*[/、,-]\\s*|\\s+)'+dimension+'$','i'));
+ if(!match)match=text.match(new RegExp('^'+paper+'\\s*\\(\\s*'+dimension+'\\s*\\)$','i'));
+ if(match){tag=match[1].toUpperCase();actual=match[2].trim();}
+ else{
+  match=text.match(new RegExp('^'+dimension+'(?:\\s*[/、,-]\\s*|\\s+)'+paper+'$','i'))||text.match(new RegExp('^'+dimension+'\\s*\\(\\s*'+paper+'\\s*\\)$','i'));
+  if(!match)return null;
+  actual=match[1].trim();tag=match[2].toUpperCase();
+ }
+ const nominal={A0:[841,1189],A1:[594,841],A2:[420,594],A3:[297,420],A4:[210,297],A5:[148,210],A6:[105,148],A7:[74,105],A8:[52,74],A9:[37,52],B0:[1000,1414],B1:[707,1000],B2:[500,707],B3:[353,500],B4:[250,353],B5:[176,250],B6:[125,176],B7:[88,125],B8:[62,88],B9:[44,62]}[tag];
+ if(!nominal)return null;
+ const mm=(actual.match(/\d+(?:\.\d+)?/g)||[]).map(Number).map(n=>/cm$/i.test(actual)?n*10:n).sort((a,b)=>a-b).slice(-2);
+ // Accept the paper body only when the measured sides agree with that paper designation
+ // (normal clearance and Japanese B sizes). Leave conflicting or multi-piece sizes intact.
+ if(mm.length!==2||mm.some((v,i)=>v<nominal[i]*.95||v>nominal[i]*1.22))return null;
+ return {tag,size:actual};
+}
 function jiwuNormalizeLaunchFolderName(item){
  if(!item||typeof item.name!=='string')return item;
  const name=item.name,folder='(?:資料夾|资料夹|文件夾|文件夹|檔案夾|档案夹)';
@@ -2713,7 +2735,7 @@ function jiwuNormalizeLaunchFolderName(item){
  const tokens=new RegExp('(?<![A-Za-z0-9Ａ-Ｚａ-ｚ０-９])'+combo+'(?![A-Za-z0-9Ａ-Ｚａ-ｚ０-９])','g');
  const beforeFolder=new RegExp('^\\s*(?:(?:透明|雙層|三層|多層|雙面|單層|二層|燙金|金屬|金屬光|閃閃|亮面|霧面|信封式|活頁|硬式|軟式|立體|壓紋|珠光|雷射|全息|漸層|文件用)\\s*)*'+folder);
  const afterFolder=new RegExp(folder+'\\s*$');
- const matches=[];
+ const matches=[],physical=jiwuLaunchFolderPhysicalSize(item.size,name);
  for(const match of name.matchAll(tokens)){
   let left=name.slice(0,match.index),right=name.slice(match.index+match[0].length);
   // Remove an enclosing pair of parentheses only when it contains just the paper designation.
@@ -2725,15 +2747,15 @@ function jiwuNormalizeLaunchFolderName(item){
   matches.push({left,right,tag});
  }
  // More than one separate designation can indicate a model/theme or a mixed set.
- if(matches.length!==1)return item;
+ if(matches.length!==1){if(matches.length===0&&physical)item.size=physical.size;return item;}
  const {left,right,tag}=matches[0],size=String(item.size??'').trim();
  const currentTag=size.normalize('NFKC').toUpperCase().replace(/\s+/g,'').replace(/[&/、及和]/g,'+');
- if(/^[AB]\d(?:\+[AB]\d)*$/.test(currentTag)&&currentTag!==tag)return item;
+ if((physical&&physical.tag!==tag)||(/^[AB]\d(?:\+[AB]\d)*$/.test(currentTag)&&currentTag!==tag))return item;
  const space=/\s$/.test(left)||/^\s/.test(right);
  const title=(left.trimEnd()+(space&&left.trim()&&right.trim()?' ':'')+right.trimStart()).trim();
  if(!title||!new RegExp(folder).test(title))return item;
  item.name=title;
- if(!size)item.size=tag;
+ if(physical)item.size=physical.size;else if(!size)item.size=tag;
  return item;
 }
 function launchNormalizeGroupURLs(group){
