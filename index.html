@@ -11879,7 +11879,7 @@ function launchURLImportHasLineFriendsCard(item){
  }catch{return false;}
 }
 function launchURLImportNeedsDetails(item){
- if(item?.confidence==='aniplex-product')return false;
+ if(['aniplex-product','anique-product'].includes(item?.confidence))return false;
  if(item?.apparelOptions?.variants?.length&&launchTalkingApparelURL(item.url))return false;
  return !!item&&typeof item==='object'&&!!String(item.url||'').trim()&&!launchURLImportIsPokemonAnnouncement(item.url)&&item.confidence!=='munyu-variant'&&!(item.confidence==='rakuten-product'&&launchRakutenDetailURL(item.url))&&!launchURLImportHasLineFriendsCard(item)&&!(item.confidence==='line-friends-product'&&launchLineFriendsProductImportURL(item.url))&&!((item.confidence==='shopify'&&productInfoIsBibisamaURL(item.url))||(item.confidence==='nintendo'&&productInfoIsNintendoURL(item.url)))&&(['size','code','format','original'].some(key=>!(key==='format'&&item.variantCount===1)&&!(['code','original'].includes(key)&&launchApparelHasField(item,key))&&(item[key]==null||String(item[key]).trim()===''))||launchURLImportNeedsLargeImages(item)||(item.sourceKind==='public-product'&&!launchURLImportImageURLs(item).length));}
 function launchReuseURLImportCachedItems(data,session){
@@ -12133,7 +12133,7 @@ async function launchReadAllAnnouncement(url,onProgress=()=>{},isActive=()=>true
  const requested=new URL(url),munyuDetail=requested.origin==='https://munyugurumi.jp'&&requested.pathname==='/itemdetail';
  const rakutenDetail=launchRakutenDetailURL(url),expandVariants=munyuDetail&&expandMunyuVariants;
  const params={url,expandRoles:true,...(expandVariants?{expandMunyuVariants:true,...(translateMunyuNames?{translateMunyuNames:true}:{})}:{})};
- let data;for(let attempt=0;attempt<3;attempt++){try{data=await api('launchAnnouncementPreview',params);break;}catch(error){if(/HTTP 429/.test(error.message))throw Error('官網暫時限制讀取這頁商品清單（HTTP 429）。');if(attempt===2||!isActive()||!retryConnection&&launchBulkReadCanRetry(error))throw error;await new Promise(resolve=>setTimeout(resolve,1000*(attempt+1)));}}
+ let data;for(let attempt=0;attempt<3;attempt++){try{data=await api('launchAnnouncementPreview',params);break;}catch(error){if(/HTTP 429/.test(error.message))throw Error('官網暫時限制讀取這頁商品清單（HTTP 429）。');if(requested.hostname==='shop.anique.jp')throw error;if(attempt===2||!isActive()||!retryConnection&&launchBulkReadCanRetry(error))throw error;await new Promise(resolve=>setTimeout(resolve,1000*(attempt+1)));}}
  if(!isActive())throw Error('已取消讀取');
  if(munyuDetail){
   const itemID=requested.searchParams.get('ItemID'),sci=requested.searchParams.get('sci');
@@ -12541,7 +12541,7 @@ async function launchRobotStageProducts(session){
  session.dialog.addEventListener('close',()=>run.abort(),{once:true});setStatus();const pricing=launchRobotStagePrices(session,products);
  for(const url of todo){
   if(!active())break;
-  if(products.some(item=>{try{return new URL(item.url).hostname==='munyugurumi.jp'&&s.sourceImages.get(item)?.urls.includes(url);}catch{return false;}})){
+  if(products.some(item=>{try{return (new URL(item.url).hostname==='munyugurumi.jp'||item.confidence==='anique-product')&&s.sourceImages.get(item)?.urls.includes(url);}catch{return false;}})){
    s.photos.set(url,{originalURL:url,success:true,wasTransparent:true});
    setStatus();continue;
   }
@@ -12575,6 +12575,7 @@ function launchRobotStageDraftCheck(event){
  }
  const selected=launchURLImportSelectedProducts(session,status);if(!selected)return;if(selected.length>200){status.textContent='每團最多 200 項，請減少選取。';return;}
  const sourceSelections=session.items.filter((_,index)=>session.selected.has(index));
+ const missingAnique=selected.filter(i=>i.confidence==='anique-product'&&!(i.images||[]).some(launchSafeURL));if(missingAnique.length){status.textContent=missingAnique.length+' 項 Anique 官網商品圖未確認可顯示，未建立空圖草稿；請重新讀取。';return;}
  const photos=[...new Set(sourceSelections.flatMap(item=>state.sourceImages.get(item)?.urls||launchRobotImageURLs(item)))],ok=photos.filter(u=>state.photos.get(u)?.success).length;
  const missing=selected.filter(i=>!i.code&&!i.apparelOptions?.variants?.every(v=>v.sku||v.code)).length;
  const untranslated=selected.filter(i=>/[ぁ-ゟ゠-ヿ]/.test(i.name)).length;
