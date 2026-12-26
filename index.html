@@ -2702,6 +2702,40 @@ function launchNormalizeURL(value){
  if(/^(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#][^\s]*)?$/i.test(text))return 'https://'+text;
  return text;
 }
+// Paper designations belong to size, not the Chinese folder title. Retain the
+// theme/variant text (including circled letters), original name, IDs and prices.
+function jiwuNormalizeLaunchFolderName(item){
+ if(!item||typeof item.name!=='string')return item;
+ const name=item.name,folder='(?:資料夾|资料夹|文件夾|文件夹|檔案夾|档案夹)';
+ if(!new RegExp(folder).test(name))return item;
+ const paper='[AaBbＡａＢｂ]\\s*[0-9０-９]';
+ const combo=paper+'(?:\\s*[+＋&＆/／、及和]\\s*'+paper+')*';
+ const tokens=new RegExp('(?<![A-Za-z0-9Ａ-Ｚａ-ｚ０-９])'+combo+'(?![A-Za-z0-9Ａ-Ｚａ-ｚ０-９])','g');
+ const beforeFolder=new RegExp('^\\s*(?:(?:透明|雙層|三層|多層|雙面|單層|二層|燙金|金屬|金屬光|閃閃|亮面|霧面|信封式|活頁|硬式|軟式|立體|壓紋|珠光|雷射|全息|漸層|文件用)\\s*)*'+folder);
+ const afterFolder=new RegExp(folder+'\\s*$');
+ const matches=[];
+ for(const match of name.matchAll(tokens)){
+  let left=name.slice(0,match.index),right=name.slice(match.index+match[0].length);
+  // Remove an enclosing pair of parentheses only when it contains just the paper designation.
+  if(/[(（]\s*$/.test(left)&&/^\s*[)）]/.test(right)){
+   left=left.replace(/[(（]\s*$/,'');right=right.replace(/^\s*[)）]/,'');
+  }
+  if(!beforeFolder.test(right)&&!afterFolder.test(left))continue;
+  const tag=match[0].normalize('NFKC').toUpperCase().replace(/\s+/g,'').replace(/[&/、及和]/g,'+');
+  matches.push({left,right,tag});
+ }
+ // More than one separate designation can indicate a model/theme or a mixed set.
+ if(matches.length!==1)return item;
+ const {left,right,tag}=matches[0],size=String(item.size??'').trim();
+ const currentTag=size.normalize('NFKC').toUpperCase().replace(/\s+/g,'').replace(/[&/、及和]/g,'+');
+ if(/^[AB]\d(?:\+[AB]\d)*$/.test(currentTag)&&currentTag!==tag)return item;
+ const space=/\s$/.test(left)||/^\s/.test(right);
+ const title=(left.trimEnd()+(space&&left.trim()&&right.trim()?' ':'')+right.trimStart()).trim();
+ if(!title||!new RegExp(folder).test(title))return item;
+ item.name=title;
+ if(!size)item.size=tag;
+ return item;
+}
 function launchNormalizeGroupURLs(group){
  if(!Object.prototype.hasOwnProperty.call(group,'secondShipping')){group.secondShipping=group.needsSecondPayment?String(group.domesticShipping||''):'';if(group.needsSecondPayment)group.domesticShipping='';}
  group.closeDate=String(group.closeDate||'');group.closeTime=String(group.closeTime||'');group.openDate=String(group.openDate||'');group.openTime=String(group.openTime||'');
@@ -2711,7 +2745,7 @@ function launchNormalizeGroupURLs(group){
  group.images=(group.images||[]).map(launchNormalizeURL);
  (group.panels||[]).forEach(p=>p.image=launchNormalizeURL(p.image));
  (group.ads||[]).forEach(p=>p.image=launchNormalizeURL(p.image));
- (group.items||[]).forEach(p=>{p.url=launchNormalizeURL(p.url);p.images=(p.images||[]).map(launchNormalizeURL);});
+ (group.items||[]).forEach(p=>{jiwuNormalizeLaunchFolderName(p);p.url=launchNormalizeURL(p.url);p.images=(p.images||[]).map(launchNormalizeURL);});
  return group;
 }
 function launchSafeURL(v){try{const u=new URL(launchNormalizeURL(v));return ['http:','https:'].includes(u.protocol)?u.href:'';}catch(_){return '';}}
@@ -9339,8 +9373,9 @@ const launchGitHubImages=(()=>{
   if(active)throw Error('正在上傳，請稍候。');
   if(!Array.isArray(dataUrls)||!dataUrls.length||dataUrls.length>40)throw Error('請選 1 至 40 張圖片。');
   if(dataUrls.some(value=>typeof value!=='string'||value.length>2*chunkSize||!/^data:image\/(?:png|jpe?g|webp);base64,/i.test(value)))throw Error('請選擇 10 MB 以內的 PNG、JPEG 或 WebP 圖片。');
-  const session=sessionToken(),run=epoch;
+  const session=sessionToken(),run=epoch;let externallyConfirmed=false;
   function check(){
+   if(externallyConfirmed)throw Error('圖片上傳已確認。');
    if(options.signal?.aborted)throw Error('已停止去背。');
    if(run!==epoch||!session||session!==sessionToken())throw Error('登入狀態已改變，請重新上傳。');
    if(retryAt>Date.now())throw Error('GitHub 暫停上傳，請在 '+Math.ceil((retryAt-Date.now())/1000)+' 秒後重試。');
@@ -9354,7 +9389,8 @@ const launchGitHubImages=(()=>{
   }
   const urls=Array(dataUrls.length).fill('');
   urls.details=Array(dataUrls.length).fill(null);urls.error='';
-  active=true;
+  const lease={};active=lease;
+  if(dataUrls.length===1&&!replace&&typeof options.onReceiptVerified==='function')options.onReceiptVerified(()=>{externallyConfirmed=true;if(active===lease)active=false;});
   let prompted=false,warned=false;
   try{
    for(let i=0;i<dataUrls.length;i++){
@@ -9398,7 +9434,7 @@ const launchGitHubImages=(()=>{
    if(Number.isFinite(error?.retryAt))retryAt=Math.max(retryAt,error.retryAt);
    if(!urls.some(Boolean))throw error;
    urls.error=String(error?.message||'部分圖片尚未上傳。').slice(0,180);
-  }finally{active=false;}
+  }finally{if(active===lease)active=false;}
   return urls;
  }
  send.disconnect=shutdown;
@@ -10712,8 +10748,11 @@ async function launchDirectBannerFile(field,file){
  if(file)field.jiwuPendingCover=file;else file=field.jiwuPendingCover;
  if(!file)return;
  const activeGroup=launchCurrent,current=input.value,controller=new AbortController();
+ const form=field.closest('form[data-banner-color-flow]'),panel=launchPanelIndex;
+ const work=form?{group:activeGroup,panel,field,input,form,original:current,colors:null,url:'',choice:null}:null;
+ if(work){form.jiwuCoverWork=work;form.noValidate=true;}
  const dialog=field.closest('dialog');dialog?.addEventListener('close',()=>controller.abort(),{once:true});
- const active=()=>field.isConnected&&launchCurrent===activeGroup&&!controller.signal.aborted;
+ const active=()=>field.isConnected&&launchCurrent===activeGroup&&(!work||launchPanelIndex===panel)&&!controller.signal.aborted;
  field.dataset.uploading='1';for(const btn of field.querySelectorAll('button'))btn.disabled=true;
  status.textContent='正在保留原圖…';retry.hidden=true;
  try{
@@ -10722,47 +10761,157 @@ async function launchDirectBannerFile(field,file){
   const data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error('圖片讀取失敗。'));reader.readAsDataURL(file);});
   const photo=new Image();photo.src=data;await photo.decode();
   if(!active())return;
+  if(work){work.colors=launchBannerColorsFromImage(photo);launchUpdatePendingCoverColors(work);}
   await launchRobotSaveBackup({id:'cover-'+launchId(),name:activeGroup?.name||'尚未上架首圖',created:new Date().toISOString(),cover:data,coverName:file.name,originals:[],products:[]});
   if(!active())return;
   status.textContent='上傳首圖到圖床…';
-  const urls=await launchGitHubImages([data],{signal:controller.signal});
+  const stamp=new Date(Date.now()+8*3600000).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','_');
+  const url=await launchDirectCoverReceipt(file,data,imageType,stamp,controller.signal);
   if(!active())return;
-  const url=urls?.[0];if(urls?.length!==1||!launchCutoutGitHubURL(url,imageType))throw Error('圖床未回傳有效網址。');
+  if(!launchCutoutGitHubURL(url,imageType))throw Error('圖床未回傳有效網址。');
   if(input.value!==current){
    const link=document.createElement('a');link.href=url;link.target='_blank';link.rel='noopener';link.textContent='查看新上傳圖片網址';
    status.replaceChildren('現有網址已變更，未覆蓋。',link);
+   if(work)launchReturnFromPendingCover(work);
   }else{
    input.value=url;input.dispatchEvent(new Event('change',{bubbles:true}));status.textContent='已上傳並填入首圖網址，團資料尚未儲存。';
+   if(work){work.url=url;launchUpdatePendingCoverColors(work);launchFinishPendingCover(work);}
   }
   field.jiwuPendingCover=null;
- }catch(error){if(active()){status.textContent=String(error.message||error)+' 原有網址未變更。';retry.hidden=false;}}
- finally{delete field.dataset.uploading;for(const btn of field.querySelectorAll('button'))btn.disabled=false;}
+ }catch(error){if(active()){if(work)launchReturnFromPendingCover(work);status.textContent=String(error.message||error)+' 原有網址未變更。';retry.hidden=false;}}
+ finally{delete field.dataset.uploading;if(form)form.noValidate=false;for(const btn of field.querySelectorAll('button'))btn.disabled=false;}
 }
 
-function launchBannerURLs(){const current=launchCurrent.panels?.[launchPanelIndex]?.image??launchCurrent.images?.[launchPanelIndex]??'';launchDialog(`<form onsubmit="launchSetBannerURL(event)"><h2>首圖網址</h2><label>首圖網址${launchDirectBannerField(`<input name="url" type="url" value="${esc(current)}" required onpaste="launchDirectBannerPaste(event)">`)}</label><div class="launchTools"><button class="btn light" type="button" onclick="document.getElementById('launchDialog').close()">取消</button><button class="btn" type="submit">下一步：選主色</button></div></form>`);}
-async function launchSetBannerURL(e){e.preventDefault();if(e.target.querySelector('[data-direct-banner][data-uploading]'))return;const url=String(new FormData(e.target).get('url')||'');if(!launchSafeURL(url)){alert('請填有效圖片網址');return;}if(!Array.isArray(launchCurrent.panels))launchCurrent.panels=[];if(!launchCurrent.panels[launchPanelIndex])launchCurrent.panels[launchPanelIndex]={image:'',mainColor:launchCurrent.mainColor};launchCurrent.panels[launchPanelIndex].image=url;launchCurrent.images=launchCurrent.panels.map(x=>x.image).filter(Boolean);launchMark();document.getElementById('launchDialog').close();launchRenderEditor();const group=launchCurrent,panel=launchPanelIndex;let colors=await launchBannerColors(url);if(!colors.length){try{const data=await launchFetchExportImage(url);colors=await launchBannerColors(data.dataUrl);}catch(_){}}if(launchCurrent===group&&launchPanelIndex===panel&&group.panels[panel].image===url)launchPickBannerColor(colors);}
+function launchBannerURLs(){const current=launchCurrent.panels?.[launchPanelIndex]?.image??launchCurrent.images?.[launchPanelIndex]??'';launchDialog(`<form data-banner-color-flow onsubmit="launchSetBannerURL(event)"><h2>首圖網址</h2><label>首圖網址${launchDirectBannerField(`<input name="url" type="url" value="${esc(current)}" required onpaste="launchDirectBannerPaste(event)">`)}</label><div class="launchTools"><button class="btn light" type="button" onclick="document.getElementById('launchDialog').close()">取消</button><button class="btn" type="submit">下一步：選主色</button></div></form>`);}
+// A slow upload need not block local color selection. Keep the original form
+// connected until the exact uploaded URL is confirmed; apply both together.
+function launchReturnFromPendingCover(work){
+ if(!work?.form?.isConnected)return;
+ work.picker?.remove();work.picker=null;work.choice=null;work.form.style.display='';
+}
+function launchUpdatePendingCoverColors(work){
+ const picker=work?.picker;if(!picker?.isConnected)return;
+ const colors=work.colors||[],buttons=picker.querySelector('[data-cover-palette]');
+ if(buttons.dataset.loaded!==String(work.colors!==null)){
+  buttons.dataset.loaded=String(work.colors!==null);
+  buttons.innerHTML=colors.map(c=>`<button type="button" class="btn" style="background:${c};color:${parseInt(c.slice(1,3),16)*.299+parseInt(c.slice(3,5),16)*.587+parseInt(c.slice(5,7),16)*.114>150?'#222':'#fff'};min-width:86px" data-cover-choice="${c}">${c}</button>`).join('');
+  buttons.querySelectorAll('button').forEach(b=>b.onclick=()=>launchChoosePendingCover(work,b.dataset.coverChoice));
+ }
+ picker.querySelector('[data-cover-message]').textContent=work.url?'首圖已上傳，請選擇主色。':work.choice?'首圖上傳中，完成後自動套用。':work.colors===null?'正在讀取首圖顏色…':'首圖正在上傳，可先選擇主色。';
+ for(const b of picker.querySelectorAll('[data-cover-choice]'))b.setAttribute('aria-pressed',String(b.dataset.coverChoice===work.choice));
+}
+function launchChoosePendingCover(work,color){
+ if(!/^#[0-9a-f]{6}$/i.test(color)||!work.picker?.isConnected)return;
+ work.choice=color.toUpperCase();launchUpdatePendingCoverColors(work);launchFinishPendingCover(work);
+}
+function launchShowPendingCoverColor(work){
+ if(!work||work.picker?.isConnected)return;
+ const dialog=work.form.closest('dialog'),picker=document.createElement('section');work.picker=picker;
+ picker.innerHTML=`<h2>選擇標題列主色</h2><p class="launchHelp" role="status" data-cover-message></p><div class="launchTools" data-cover-palette></div><label>自訂色<input type="text" aria-label="自訂色碼" value="${launchColor(work.group.panels?.[work.panel]?.mainColor||work.group.mainColor)}"></label><button type="button" class="btn light" data-cover-back>返回</button>`;
+ work.form.style.display='none';dialog.append(picker);
+ picker.querySelector('[data-cover-back]').onclick=()=>launchReturnFromPendingCover(work);
+ const input=picker.querySelector('input');
+ const custom=()=>{const raw=input.value.trim().replace(/^#/,'');if(!/^(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(raw)){input.setCustomValidity('請輸入有效色碼，例如 #617AA6');input.reportValidity();return;}input.setCustomValidity('');launchChoosePendingCover(work,'#'+(raw.length===3?[...raw].map(c=>c+c).join(''):raw));};
+ input.onchange=custom;input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();custom();}};
+ launchUpdatePendingCoverColors(work);
+}
+function launchApplyBannerURL(url){
+ if(!Array.isArray(launchCurrent.panels))launchCurrent.panels=[];
+ if(!launchCurrent.panels[launchPanelIndex])launchCurrent.panels[launchPanelIndex]={image:'',mainColor:launchCurrent.mainColor};
+ launchCurrent.panels[launchPanelIndex].image=url;
+ launchCurrent.images=launchCurrent.panels.map(x=>x.image).filter(Boolean);
+}
+function launchFinishPendingCover(work){
+ if(!work?.url||!work.choice||!work.picker?.isConnected||launchCurrent!==work.group||launchPanelIndex!==work.panel||work.input.value!==work.url)return;
+ launchApplyBannerURL(work.url);launchSetMainColor(work.choice);
+}
+async function launchSetBannerURL(e){
+ e.preventDefault();const form=e.target,work=form.jiwuCoverWork;
+ if(work?.picker?.isConnected)return;
+ if(form.querySelector('[data-direct-banner][data-uploading]')){
+  if(work&&work.input.value===work.original)launchShowPendingCoverColor(work);
+  return;
+ }
+ const url=String(new FormData(form).get('url')||'');if(!launchSafeURL(url)){alert('請填有效圖片網址');return;}
+ const localColors=work?.url===url?work.colors:null;
+ launchApplyBannerURL(url);launchMark();document.getElementById('launchDialog').close();launchRenderEditor();
+ const group=launchCurrent,panel=launchPanelIndex;
+ let colors=localColors||await launchBannerColors(url);
+ if(!colors.length&&!localColors){try{const data=await launchFetchExportImage(url);colors=await launchBannerColors(data.dataUrl);}catch(_){}}
+ if(launchCurrent===group&&launchPanelIndex===panel&&group.panels[panel].image===url)launchPickBannerColor(colors);
+}
+function launchBannerColorsFromImage(image){
+ try{
+  const canvas=document.createElement('canvas'),side=160;canvas.width=side;canvas.height=side;
+  const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(image,0,0,side,side);
+  const pixels=ctx.getImageData(0,0,side,side).data,bins=new Map();
+  for(let i=0;i<pixels.length;i+=4){
+   if(pixels[i+3]<200)continue;
+   const rgb=[pixels[i],pixels[i+1],pixels[i+2]],key=rgb.map(v=>Math.floor(v/24)).join(',');
+   const bin=bins.get(key)||{count:0,sum:[0,0,0]};bin.count++;rgb.forEach((v,j)=>bin.sum[j]+=v);bins.set(key,bin);
+  }
+  const ranked=[...bins.values()].sort((a,b)=>b.count-a.count).map(b=>b.sum.map(v=>Math.round(v/b.count)));
+  const chosen=[];
+  for(const rgb of ranked){if(chosen.every(c=>Math.hypot(...rgb.map((v,j)=>v-c[j]))>=45))chosen.push(rgb);if(chosen.length===10)break;}
+  for(const rgb of ranked){if(chosen.length===10)break;if(!chosen.some(c=>c.every((v,j)=>v===rgb[j])))chosen.push(rgb);}
+  return chosen.map(rgb=>'#'+rgb.map(v=>v.toString(16).padStart(2,'0')).join('').toUpperCase());
+ }catch(_){return [];}
+}
 async function launchBannerColors(source){
  return await new Promise(resolve=>{
   const image=new Image();let finished=false;
   const done=colors=>{if(finished)return;finished=true;clearTimeout(timer);resolve(colors);};
   const timer=setTimeout(()=>done([]),15000);
-  image.onload=()=>{try{
-   const canvas=document.createElement('canvas'),side=160;canvas.width=side;canvas.height=side;
-   const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(image,0,0,side,side);
-   const pixels=ctx.getImageData(0,0,side,side).data,bins=new Map();
-   for(let i=0;i<pixels.length;i+=4){
-    if(pixels[i+3]<200)continue;
-    const rgb=[pixels[i],pixels[i+1],pixels[i+2]],key=rgb.map(v=>Math.floor(v/24)).join(',');
-    const bin=bins.get(key)||{count:0,sum:[0,0,0]};bin.count++;rgb.forEach((v,j)=>bin.sum[j]+=v);bins.set(key,bin);
-   }
-   const ranked=[...bins.values()].sort((a,b)=>b.count-a.count).map(b=>b.sum.map(v=>Math.round(v/b.count)));
-   const chosen=[];
-   for(const rgb of ranked){if(chosen.every(c=>Math.hypot(...rgb.map((v,j)=>v-c[j]))>=45))chosen.push(rgb);if(chosen.length===10)break;}
-   for(const rgb of ranked){if(chosen.length===10)break;if(!chosen.some(c=>c.every((v,j)=>v===rgb[j])))chosen.push(rgb);}
-   done(chosen.map(rgb=>'#'+rgb.map(v=>v.toString(16).padStart(2,'0')).join('').toUpperCase()));
-  }catch(_){done([]);}};
+  image.onload=()=>done(launchBannerColorsFromImage(image));
   image.onerror=()=>done([]);if(!source.startsWith('data:'))image.crossOrigin='anonymous';image.src=window.jiwuImageURL(source);
  });
+}
+// The image host can finish the commit even when the relay loses its response.
+// Confirm exact original bytes before accepting a recovered URL; never guess
+// or re-upload automatically, and only probe the deterministic path of this upload.
+async function launchDirectCoverReceipt(file,data,ext,stamp,signal){
+ let releaseVerified;
+ const upload=launchGitHubImages([data],{signal,stamps:[stamp],onReceiptVerified:release=>{releaseVerified=release;}}).then(urls=>{
+  if(urls?.length!==1||!launchCutoutGitHubURL(urls[0],ext))throw Error('圖床未回傳有效網址。');
+  return urls[0];
+ });
+ const probeController=new AbortController();
+ const stop=()=>probeController.abort();
+ signal.addEventListener('abort',stop,{once:true});
+ const check=async()=>{
+  if(probeController.signal.aborted)return null;
+  const original=new Uint8Array(await file.arrayBuffer());
+  // The first candidate uses the exact server-side timestamp. Collisions
+  // fall back to the normal verified GitHub result, never a different image.
+  const url='https://raw.githubusercontent.com/jiwusales/imgh/main/images/jwimg_'+stamp+'.'+ext;
+  const own=new AbortController(),timer=setTimeout(()=>own.abort(),4500);
+  const abort=()=>own.abort();probeController.signal.addEventListener('abort',abort,{once:true});
+  try{
+   if(probeController.signal.aborted)return null;
+   const r=await fetch(url+'?coverReceipt='+Date.now(),{cache:'no-store',credentials:'omit',signal:own.signal,redirect:'error'});
+   if(!r.ok)return null;
+   const remote=new Uint8Array(await r.arrayBuffer());
+   if(remote.length!==original.length||!remote.every((b,i)=>b===original[i]))return null;
+   releaseVerified?.();return url;
+  }catch{return null;}finally{clearTimeout(timer);probeController.signal.removeEventListener('abort',abort);}
+ };
+ const delay=ms=>new Promise(resolve=>{
+  if(probeController.signal.aborted){resolve(false);return;}
+  const done=()=>{clearTimeout(timer);probeController.signal.removeEventListener('abort',abort);resolve(!probeController.signal.aborted);};
+  const abort=()=>done(),timer=setTimeout(done,ms);probeController.signal.addEventListener('abort',abort,{once:true});
+ });
+ const recover=(async()=>{
+  if(!await delay(18000))return;
+  for(let n=0;n<6&&!probeController.signal.aborted;n++){
+   const url=await check();if(url)return url;
+   if(!await delay(8000))return;
+  }
+ })().catch(()=>undefined);
+ // Only a confirmed matching URL may win this race.
+ const never=new Promise(()=>{});
+ try{
+  return await Promise.race([upload.catch(async err=>{if(signal.aborted||err?.code==='GITHUB_SETUP')throw err;const url=await check();if(url)return url;throw err;}),recover.then(u=>u||never)]);
+ }finally{stop();signal.removeEventListener('abort',stop);}
 }
 function launchPickBannerColor(colors=[]){
 const choices=[...new Set(colors)].filter(c=>/^#[0-9a-f]{6}$/i.test(c)).slice(0,10);
@@ -11606,6 +11755,7 @@ function launchURLImportHasLineFriendsCard(item){
  }catch{return false;}
 }
 function launchURLImportNeedsDetails(item){
+ if(item?.confidence==='aniplex-product')return false;
  if(item?.apparelOptions?.variants?.length&&launchTalkingApparelURL(item.url))return false;
  return !!item&&typeof item==='object'&&!!String(item.url||'').trim()&&!launchURLImportIsPokemonAnnouncement(item.url)&&item.confidence!=='munyu-variant'&&!(item.confidence==='rakuten-product'&&launchRakutenDetailURL(item.url))&&!launchURLImportHasLineFriendsCard(item)&&!(item.confidence==='line-friends-product'&&launchLineFriendsProductImportURL(item.url))&&!((item.confidence==='shopify'&&productInfoIsBibisamaURL(item.url))||(item.confidence==='nintendo'&&productInfoIsNintendoURL(item.url)))&&(['size','code','format','original'].some(key=>!(key==='format'&&item.variantCount===1)&&!(['code','original'].includes(key)&&launchApparelHasField(item,key))&&(item[key]==null||String(item[key]).trim()===''))||launchURLImportNeedsLargeImages(item)||(item.sourceKind==='public-product'&&!launchURLImportImageURLs(item).length));}
 function launchReuseURLImportCachedItems(data,session){
@@ -11939,6 +12089,7 @@ async function launchReadImportURLs(event){
    if(failedImages)session.failedURLImportImages.set(item,failedImages);
    const rawRobotSize=session.newGroup?launchRobotSupplierDimension(item):item.size;
    Object.assign(item,launchNormalizeProductSpec(rawRobotSize,item.format,item));
+   jiwuNormalizeLaunchFolderName(item);
    if(rawRobotSize==='47x160公分')item.size=rawRobotSize;
    if(!item.nameBlank)item.name=jiwuProductNameWithoutIP(item.name,[item.ipName,item.franchiseName,item.workName,item.ip]);
    if(session.newGroup&&!item.nameBlank){
@@ -11956,7 +12107,7 @@ async function launchReadImportURLs(event){
  session.selected=new Set(session.items.flatMap((item,index)=>!previousKeys.has(launchURLImportItemKey(item))||selectedKeys.has(launchURLImportItemKey(item))?[index]:[]));
  const group=session.newGroup?launchReadURLGroupForm(form):session.destination.group,suggestion=session.sources[0]?.group||{};
  session.group={};for(const field of ['name','openDate','openTime','closeDate','closeTime','shipDate','domesticShipping','secondShipping','tags','storefrontNote','shortUrl','websiteUrl'])session.group[field]=String(group[field]||'');
- for(const field of ['name','openDate','openTime','closeDate','closeTime','websiteUrl'])if(!session.group[field]&&suggestion[field])session.group[field]=suggestion[field];
+ for(const field of ['name','openDate','openTime','closeDate','closeTime','websiteUrl','shipDate'])if(!session.group[field]&&suggestion[field])session.group[field]=suggestion[field];
  if(session.newGroup)session.seed=group;
  if(!session.group.websiteUrl&&urls.length===1)session.group.websiteUrl=launchSafeURL(session.sources[0]?.source?.url)||urls[0];
  session.group.noFreeShipping=!!group.noFreeShipping;session.group.needsSecondPayment=!!group.needsSecondPayment;
