@@ -4696,9 +4696,25 @@ function launchApplyProductPrice(item,value,row=null,previous=item.price){
   if(launchDraftOriginalPriceKey(other)===original&&launchDrawType(other)===draw&&launchInferProductKind(other,[])===kind)other.price=value;
  }
 }
+// A blank draft can display a real calculated blue reference without a stored sale price.
+function launchConfirmCanvasEstimatedPrice(item,element){
+ if(launchCurrent?.status!=='尚未上架'||launchExportRendering||!item||!element?.classList.contains('launchCanvasPendingPrice')||!launchCanvasPricePending(item)||String(item.price??'').trim()!==''||jiwuSeparatePrices(item))return false;
+ const reference=launchSaleValue(item),shown=String(element.textContent??'').trim().replace(/^\$/,'').replace(/,/g,'');
+ // Apply only exactly the numeric amount the owner sees, never a range, blank, currency needing a quote, or a history hint.
+ if(reference===null||!Number.isFinite(reference)||reference<=0||!/^\d+$/.test(shown)||Number(shown)!==reference)return false;
+ const rows=item.apparelOptions?.variants||[];
+ // Existing per-size prices must never be overwritten by the shared-card reference.
+ if(rows.some(row=>String(row.price??'').trim()!==''))return false;
+ launchPushUndo();
+ item.price=String(reference);
+ for(const row of rows)row.price=item.price;
+ launchSetAutoSaleSource(item,'',null);
+ launchMark();launchApplyCardPresentation();launchPaintPriceHistory();
+ void launchSaveProductCard();return true;
+}
 function launchEditCanvasPrice(price){
  const group=launchCurrent,index=Number(price.dataset.launchPriceIndex??price.closest('.launchProduct')?.dataset.launchIndex),item=group?.items[index];if(!item||price.querySelector('input'))return;
- if(launchConfirmAutoSalePrice(item,null))return;
+ if(launchConfirmAutoSalePrice(item,null)||launchConfirmCanvasEstimatedPrice(item,price))return;
  const input=document.createElement('input');input.className='launchCanvasPriceInput';input.type='text';input.inputMode='decimal';input.setAttribute('aria-label','修改 '+launchCanvasProductTitle(item)+(price.dataset.launchPriceLabel?' '+price.dataset.launchPriceLabel:'')+' 售價');input.value=String(item.price??'');
  let finished=false;
  const finish=cancel=>{if(finished)return;if(launchCurrent!==group){finished=true;return;}const raw=input.value.trim(),number=raw===''?null:launchNumber(raw);if(!cancel&&raw!==''&&(!/^\d+(?:\.\d+)?$/.test(raw)||number===null||number<0)){input.setCustomValidity('請輸入有效售價');input.reportValidity();input.focus();return;}finished=true;const value=raw===''?'':String(Math.ceil(number));if(!cancel&&value!==String(item.price??'')){launchPushUndo();launchApplyProductPrice(item,value);launchMark();launchSaveProductCard();}launchRenderEditor();};
