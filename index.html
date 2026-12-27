@@ -25135,7 +25135,7 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
  const sentOrders=new Set();let sentAuth=null;
  let swipeOpenId=null,accountActionPending=false;
  let trigger,selection='',presentationVersion='',itemIds=[],selectedItemIds=[],accountList=[],editing=null,busy=false,requestId=null,uncertain=false,reportCache=new Map(),observeTimer,pending=false,initialized=false;
- let manualDraft=null,manualImageURL='';
+ let manualDraft=null,manualImageURL='',manualChatAvailable=false;
  const lockCardButtons=disabled=>{for(const id of ['paymentCardSend','paymentCardManual'])$(id).disabled=disabled;};
  const clearManual=()=>{manualDraft=null;if(manualImageURL)URL.revokeObjectURL(manualImageURL);manualImageURL='';$('paymentManualPanel').hidden=true;$('paymentManualImage').removeAttribute('src');$('paymentManualText').value='';$('paymentManualConfirm').disabled=false;};
  const newReq=()=>{requestId=nonce();uncertain=false;if(initialized){clearManual();lockCardButtons(false);}};
@@ -25553,18 +25553,18 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
   if(busy||uncertain||!presentationVersion||!$('paymentCardForm').reportValidity())return;
   const a=accountList.find(x=>x.id===selection),amount=Number($('paymentCardAmount').value);
   if(!a||!Number.isSafeInteger(amount)||amount<1)return;
-  const err=$('paymentCardError');const chatTab=window.open('about:blank','_blank');busy=true;lockCardButtons(true);err.textContent='準備匯款卡…';
+  const err=$('paymentCardError');const chatTab=manualChatAvailable?window.open('about:blank','_blank'):null;busy=true;lockCardButtons(true);err.textContent='準備匯款卡…';
   try{
    let image;if(a.kind==='ipass'){const file=qrCrop?.blob||qrSource;if(!file||file.size>4000000)throw Error('請選 4 MB 以內的 QR 圖片');image=await imageData(file);}
    const data=await api('paymentCardPrepareManual',{requestId:nonce(),itemIds,...(selectedItemIds.length?{selectedItemIds}:{}),amount,amountKind:$('paymentCardAmountKind').value,accountId:a.id,image,presentationVersion});
-   if(!validCustomerLineChat(data.chatURL)||!/^https:\/\//.test(data.link))throw Error('匯款連結確認失敗');
+   if((data.chatURL&&!validCustomerLineChat(data.chatURL))||!/^https:\/\//.test(data.link))throw Error('匯款連結確認失敗');
    manualDraft=data;uncertain=true;$('paymentManualRecipient').textContent='收件人：'+data.name+'｜$'+Number(data.amount).toLocaleString('zh-TW');
    $('paymentManualText').value=data.kind==='friend'?'加入花花好友：'+data.friendURL+'\n查看商品明細：'+shortManualPaymentURL(data.link):(data.kind==='transfer'?'匯款資訊點這邊(๑˃ᴗ˂)ﻭ後五碼這邊回傳\n':'查看匯款資訊：')+shortManualPaymentURL(data.link);
-   $('paymentManualPanel').hidden=false;$('paymentManualStatus').textContent='尚未發送，請複製連結並開啟官賴。';
+   $('paymentManualPanel').hidden=false;const hasChat=validCustomerLineChat(data.chatURL);$('paymentManualChat').hidden=!hasChat;$('paymentManualStatus').textContent=hasChat?'尚未發送，請複製連結並開啟官賴。':'尚未發送，請複製連結及圖片，貼到官賴「'+data.name+'」對話。';
    $('paymentManualCopyImg').hidden=true;$('paymentManualDownload').hidden=true;$('paymentManualImage').hidden=true;err.textContent='';
    try{const blob=await manualImage(data);manualDraft.blob=blob;manualImageURL=URL.createObjectURL(blob);$('paymentManualImage').src=manualImageURL;$('paymentManualImage').hidden=false;$('paymentManualDownload').hidden=false;$('paymentManualCopyImg').hidden=!(navigator.clipboard?.write&&window.ClipboardItem);}
    catch{ $('paymentManualStatus').textContent='圖片暫時無法產生，匯款連結仍可使用。';}
-   $('paymentManualPanel').scrollIntoView({block:'nearest'});openManualChat(chatTab,data);
+   $('paymentManualPanel').scrollIntoView({block:'nearest'});if(hasChat)openManualChat(chatTab,data);else if(chatTab&&!chatTab.closed)chatTab.close();
   }catch(e){if(chatTab&&!chatTab.closed)chatTab.close();err.textContent=e.message||'暫時無法產生匯款卡';}
   finally{busy=false;lockCardButtons(uncertain);}
  }
@@ -25583,7 +25583,7 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
   selectedItemIds=checks.map(input=>Number(input.dataset.paymentItemId));
   if(selectedItemIds.some(id=>!itemIds.includes(id))){alert('勾選商品資料已變更，請重新整理訂單。');return;}
   selectedItemIds=[...new Set(selectedItemIds)].sort((a,b)=>a-b);
-  presentationVersion='';$('paymentCardPreview').hidden=true;$('paymentPreviewItems').replaceChildren();
+  presentationVersion='';manualChatAvailable=false;$('paymentCardPreview').hidden=true;$('paymentPreviewItems').replaceChildren();
   $('paymentCardAmountKind').value='訂金';$('paymentCardAmount').value='';resetQr();$('paymentCardError').textContent='';$('paymentRecipient').textContent='確認收件人…';newReq();lockCardButtons(true);
   $('paymentCardDialog').showModal();
   const stamp=requestId;
@@ -25591,7 +25591,7 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
    if(stamp!==requestId)return;
    $('paymentRecipient').textContent='LINE 收件人：'+value.name;
    if(selectedItemIds.length&&(!value.selectionApplied||!value.version))throw Error('勾選明細未能確認，請重新開啟匯款卡。');
-   presentationVersion=value.version||'';
+   presentationVersion=value.version||'';manualChatAvailable=value.manualChatAvailable!==false;
    const amount=n=>Number(n).toLocaleString('zh-TW');
    const list=$('paymentPreviewItems');list.replaceChildren();
    (value.items||[]).forEach((item,i)=>{const entry=tag('li');entry.append(tag('span',(i+1)+'. '+item.name+(item.quantity>1?' ×'+item.quantity:'')),tag('span',amount(item.price)));list.append(entry);});
