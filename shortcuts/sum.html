@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#f6f3ef"><title>湊數字</title>
+<style>
+:root{font-family:-apple-system,BlinkMacSystemFont,"PingFang TC",sans-serif;color:#463b32;background:#f6f3ef;font-synthesis:none;-webkit-tap-highlight-color:transparent}
+*{box-sizing:border-box}body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:16px max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom))}
+main{width:min(100%,360px);background:#fff;border:1px solid #e2dcd4;border-radius:25px;padding:23px;box-shadow:0 8px 28px #4533240b}
+h1{font-size:23px;text-align:center;margin:0 0 18px;letter-spacing:.08em}h2{font-size:17px;margin:0 0 8px}p{margin:6px 0;color:#8a7b6d;font-size:13px;line-height:1.5}
+.display{min-height:76px;background:#f7f5f2;border:1px solid #ded6cb;border-radius:15px;padding:15px;font-size:26px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;white-space:pre-wrap;max-height:145px;overflow:auto;line-height:1.25;text-align:left;outline:none;cursor:default}
+.display:empty:before{content:attr(data-placeholder);font-size:18px;color:#b4a99e}
+.keys{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin:18px 0 10px}
+button{font:inherit;color:inherit;border:0;border-radius:13px;cursor:pointer;touch-action:manipulation}
+.key{height:52px;font-size:25px;font-weight:500;background:#f1ede8;border:1px solid #e5ded5}
+.key:active{background:#dfd4c8;transform:scale(.97)}button:disabled{opacity:.35;cursor:default}
+.key[data-k=" "],.key[data-k="back"]{font-size:16px}
+.actions{display:flex;gap:10px;margin-top:12px}.actions button{min-height:46px;flex:1;background:#eae5df;font-weight:600;font-size:16px}
+.actions .primary{background:#9c826a;color:#fff}
+.result{border:1px solid #e1d7c9;border-radius:17px;background:#faf8f5;padding:20px 15px;text-align:center;margin:15px 0}
+.badge{font-size:15px;color:#765a42;font-weight:700}.total{font-size:42px;font-weight:700;margin:9px 0;color:#554737;overflow-wrap:anywhere}.formula{font-size:18px;line-height:1.55;overflow-wrap:anywhere}.err{color:#b34b54;min-height:20px;font-size:13px;display:block;margin-top:5px}
+[hidden]{display:none!important}.summary{color:#9d846c;font-size:13px;font-weight:600;margin-bottom:8px}.secondary{background:none;border:0;font-size:13px;color:#927760;padding:6px 0;}
+@media(max-height:650px){body{padding-top:8px;padding-bottom:8px}main{padding:16px}h1{margin-bottom:10px}.keys{gap:7px;margin-top:10px}.key{height:44px}.display{min-height:62px}}
+</style></head>
+<body><main aria-label="湊數字計算器"><h1>湊數字</h1>
+<section id="entry"><div class="summary" id="summary">1 / 2</div><h2 id="label">輸入目標總數</h2><p id="hint">找出剛好或超過最少的組合</p><div id="display" class="display" role="textbox" aria-label="輸入數字" aria-readonly="true" tabindex="0" data-placeholder="0"></div><span id="error" class="err" role="alert"></span>
+<div class="keys" aria-label="數字鍵盤"><button class="key" data-k="1">1</button><button class="key" data-k="2">2</button><button class="key" data-k="3">3</button><button class="key" data-k="4">4</button><button class="key" data-k="5">5</button><button class="key" data-k="6">6</button><button class="key" data-k="7">7</button><button class="key" data-k="8">8</button><button class="key" data-k="9">9</button><button class="key" data-k=" " disabled>空格</button><button class="key" data-k="0">0</button><button class="key" data-k="back" aria-label="刪除">⌫</button></div>
+<div class="actions"><button id="clear">清除</button><button class="primary" id="next">下一步</button></div><button id="back" class="secondary" hidden>‹ 修改目標</button></section>
+<section id="result" hidden><p id="targetLine"></p><div class="result"><div class="badge" id="badge"></div><div class="total" id="total"></div><div class="formula" id="formula"></div><p id="difference"></p></div><div class="actions"><button id="edit">修改數字</button><button class="primary" id="again">再算一次</button></div></section>
+</main>
+<script>
+'use strict';
+function solve(target,values){
+  const all=values.reduce((a,b)=>a+b,0n);
+  if(all<target)return {sum:all,mask:(1n<<BigInt(values.length))-1n,insufficient:true};
+  if(target===0n)return {sum:0n,mask:0n};
+  let best=all,mask=(1n<<BigInt(values.length))-1n;
+  let states=new Map([[0n,0n]]);
+  for(let i=0;i<values.length;i++){
+    const a=values[i];if(a===0n)continue;
+    const bit=1n<<BigInt(i),next=new Map(states);
+    for(const [sum,m] of states){
+      const s=sum+a;if(s===target)return {sum:s,mask:m|bit};
+      if(s>target){if(s<best){best=s;mask=m|bit;}continue;}
+      if(!next.has(s))next.set(s,m|bit);
+      if(next.size>350000)throw new Error('數字組合太多，請縮小數字範圍或分批輸入。');
+    }
+    states=next;
+  }
+  return {sum:best,mask};
+}
+const $=id=>document.getElementById(id),keys=[...document.querySelectorAll('.key')];
+let step=1,targetText='',groupsText='';
+const value=()=>step===1?targetText:groupsText;
+function setValue(v){if(step===1)targetText=v;else groupsText=v;render();}
+function render(){
+  $('display').textContent=value();$('display').scrollTop=$('display').scrollHeight;
+  $('display').dataset.placeholder=step===1?'0':'30 17 25 29 33';
+  $('display').setAttribute('aria-label',step===1?'目標總數':'各組數字');
+  $('summary').textContent=step===1?'1 / 2':'2 / 2 · 目標 '+targetText;
+  $('label').textContent=step===1?'輸入目標總數':'輸入各組數字';
+  $('hint').textContent=step===1?'找出剛好或超過最少的組合':'每組數字用空格隔開';
+  keys.find(k=>k.dataset.k===' ').disabled=step===1;
+  $('next').textContent=step===1?'下一步':'計算';
+  $('back').hidden=step===1;$('error').textContent='';
+}
+function key(k){
+ if($('entry').hidden)return;
+ const v=value();
+ if(k==='back'){setValue(v.slice(0,-1));return;}
+ if(k===' '){if(step===2&&v&& !v.endsWith(' '))setValue(v+' ');return;}
+ if(!/^[0-9]$/.test(k))return;
+ if(step===1&&v.length>=18||step===2&&v.split(' ').at(-1).length>=18||v.length>=4000)return;
+ setValue(v+k);
+}
+function proceed(){
+ if(step===1){
+   if(!targetText||BigInt(targetText)<=0n){$('error').textContent='請輸入大於 0 的目標總數。';return;}
+   step=2;render();return;
+ }
+ if(!groupsText.trim()){$('error').textContent='請至少輸入一組數字。';return;}
+ const vals=groupsText.trim().split(/ +/).map(v=>BigInt(v)),target=BigInt(targetText);
+ try{
+   const result=solve(target,vals);
+   const chosen=vals.filter((v,i)=>(result.mask&(1n<<BigInt(i)))!==0n);
+   $('targetLine').textContent='目標：'+target;
+   $('badge').textContent=result.insufficient?'總數不足':result.sum===target?'剛好！':'最少超過';
+   $('total').textContent=String(result.sum);
+   $('formula').textContent=chosen.map(String).join(' + ');
+   $('difference').textContent=result.insufficient?'還差 '+(target-result.sum):result.sum===target?'差額 0':'超過 '+(result.sum-target);
+   $('entry').hidden=true;$('result').hidden=false;
+ }catch(e){$('error').textContent=e.message;}
+}
+keys.forEach(b=>b.addEventListener('click',()=>key(b.dataset.k)));
+$('clear').addEventListener('click',()=>setValue(''));
+$('next').addEventListener('click',proceed);
+$('back').addEventListener('click',()=>{step=1;render();});
+$('edit').addEventListener('click',()=>{$('result').hidden=true;$('entry').hidden=false;step=2;render();});
+$('again').addEventListener('click',()=>{$('result').hidden=true;$('entry').hidden=false;step=1;targetText='';groupsText='';render();});
+document.addEventListener('keydown',e=>{
+ if($('entry').hidden||e.ctrlKey||e.metaKey||e.altKey)return;
+ if(/^[0-9 ]$/.test(e.key)){e.preventDefault();key(e.key);}
+ else if(e.key==='Backspace'){e.preventDefault();key('back');}
+ else if(e.key==='Enter'){e.preventDefault();proceed();}
+});
+$('display').addEventListener('paste',e=>{e.preventDefault();let v=e.clipboardData.getData('text').trim().replace(/\s+/g,' ');if((step===1?/^\d+$/:/^\d+( \d+)*$/).test(v)&&v.length<=4000&&v.split(' ').every(n=>n.length<=18))setValue(v);});
+render();
+</script></body></html>
