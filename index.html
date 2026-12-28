@@ -8070,7 +8070,7 @@ function jiwuCutoutTabBus(role){
  bus.onmessage=({data:m})=>{
   if(!m||!valid(m.from)||m.from===self||m.role===(role)||!['admin','tool'].includes(m.role)||(m.to!==self&&!(m.to==='*'&&m.op==='find')))return;
   if(m.op==='find'&&role==='tool'){send(m.from,'offer',{probe:m.probe,kind:m.kind,at:document.hidden?0:Date.now()});return;}
-  if(m.op==='offer'&&role==='admin'){const task=pending.get(m.probe);if(task&&(task.kind!=='history'||m.kind==='history'))task.offers.push(m);return;}
+  if(m.op==='offer'&&role==='admin'){const task=pending.get(m.probe);if(task&&m.unified===true&&(task.kind!=='history'||m.kind==='history'))task.offers.push(m);return;}
   const existing=peers.get(m.from);
   if(m.op==='ping'&&existing){send(m.from,'pong',{});return;}
   if(m.op==='pong'&&existing){existing.touch();return;}
@@ -9254,9 +9254,10 @@ async function launchProductImageCutout(button,quick=false){
   return;
  }
  if(previous&&!previous.done&&!previous.canceled)previous.cancel('已關閉工具箱，保留原圖。');
- const tool=new URL('https://jiwusales.github.io/amnbk/cutout/remove.html');
+ const localTool=location.port==='7791'&&location.protocol==='http:';
+ const tool=new URL('/image-tools/remove.html',localTool?location.origin:'https://jiwusales.github.io');
  const requestId=typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,'0')).join('');
- tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,auth:'parent',v:'20261222-existing-tab-1'}).toString();
+ tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,auth:'parent',v:'20261229-unified'}).toString();
  const connectedLaunch=launchProductCutoutWindow&&!launchProductCutoutWindow.closed;
  const connectedInventory=inventoryCutoutEditor&&!inventoryCutoutEditor.closed;
  let editor=connectedLaunch?launchProductCutoutWindow:connectedInventory?inventoryCutoutEditor:null;
@@ -9506,6 +9507,22 @@ async function launchProductImageCutout(button,quick=false){
    return;
   }
   if(!active()){changed();return;}
+  if(data.type==='jiwu-image-edit-native-cutout'){
+   const port=event.ports[0];if(!port)return;
+   if(tool.origin!==location.origin||!localTool||!job.ready||!cutoutLogin||cutoutLogin!==authToken||
+      !(data.blob instanceof Blob)||data.blob.type!=='image/png'||data.blob.size<=0||data.blob.size>32*1024*1024){
+    port.postMessage({error:'本機去背請求已失效'});port.close();return;
+   }
+   try{
+    const r=await fetch(new URL('/image-tools/api/cutout',location.origin),{method:'POST',headers:{'Content-Type':'image/png','Authorization':'Bearer '+cutoutLogin},body:data.blob,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(105000)])});
+    if(!r.ok)throw Object.assign(Error('本機去背未完成'),{status:r.status});
+    const out=await r.blob();
+    if(!active()||cutoutLogin!==authToken||out.type!=='image/png'||!out.size)throw Error('商品或原圖已變更');
+    port.postMessage(out);
+   }catch(error){port.postMessage({error:String(error.message||'本機去背未完成').slice(0,180),status:error.status});}
+   finally{port.close();}
+   return;
+  }
      if(data.type==='jiwu-image-edit-parent-upload'){
        const port=event.ports[0];if(!port)return;
        const valid=()=>active()&&job.ready&&!!cutoutLogin&&authToken===cutoutLogin;
