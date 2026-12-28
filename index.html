@@ -17445,7 +17445,7 @@ function inventoryToggleRoleName(button){
 }
 function inventoryRoleNameToggleMarkup(value='',attributes=''){
  const on=String(value)==='1';
- return `<button type="button" class="inventoryRoleNameToggle" aria-label="名稱不顯示角色名" title="名稱不顯示角色名（角色分類保留）" aria-pressed="${on}" onclick="inventoryToggleRoleName(this)">✖</button><input type="hidden" name="hideRoleName" ${attributes} value="${on?'1':''}">`;
+ return `<button type="button" class="inventoryRoleNameToggle" aria-label="名稱不顯示角色名" title="名稱不顯示角色名（角色分類保留）" aria-pressed="${on}" onclick="inventoryToggleRoleName(this)"><svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" focusable="false"><path d="M3 3L13 13M13 3L3 13" fill="none" stroke-width="3.4" stroke-linecap="square"/></svg></button><input type="hidden" name="hideRoleName" ${attributes} value="${on?'1':''}">`;
 }
 function inventoryEditorMarkup(model){
  const {entries,primary,draw,apparel,grouped}=model;
@@ -17579,7 +17579,7 @@ function inventoryBindProductInfo(form,prefix,apparelManual=false){
  productInfoSyncJapanesePlaceholder(form,currentURL());
  const valid=url=>{try{const parsed=new URL(url);return /^https?:$/.test(parsed.protocol)&&!!parsed.hostname;}catch(_){return false;}};
  async function fill(manual=false){
-  clearTimeout(timer);const url=currentURL();productInfoSyncJapanesePlaceholder(form,url);
+  clearTimeout(timer);if(!form.isConnected)return;const url=currentURL();productInfoSyncJapanesePlaceholder(form,url);
   if(!valid(url)){if(manual)message.textContent='請先填寫有效的商品網址';return;}
   const bibisama=productInfoIsBibisamaURL(url)||productInfoIsNintendoURL(url),key=JSON.stringify([url,bibisama?formatInput?.value.trim():'']);
   if(pending&&pendingKey===key)return pending;
@@ -17626,8 +17626,9 @@ function inventoryBindProductInfo(form,prefix,apparelManual=false){
  const schedule=()=>{++epoch;clearTimeout(timer);if(valid(currentURL()))timer=setTimeout(()=>void fill(),350);else message.textContent='';};
  if(!apparelManual){urlInput.addEventListener('input',schedule);urlInput.addEventListener('change',()=>void fill());
  formatInput?.addEventListener('change',()=>{if(productInfoIsBibisamaURL(currentURL())||productInfoIsNintendoURL(currentURL()))void fill();});
- form.querySelector('#'+prefix+'Role')?.addEventListener('change',async()=>{++epoch;clearTimeout(timer);if(pending)await pending.catch(()=>{});void fill();});
+ if(prefix!=='inventoryEdit')form.querySelector('#'+prefix+'Role')?.addEventListener('change',async()=>{++epoch;clearTimeout(timer);if(pending)await pending.catch(()=>{});void fill();});
  }
+ form.jiwuStopInventoryInfo=()=>{++epoch;clearTimeout(timer);const wasPending=!!pending;pending=null;pendingKey='';form.jiwuInventoryInfoPending=null;if(wasPending){message.textContent='已停止等待官網資料，可手動填寫';for(const button of buttons)if(button.isConnected){button.disabled=false;button.textContent='抓抓';}}};
  form.jiwuFillInventoryInfo=apparelManual?(manual=false)=>manual?fill(true):undefined:fill;
 }
 async function inventoryGrabJapaneseName(button){const form=button.closest('form');if(!form.jiwuFillInventoryInfo)inventoryBindProductInfo(form,'inventoryEdit');await form.jiwuFillInventoryInfo(true);}
@@ -17705,7 +17706,8 @@ const model=form.jiwuInventoryEditor;
 if(form.jiwuImageCutouts?.size||form.jiwuCutoutUploads?.size){alert('圖片還在處理，請等回填後再按確定。');return;}
 button.disabled=true;button.textContent='儲存中…';
 const reopen=()=>{button.disabled=false;button.textContent='確定';};
-if(form.jiwuInventoryInfoPending)await form.jiwuInventoryInfoPending;
+// 商品資料辨識屬於輔助功能，既有庫存編輯不應等待外站。
+form.jiwuStopInventoryInfo?.();
 if(!form.isConnected)return;
 const normalize=()=>form.querySelectorAll('input').forEach(input=>{if(inventoryIsHalfWidthField(input))inventoryNormalizeField(input,true);});
 normalize();
@@ -17715,11 +17717,6 @@ if(model.entries.some(entry=>inventoryProductSaves.has(entry.row))){alert('此�
 let edits;
 try{edits=inventoryCollectEdits(form);}catch(error){alert(error.message);reopen();if(error.input?.type!=='hidden')error.input?.focus();return;}
 if(!edits.size){closeDialog();return;}
-if([...edits.values()].some(data=>Object.keys(data).some(key=>!['hideRoleName','expectedInventoryId'].includes(key)))){
- await form.jiwuFillInventoryInfo?.();if(!form.isConnected)return;normalize();
- try{edits=inventoryCollectEdits(form);}catch(error){alert(error.message);reopen();if(error.input?.type!=='hidden')error.input?.focus();return;}
- if(!edits.size){closeDialog();return;}
-}
 const columns={...inventoryEditColumns(),preorderQuantity:inventoryNonstockHeaders},jobs=[];
 for(const [row,changes] of edits){
  const item=items.get(row),data={row,...changes},previous=[];
@@ -24928,7 +24925,9 @@ body:has(.launchCatalogCard :is([data-launch-clothing-size],[data-odm-color]):ac
 #appDialog .invFields .invFull .btn{flex:none;padding:9px 12px;font-size:14px}
 #appDialog .invFields .invName>input{padding-right:28px}
 #appDialog .inventoryRoleNameToggle{flex:0 0 20px;width:20px;height:28px;border:0;background:transparent;padding:0;color:#777;font-size:16px;line-height:1;cursor:pointer}
-#appDialog .inventoryRoleNameToggle[aria-pressed="true"]{color:#d9544d}
+#appDialog .inventoryRoleNameToggle[aria-pressed="true"]{color:#E24C60!important}
+#appDialog .inventoryRoleNameToggle svg{display:block;margin:auto;pointer-events:none;stroke:#777!important}
+#appDialog .inventoryRoleNameToggle[aria-pressed="true"] svg{stroke:#E24C60!important}
 #appDialog .inventoryRoleNameToggle+input[type=hidden]{display:none!important}
 #appDialog :is(.invFields label[data-edit-field=role],.inventoryAddField[data-add-field=role]){column-gap:4px!important}
 #appDialog .invFields label[data-edit-field=role]>span{margin-right:4px}
