@@ -2838,20 +2838,19 @@ function launchRestoreSupplierScroll(saved,groupId){
  if(!saved)return;
  const view=launchSupplierViewKey();if(!view)return;
  launchSupplierReturnView=view;
- requestAnimationFrame(()=>{
-  if(launchCurrent?.id!==groupId||launchSupplierViewKey()!==view)return;
-  const root=document.scrollingElement,app=document.getElementById('app');
-  if(root){root.scrollTop=Number(saved.top)||0;root.scrollLeft=Number(saved.left)||0;}
-  if(app){app.scrollTop=Number(saved.appTop)||0;app.scrollLeft=Number(saved.appLeft)||0;}
- });
+ // A real OS-driven document reload still requires a fresh authoritative
+ // read. Restore the scroll after the cards/images have settled.
+ launchRestoreProductScroll({groupId,mode:'page',pageTop:Number(saved.top)||0,pageLeft:Number(saved.left)||0,appTop:Number(saved.appTop)||0,appLeft:Number(saved.appLeft)||0});
 }
-document.addEventListener('click',event=>{
+function launchRememberSupplierLink(event){
  const link=event.target.closest?.('a[href][target="_blank"]');
  if(!link||event.defaultPrevented||(event.button!=null&&event.button!==0))return;
  if(!launchSupplierViewKey())return;
  launchRememberSupplierView();
-},true);
+}
+for(const event of ['pointerdown','touchstart','click'])document.addEventListener(event,launchRememberSupplierLink,{capture:true,passive:true});
 // iOS home-screen apps may open Safari without delivering the click event.
+window.addEventListener('blur',launchRememberSupplierView);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)launchRememberSupplierView();});
 window.addEventListener('pagehide',launchRememberSupplierView);
 function launchRefreshProductImageLinks(){
@@ -16897,7 +16896,7 @@ try{
  if(!current())return;
  if(document.activeElement?.closest('#app'))document.activeElement.blur();
  const cart=name==='store'&&document.getElementById('storeCart')?loadStoreCart(true):null;
- if(name==='launch')launchResetReferenceReads();
+ if(name==='launch'){launchClearSupplierView();launchResetReferenceReads();}
  const refreshRead=backendBeginPageRead(name);
  const refreshed=await backendSyncRefreshCurrent(name,true);
  if(refreshed&&current())backendApplyPageRead(refreshRead,{ok:true});
@@ -22505,6 +22504,10 @@ function backendDeferRead(page,hasData){if(!backendInputFocused()||(!hasData&&!(
 function backendDeferPaint(page){backendSyncDirty.add(page);backendSyncPendingPaint.add(page);}
 function backendSyncCanApply(page,manual=false){
  if(page==='launch'&&launchViewRead?.ticket===launchLoad)return false;
+ // Keep an opened group stable until the operator deliberately refreshes or
+ // leaves it. Realtime reconnects and focus/visibility events can arrive before
+ // the external-link click on mobile; never replace its editor in those races.
+ if(page==='launch'&&launchCurrent?.id&&!launchAuxPage&&!manual)return false;
  if(page==='launch'&&launchSupplierReturnView){
   const view=launchSupplierViewKey();
   if(view!==launchSupplierReturnView||manual)launchClearSupplierView();
@@ -22829,6 +22832,9 @@ function backendPushWake(reconnect=false){
 async function backendSyncPoll(){
  if(backendSyncRunning||!authToken||!appStarted||document.hidden||!navigator.onLine)return;
  if(!backendSyncNeedsRevision&&!backendSyncDirty.has(document.body.dataset.page))return;
+ // Leave pending group changes queued, not repeatedly requesting/repainting
+ // the same open editor after switching back from a supplier tab.
+ if(!backendSyncNeedsRevision&&document.body.dataset.page==='launch'&&launchCurrent?.id&&!launchAuxPage)return;
  if(performance.now()<backendPushNextRevisionAt){backendPushSchedule();return;}
  const signalAtStart=backendPushSignalVersion,authAtStart=authToken;
  let orderUpdate=null;
