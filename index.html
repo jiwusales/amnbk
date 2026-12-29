@@ -4810,7 +4810,7 @@ function launchDrawPair(item){
  if(peer&&launchSameCanvasProductState(item,peer)&&peer.visible!==false&&!launchIsReference(peer)){
   return editPair.type==='single'?{single:item,box:peer}:{single:peer,box:item};
  }
- const name=launchDisplayName(item),items=launchCurrent.items.filter(other=>launchSameCanvasProductState(item,other)&&other.visible!==false&&!launchIsReference(other)&&launchDisplayName(other)===name);
+ const name=launchDisplayName(item),items=launchCurrent.items.filter(other=>launchSameCanvasProductState(item,other)&&other.visible!==false&&!launchIsReference(other)&&launchSameDrawIp(launchCurrent,item,other)&&launchDisplayName(other)===name);
  const single=items.find(other=>launchDrawType(other)==='single'),box=items.find(other=>launchDrawType(other)==='box');
  return single&&box?{single,box}:null;
 }
@@ -6045,11 +6045,18 @@ async function launchSaveClick(options={}){
  let snapshot=structuredClone(source);const id=snapshot.id;
  const submittedBase=launchExactEditorBase(id,snapshot.revision);
  const submittedRepairs=launchRepairPending.get(source);
- const editorSnapshot=structuredClone(snapshot),signature=launchSaveSignature;
- const savedSignature=signature(snapshot);
+ let editorSnapshot=structuredClone(snapshot),savedSignature=launchSaveSignature(snapshot);
+ const signature=launchSaveSignature;
  // Repeated SAVE clicks while this exact canvas is queued share one write.
  const ordinary=!options.previousStatus&&!options.publishItemIds?.length;
  const pending=launchQueuedSaveContexts.get(id);
+ // Kind changes never need a shipping lookup. Replace only a not-yet-started
+ // kind-only queued snapshot; never discard a request already sent.
+ if(options.coalesceKind&&ordinary&&!stagedPresentation&&!submittedRepairs?.size&&
+    pending?.auth===authToken&&pending.replaceKindSnapshot?.(source,snapshot)){
+  launchSubmittedSignatures.set(id,savedSignature);
+  return launchSaveTail;
+ }
  if(ordinary&&source===launchCurrent&&!options.progressId&&!options.airTwokyoItemId&&!options.onStart&&!options.onSuccess&&!options.onFailure&&
     !launchSavePendingByGroup.has(id)&&!launchFailedSaves.has(id)&&!stagedPresentation&&!submittedRepairs?.size&&
     submittedBase?.id===id&&submittedBase.revision===snapshot.revision){
@@ -6068,6 +6075,13 @@ async function launchSaveClick(options={}){
  let submittedRequest;
  launchSubmittedSignatures.set(id,savedSignature);
  const predecessor=launchSavePendingByGroup.get(id)?launchQueuedSaveContexts.get(id):null,saveContext={snapshot:structuredClone(snapshot),savedRevision:null,predecessor,ordinary,auth:authToken};
+ if(options.coalesceKind&&ordinary&&!stagedPresentation&&!submittedRepairs?.size){
+  saveContext.replaceKindSnapshot=(nextSource,next)=>{
+   if(nextSource!==source||snapshot.revision!==next.revision||snapshot.status!==next.status)return false;
+   snapshot=structuredClone(next);editorSnapshot=structuredClone(next);
+   savedSignature=signature(snapshot);saveContext.snapshot=structuredClone(snapshot);return true;
+  };
+ }
  launchQueuedSaveContexts.set(id,saveContext);
  if(!launchSavePendingByGroup.get(id)){launchSavedRevisions.set(id,snapshot.revision);launchSavedBases.set(id,submittedBase?.revision===snapshot.revision?submittedBase:null);}
  launchSavePendingByGroup.set(id,(launchSavePendingByGroup.get(id)||0)+1);
@@ -6083,6 +6097,7 @@ async function launchSaveClick(options={}){
  saveProgress('排隊中');
  launchPendingSaves++;
  launchSaveTail=launchSaveTail.then(async()=>{
+  delete saveContext.replaceKindSnapshot;
   saveProgress('傳送中');if(options.onStart)options.onStart();
   const confirmedBase=launchSavedBases.get(id);
   // A queued edit builds on our preceding submission, not the editor's older server snapshot.
@@ -7702,7 +7717,7 @@ function launchSetProductKind(index,value){
  const updated={...item,kind};
  if(kind&&kind!=='抽抽')launchClearDrawDesignation(updated);
  if(item.kind===kind&&item.format===updated.format&&item.size===updated.size)return;
- launchPushUndo();Object.assign(item,updated);launchMark();launchSaveProductCard();
+ launchPushUndo();Object.assign(item,updated);launchMark();launchSaveClick({actionLabel:'商品修改',successMessage:'商品修改已儲存',preserveScroll:true,render:false,skipAutoShipping:true,coalesceKind:true});
 }
 function launchSuggestFormKind(form){
  if(!form)return;
@@ -10086,6 +10101,9 @@ function launchClearDrawDesignation(item){
  if(Object.hasOwn(item,'format'))item.format=clean(item.format);
  if(Object.hasOwn(item,'size'))item.size=clean(item.size);
 }
+function launchSameDrawIp(group,item,other){
+ return !launchIsMixedIpGroup(group)||launchMixedIpValue(item)===launchMixedIpValue(other);
+}
 function launchDrawEditorPair(group,item,type=launchDrawType(item)||(item?.kind==='抽抽'&&!launchProductSpec(item).format?'single':'')){
  if(!type)return null;
  const panels=group.panels||[];
@@ -10097,7 +10115,7 @@ function launchDrawEditorPair(group,item,type=launchDrawType(item)||(item?.kind=
   return assigned.length?assigned:[Number(product.panel||0)];
  };
  const itemPanels=membership(item);
- const matching=group.items.filter(other=>other!==item&&other.name===item.name&&String(other.role||'')===String(item.role||'')&&launchDrawType(other));
+ const matching=group.items.filter(other=>other!==item&&other.name===item.name&&String(other.role||'')===String(item.role||'')&&launchSameDrawIp(group,item,other)&&launchDrawType(other));
  const variants=matching.filter(other=>{
   const otherPanels=membership(other);
   return !!item.isDraft===!!other.isDraft&&itemPanels.some(panel=>otherPanels.includes(panel));
@@ -10106,6 +10124,23 @@ function launchDrawEditorPair(group,item,type=launchDrawType(item)||(item?.kind=
  if(peers.length>1||variants.some(other=>launchDrawType(other)===type))return null;
  if(!peers.length&&matching.some(other=>launchDrawType(other)!==type))return null;
  return {type,peer:peers[0]||null};
+}
+// Save a draw editor by stable product identities, not by the transient group object.
+function launchDrawEditSignature(item){
+ return item?JSON.stringify(['id','kind','name','role','ipName','format','size','code','original','price','url','images','japaneseName','note','isDraft'].map(key=>key==='images'?(item.images||[]):String(item[key]??''))):'';
+}
+function launchDrawEditState(group,item,draw,converted=false){
+ return {group,itemId:item.id,peerId:draw?.peer?.id||'',type:draw.type,converted,
+  signature:launchDrawEditSignature(item),peerSignature:launchDrawEditSignature(draw.peer)};
+}
+function launchResolveDrawEditor(group,draw){
+ if(!group?.id||draw.group?.id!==group.id)return null;
+ const index=group.items.findIndex(item=>item.id===draw.itemId);
+ if(index<0)return null;
+ const item=group.items[index],current=launchDrawEditorPair(group,item,draw.converted?draw.type:undefined);
+ if(!current||current.type!==draw.type||(current.peer?.id||'')!==draw.peerId)return null;
+ if(launchDrawEditSignature(item)!==draw.signature||launchDrawEditSignature(current.peer)!==draw.peerSignature)return null;
+ return {index,peer:current.peer};
 }
 function launchMoguDrawURLs(group,...values){
  return [group?.websiteUrl,...values.map(value=>value?.url??value)].some(value=>{
@@ -10172,7 +10207,7 @@ function launchSwitchNewProductFields(form,kind){
   japanese.insertAdjacentHTML('beforebegin','<input type="hidden" name="format">');
   const renderDrawFields=(values,otherValues)=>{
    const type=state.type,pair=state.item?launchDrawEditorPair(state.group,state.item,type):null;
-   form.jiwuDrawEdit=state.item?{type,group:state.group,itemId:state.item.id,peerId:pair?.peer?.id||'',converted:true}:{type};
+   form.jiwuDrawEdit=state.item?launchDrawEditState(state.group,state.item,{type,peer:pair?.peer},true):{type};
    field('format').value=(explicitType===type&&explicitFormat)||(type==='single'?'單抽':'抱盒');
    form.querySelector('.launchDrawEditFields')?.remove();
    japanese.insertAdjacentHTML('beforebegin',launchDrawEditorFields(values,{type,peer:otherValues||pair?.peer,adding:true}));
@@ -10606,7 +10641,7 @@ function launchRenderProductForm(index,mode,editor){
    form.jiwuNewProductFields=index<0?{}:{group:launchCurrent,item:launchCurrent.items[index]};
   }
   if(p.apparelOptions){form.jiwuApparelOptions=launchApparelMetadata(p);form.jiwuApparelSourceURL=p.url;}
-  if(draw)form.jiwuDrawEdit={group:launchCurrent,itemId:p.id,peerId:draw.peer?.id||'',type:draw.type};
+  if(draw)form.jiwuDrawEdit=launchDrawEditState(launchCurrent,p,draw);
   else if(form.jiwuNewProductFields&&p.kind==='抽抽')launchSwitchNewProductFields(form,'抽抽');
   if(index>=0){
    const selected=document.querySelector('[data-launch-direct-price="'+index+'"]')?.closest('.launchCatalogCard');
@@ -10797,13 +10832,14 @@ async function launchProcessProductForm(form,index,mode,preparedItems=null){
  const editingDraw=index>=0&&drawForm;
  let drawPeer=null,drawPeerValues=null,hasDrawPeerValues=false,savePeerOnly=false;
  if(editingDraw){
-  index=group?.items.findIndex(item=>item.id===drawForm.itemId)??-1;
-  const current=index>=0?launchDrawEditorPair(group,group.items[index],drawForm.converted?drawForm.type:undefined):null;
-  if(drawForm.group!==group||!current||current.type!==drawForm.type||(current.peer?.id||'')!==drawForm.peerId){
-   alert('抽抽商品已更新，請重新開啟這張卡確認。');
+  const current=launchResolveDrawEditor(group,drawForm);
+  if(!current){
+   if(!form.jiwuDrawConflictShown){form.jiwuDrawConflictShown=true;alert('抽抽商品已更新，請重新開啟這張卡確認。');}
    return;
   }
+  index=current.index;
   drawPeer=current.peer;
+  delete form.jiwuDrawConflictShown;
  }
  let sizePrices=null;
  const priorProduct=index>=0?launchCurrent.items[index]:null;
