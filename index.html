@@ -21514,6 +21514,16 @@ function openCustomerFromBlockList(button){
  if(rows.length&&ids.length===1&&ids[0]===id)openCustomer(name);
  else launchCompletionToast('此顧客無可安全顯示的訂單，仍可直接使用黑名單按鈕。');
 }
+// Filtering decides which canonical orders are visible, never which items an
+// order card contains. Keep the filtered rows separately for group totals,
+// shipment selection and pagination, and use the existing complete order keys.
+function onlineWholeOrderCards(matchedRows,allRows=onlineRows){
+ const matched=new Set(matchedRows);
+ const matchedIds=new Set(matchedRows.map(row=>String(row.itemId??'')).filter(id=>/^[1-9][0-9]*$/.test(id)));
+ const isMatch=row=>matched.has(row)||matchedIds.has(String(row.itemId??''));
+ const orders=new Map([...groupOnlineOrders(allRows)].filter(([,order])=>order.items.some(isMatch)));
+ return {orders,rows:[...orders.values()].flatMap(order=>order.items),isMatch};
+}
 function showOrderCards(rows,summary,pageNumber){
 const res=document.getElementById('onlineResult');
 if(!res)return;
@@ -21525,10 +21535,13 @@ if(!rows.length){
 res.innerHTML='<div class="empty">沒有符合的資料</div>';
 return
 }
+const matchedRows=rows;
+const whole=onlineWholeOrderCards(matchedRows);
+rows=whole.rows;
 const customerNames=new Set(rows.map(row=>String(getCustomerName(row)||'未填姓名').trim()));
 const singleCustomerView=isCustomerView&&customerNames.size===1;
-const normalRows=rows;
-const orders=groupOnlineOrders(normalRows);
+const orders=whole.orders;
+// The customer detail screen retains its existing separate restock workflow.
 const restockRows=[];
 if(singleCustomerView){
   for(const [key,order] of orders){
@@ -21539,16 +21552,17 @@ if(singleCustomerView){
   }
 }
 let totalAmount=0;
-rows.forEach(row=>{if(isRestockRow(row))return;totalAmount+=numberValue(getOnlineData(row,['售價','價格']))+numberValue(getOnlineData(row,['運費']));});
-const searchCounts=onlineSearchCounts(rows,orders);
-const groupItemStats=isGroupView?launchBuildOrderSummary({name:summary},rows,onlineHeaders,false,true):null;
+const summaryRows=isGroupView?matchedRows:rows;
+summaryRows.forEach(row=>{if(isRestockRow(row))return;totalAmount+=numberValue(getOnlineData(row,['售價','價格']))+numberValue(getOnlineData(row,['運費']));});
+const searchCounts=onlineSearchCounts(summaryRows,orders);
+const groupItemStats=isGroupView?launchBuildOrderSummary({name:summary},matchedRows,onlineHeaders,false,true):null;
 const summaryStats=isGroupView
 ?`${groupItemStats.people}人｜<button type="button" class="onlineGroupItemCount" data-group="${esc(summary)}" aria-label="查看 ${esc(summary)} 各品項購買統計" title="各品項購買統計" onclick="onlineShowGroupSummary(this.dataset.group)">${groupItemStats.total}件</button>｜共計 $${money(totalAmount)}`
 :`${searchCounts.orderCount} 筆訂單(${searchCounts.itemCount})｜總金額 $${money(totalAmount)}`;
 let html=isFaceToFaceView?'':`
 <div class="card">
 <div class="cardHead groupSummary ${singleCustomerView?'customerSummary':''}">
-${singleCustomerView?`${customerMessageButton(summary,false,rows)}<span class="orderSummaryLabel customerBlockLabel">${customerIdentity(summary||'未填姓名',rows)}${customerOrderBlockButton(rows)}</span>`:`${isGroupView?onlineGroupRestockHeading(summary,rows):`<span class="orderSummaryLabel">${esc(summary||'待出貨')}</span>`}`}<span class="orderSummaryStats">${summaryStats}</span>
+${singleCustomerView?`${customerMessageButton(summary,false,rows)}<span class="orderSummaryLabel customerBlockLabel">${customerIdentity(summary||'未填姓名',rows)}${customerOrderBlockButton(rows)}</span>`:`${isGroupView?onlineGroupRestockHeading(summary,matchedRows):`<span class="orderSummaryLabel">${esc(summary||'待出貨')}</span>`}`}<span class="orderSummaryStats">${summaryStats}</span>
 </div>
 <div class="groupCards orderCards">
 `;
@@ -21560,7 +21574,7 @@ const pageSize=typeof matchMedia==='function'&&matchMedia('(max-width:850px)').m
 const pageCount=Math.max(1,Math.ceil(ordersToRender.length/pageSize));
 const currentPage=Math.max(1,Math.min(pageCount,Math.floor(Number(pageNumber??(previousPage?.viewKey===viewKey?previousPage.currentPage:1)))||1));
 const visibleOrders=ordersToRender.slice((currentPage-1)*pageSize,currentPage*pageSize);
-res.onlineOrderPage={rows,summary,viewKey,currentPage,pageCount,pageSize};
+res.onlineOrderPage={rows:matchedRows,summary,viewKey,currentPage,pageCount,pageSize};
 // Optimistic edits repaint onlineRows while the server save is still pending.
 const paymentBase=onlineOrderEditPending&&onlineEditBase?new Map(onlineEditBase.map(row=>[String(row.itemId??''),row])):null;
 visibleOrders.forEach(order=>{
@@ -21621,7 +21635,7 @@ ${customerIdentity(order.customer,order.items)}
 <div class="orderSwipeBody"><div class="groupCardItems">
 ${order.items.map(row=>`
 <div class="groupCardItem ${isOpenedRow(row)?'opened':''}">
-<input class="check shipCheck" type="checkbox" value="${esc(row.row)}" data-payment-item-id="${esc(row.itemId??'')}" ${isOpenedRow(row)?'disabled':''}>
+<input class="check shipCheck" type="checkbox" value="${esc(row.row)}" data-payment-item-id="${esc(row.itemId??'')}" ${isOpenedRow(row)||(isGroupView||isFaceToFaceView)&&!whole.isMatch(row)?'disabled':''}>
 ${onlineCargoBadgeMarkup(row,!!row.itemId&&activeCargoPickerItemId===String(row.itemId))}
 <span class="groupCardItemName">${showItemDates&&formatOnlineTime(getOnlineData(row,['時間','購買時間']))?`<span class="orderItemDate">${esc(formatOnlineTime(getOnlineData(row,['時間','購買時間'])))}｜</span>`:''}${onlineOrderGroupLink(row)}${esc(getOnlineData(row,['名稱','商品名稱']))}</span>
 <span class="groupCardItemPrice">$${money(getOnlineData(row,['售價','價格'])||0)}${itemDeposits&&numberValue(getOnlineData(row,['訂金']))!==0?` <span class="groupCardItemDeposit">(${money(numberValue(getOnlineData(row,['訂金'])))})</span>`:''}</span>
@@ -21643,7 +21657,7 @@ ${paymentItemsKey?`<button type="button" class="btn light reconcileButton paymen
 </div>
 </div>
 `;
-if(isFaceToFaceView)faceSectionCards[faceToFaceOrderSection(order)].push(orderCard);
+if(isFaceToFaceView)faceSectionCards[faceToFaceOrderSection({...order,items:order.items.filter(whole.isMatch)})].push(orderCard);
 else html+=orderCard;
 });
 if(!isFaceToFaceView)html+='</div></div>';
@@ -21690,7 +21704,7 @@ else applyOnlineFilter();
 const restoredPage=document.getElementById('onlineResult')?.onlineOrderPage;if(restoredPage&&saved.orderPage)showOrderCards(restoredPage.rows,restoredPage.summary,saved.orderPage);
 syncOnlineBackButton();
 onlineQueryAll('.groupCard').forEach(card=>{const key=card.querySelector('.groupCardMeta')?.dataset.rows,items=card.querySelector('.groupCardItems');if(items&&saved.cards.has(key))onlineRestoreScroll(items,saved.cards.get(key),0);});
-const checked=new Set(saved.checked);onlineQueryAll('.shipCheck').forEach(el=>el.checked=checked.has(el.value));
+const checked=new Set(saved.checked);onlineQueryAll('.shipCheck').forEach(el=>el.checked=!el.disabled&&checked.has(el.value));
 saved.scroll.forEach(({el,top,left})=>{if(el.isConnected){el.scrollTop=top;el.scrollLeft=left;}});
 if(document.scrollingElement)document.scrollingElement.scrollTop=saved.pageTop;
 }
@@ -21799,11 +21813,8 @@ alert(jiwuErrorText(e,'system'));
 }finally{
 rows.forEach(row=>pendingFaceRows.delete(row));
 button.disabled=false;
-if(isFaceToFaceView)applyOnlineFilter();
-else if(visibleRows.length){
-const visible=new Set(visibleRows);
-showOrderCards(onlineRows.filter(row=>visible.has(Number(row.row))),onlineSummaryTitle());
-}else syncFaceButtons();
+if(isFaceToFaceView||visibleRows.length)refreshCargoViewKeepingScroll();
+else syncFaceButtons();
 }
 }
 const pendingReconcileRows=new Set();
@@ -21866,7 +21877,7 @@ alert(jiwuErrorText(e,'system'))
    出貨
 ========================================================= */
 function showSelectedOnlineDetails(){
-const ids=new Set([...onlineQueryAll('.shipCheck:checked')].map(input=>Number(input.value)));
+const ids=new Set([...onlineQueryAll('.shipCheck:checked:not(:disabled)')].map(input=>Number(input.value)));
 const rows=onlineRows.filter(row=>ids.has(Number(row.row)));
 if(!rows.length){alert('請先勾選要查看的商品');return;}
 const total=rows.reduce((sum,row)=>sum+(isRestockRow(row)?0:numberValue(getOnlineData(row,['售價','價格']))+numberValue(getOnlineData(row,['運費']))),0);
@@ -21878,7 +21889,7 @@ let createShipPending=false;
 async function createSelectedShip(){
 if(createShipPending)return;
 if(onlineOrderEditPending)return alert('訂單正在背景儲存，完成後即可出貨');
-const rows=[...new Set([...onlineQueryAll('.shipCheck:checked')].map(input=>Number(input.value)))];
+const rows=[...new Set([...onlineQueryAll('.shipCheck:checked:not(:disabled)')].map(input=>Number(input.value)))];
 if(!rows.length){
 alert('請先勾選要出貨的商品');
 return
