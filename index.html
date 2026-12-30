@@ -2554,7 +2554,7 @@ window.jiwuMountLaunchRobot=mount;
   for(const child of app.children)child.inert=true;
   const host=document.querySelector('.topActions');
   if(host&&typeof saved.topPreview==='string'&&saved.topPreview.length<10000){host.querySelector('.launchMobileActions')?.remove();host.insertAdjacentHTML('afterbegin',saved.topPreview);}
-  const back=document.getElementById('launchHeaderBack');if(back)back.hidden=false;
+  const back=document.getElementById('launchHeaderBack');if(back){back.hidden=false;if(saved.backPreviewStyle){back.dataset.jiwuOriginalStyle=back.getAttribute('style')||'';back.setAttribute('style',saved.backPreviewStyle);}}
   document.querySelectorAll('.nav button').forEach(el=>el.classList.toggle('active',el.id==='btn-launch'));
   const scroll=()=>{if(!window.jiwuEarlySupplierPreview)return;const root=document.scrollingElement;if(root){root.scrollTop=Number(saved.top)||0;root.scrollLeft=Number(saved.left)||0;}app.scrollTop=Number(saved.appTop)||0;app.scrollLeft=Number(saved.appLeft)||0;};
   window.jiwuEarlySupplierPreview=true;
@@ -2872,15 +2872,79 @@ function launchPeekSupplierRestore(id){
   return saved;
  }catch(_){return null;}
 }
+// Freeze the actual mobile card geometry, not the pre-CSS layout of a
+// newly-created document. Use already decoded local/public-repository pixels
+// for visible thumbnails: no secondary fetch, image upload or CDN request.
+let launchSupplierLastCapture=null;
+function launchSupplierFreezeStyle(from,to,properties){
+ const cs=getComputedStyle(from);
+ for(const p of properties){const value=cs.getPropertyValue(p);if(value)to.style.setProperty(p,value,'important');}
+}
+function launchSupplierFreezeBox(from,to){
+ const r=from.getBoundingClientRect();if(r.width<=0||r.height<=0)return;
+ for(const [name,value] of [['width',r.width],['height',r.height],['min-height',r.height],['max-height',r.height]])to.style.setProperty(name,value+'px','important');
+ to.style.setProperty('box-sizing','border-box','important');
+}
 function launchSupplierPreviewHTML(app){
  if(!app||!app.querySelector('.launchPage')||app.innerHTML.length>600000)return '';
- // Display a frozen, read-only picture of the previous DOM during a true
- // reload. Strip handlers and executable elements; never restore editable
- // data or use the preview as a save baseline.
  const copy=app.cloneNode(true);
+ const source=app.querySelectorAll('*'),target=copy.querySelectorAll('*');
+ const layout='display position flex flex-direction flex-wrap grid-template-columns grid-template-rows grid-column grid-row align-items align-content align-self justify-content gap column-gap row-gap overflow padding margin border border-radius background-color color font-size line-height font-weight text-align top right bottom left z-index object-fit object-position'.split(' ');
+ const boxSelector='.launchCatalogCard,.launchProduct,.inventoryImageWrap,.launchCatalogImage,.launchProductPictures,.inventoryProductImage,.launchCatalogGrid';
+ const styleSelector='.launchCatalogCard,.launchProduct,.inventoryImageWrap,.launchCatalogImage,.launchProductPictures,.inventoryProductImage,.launchCatalogGrid,.inventoryInfo,.launchCatalogName,.inventoryPrices,.inventoryLinks,.launchAvailability,.launchOrderInput,.launchCatalogSelect,.inventoryStockLine,.launchAllHeading,.launchTools,.launchAllItem';
+ let bytes=0,thumbnails=0;
+ for(let i=0;i<source.length;i++){
+  const n=source[i],c=target[i];if(!c)continue;
+  if(n.matches('input')){if(n.checked)c.setAttribute('checked','');else c.removeAttribute('checked');c.setAttribute('value',n.value);}
+  if(n.matches('option')){if(n.selected)c.setAttribute('selected','');else c.removeAttribute('selected');}
+  if(n.matches(styleSelector)){
+   launchSupplierFreezeStyle(n,c,layout);
+   if(n.matches(boxSelector))launchSupplierFreezeBox(n,c);
+   if(n.matches('.inventoryImageWrap'))c.style.setProperty('flex','0 0 auto','important');
+  }
+  if(n.tagName!=='IMG'||!n.complete||!n.naturalWidth||!n.naturalHeight||thumbnails>=30||bytes>220000)continue;
+  const r=n.getBoundingClientRect();
+  if(r.width<=0||r.height<=0||r.bottom<-160||r.top>innerHeight+240)continue;
+  try{
+   const canvas=document.createElement('canvas'),scale=Math.min(1,240/Math.max(n.naturalWidth,n.naturalHeight));
+   canvas.width=Math.max(1,Math.round(n.naturalWidth*scale));canvas.height=Math.max(1,Math.round(n.naturalHeight*scale));
+   const ctx=canvas.getContext('2d');ctx.drawImage(n,0,0,canvas.width,canvas.height);
+   // WebP keeps alpha. iOS may encode PNG instead; cap the entire preview.
+   let url=canvas.toDataURL('image/webp',.86);
+   if(url.length>20000||!url.startsWith('data:image/webp;')){
+    ctx.globalCompositeOperation='destination-over';ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
+    url=canvas.toDataURL('image/jpeg',.80);
+   }
+   if(!/^data:image\/(webp|png|jpeg);base64,/.test(url)||url.length>30000||bytes+url.length>240000)continue;
+   c.setAttribute('data-jiwu-return-original',n.currentSrc||n.src);
+   c.setAttribute('src',url);c.removeAttribute('srcset');c.removeAttribute('crossorigin');c.setAttribute('loading','eager');c.setAttribute('decoding','sync');
+   bytes+=url.length;thumbnails++;
+  }catch(_){/* External hosts without CORS still retain original image dimensions. */}
+ }
  copy.querySelectorAll('script,iframe,object,embed,link,style').forEach(n=>n.remove());
  copy.querySelectorAll('*').forEach(n=>{for(const a of [...n.attributes])if(/^on/i.test(a.name)||a.name==='autofocus')n.removeAttribute(a.name);});
- return copy.innerHTML;
+ const result=copy.innerHTML;return result.length<=650000?result:'';
+}
+function launchReturnWarmImages(saved){
+ if(!saved?.preview)return;
+ const template=document.createElement('template');template.innerHTML=saved.preview;
+ const thumbs=new Map();
+ template.content.querySelectorAll('img[data-jiwu-return-original]').forEach(img=>{const src=img.getAttribute('src');if(/^data:image\/(webp|png|jpeg);base64,/.test(src||''))thumbs.set(img.dataset.jiwuReturnOriginal,src);});
+ // The newly authenticated editor continues to use its real image URLs.
+ // The temporary CSS background prevents a second image-decode flash.
+ document.querySelectorAll('#app .inventoryImageWrap img,#app .launchProductPictures img').forEach(img=>{
+  const encoded=thumbs.get(img.currentSrc||img.src),box=img.closest('.inventoryImageWrap,.launchProductPictures');
+  if(!encoded||!box||(img.complete&&img.naturalWidth))return;
+  const props=['background-image','background-size','background-repeat','background-position'];
+  const prior=props.map(p=>[p,box.style.getPropertyValue(p),box.style.getPropertyPriority(p)]);
+  box.style.setProperty('background-image','url("'+encoded+'")');
+  box.style.setProperty('background-size','contain');box.style.setProperty('background-repeat','no-repeat');box.style.setProperty('background-position','center');
+  let done=false,timer;
+  const clear=()=>{if(done)return;done=true;clearTimeout(timer);for(const [p,v,priority] of prior){if(v)box.style.setProperty(p,v,priority);else box.style.removeProperty(p);}img.removeEventListener('load',loaded);img.removeEventListener('error',clear);};
+  const loaded=()=>requestAnimationFrame(clear);
+  img.addEventListener('load',loaded,{once:true});img.addEventListener('error',clear,{once:true});
+  timer=setTimeout(clear,3000);if(img.complete)loaded();
+ });
 }
 function launchRememberSupplierView(){
  const view=launchSupplierViewKey();if(!view)return;
@@ -2890,8 +2954,11 @@ function launchRememberSupplierView(){
   const saved={id:launchCurrent.id,status:launchCurrent.status,panel:launchPanelIndex,canvas:launchCanvasEditing,at:Date.now(),authTag:launchSupplierSessionTag(authToken),top:scroll.pageTop,left:scroll.pageLeft,appTop:scroll.appTop,appLeft:scroll.appLeft,mode:scroll.mode,scrollTop:scroll.scrollTop,scrollLeft:scroll.scrollLeft};
   // Save only already-settled views. A pending edit is not authoritative.
   if(!launchHasUnsentChanges()&&!launchBusy&&!launchPendingSaves&&(matchMedia('(max-width: 850px)').matches||launchStandaloneSupplierReturn())){
-   saved.preview=launchSupplierPreviewHTML(app);
+   const captureKey=JSON.stringify([view,scroll.pageTop,scroll.appTop,scroll.scrollTop]);
+   if(launchSupplierLastCapture?.key===captureKey&&Date.now()-launchSupplierLastCapture.at<1200)saved.preview=launchSupplierLastCapture.preview;
+   else{saved.preview=launchSupplierPreviewHTML(app);launchSupplierLastCapture={key:captureKey,at:Date.now(),preview:saved.preview};}
    const actions=document.querySelector('.topActions .launchMobileActions');
+   const back=document.getElementById('launchHeaderBack');if(back&&!back.hidden){const c=back.cloneNode(true);launchSupplierFreezeStyle(back,c,['width','height','min-width','min-height','left','top','padding','border','border-radius','background-color','color','font-size','line-height','display','align-items','justify-content','position','transform']);saved.backPreviewStyle=c.getAttribute('style')||'';}
    if(actions){const copy=actions.cloneNode(true);copy.querySelectorAll('*').forEach(n=>{for(const a of [...n.attributes])if(/^on/i.test(a.name)||a.name==='autofocus')n.removeAttribute(a.name);});copy.inert=true;saved.topPreview=copy.outerHTML;}
 
   }
@@ -2904,7 +2971,7 @@ function launchRememberSupplierView(){
  }catch(_){}
 }
 function launchClearSupplierView(){
- launchSupplierReturnView=null;
+ launchSupplierReturnView=null;launchSupplierLastCapture=null;
  try{sessionStorage.removeItem(LAUNCH_SUPPLIER_RETURN_KEY);localStorage.removeItem(LAUNCH_SUPPLIER_RETURN_KEY);}catch(_){}
 }
 function launchTakeSupplierRestore(group){
@@ -2945,6 +3012,7 @@ function launchPaintColdSupplierReturn(saved){
 function launchFinishColdSupplierPreview(clear=false){
  if(!launchSupplierPreAuthView)return;
  launchSupplierPreAuthView=false;window.jiwuEarlySupplierPreview=false;
+ const back=document.getElementById('launchHeaderBack');if(back?.hasAttribute('data-jiwu-original-style')){const v=back.dataset.jiwuOriginalStyle;if(v)back.setAttribute('style',v);else back.removeAttribute('style');delete back.dataset.jiwuOriginalStyle;}
  document.querySelectorAll('.protectedShell').forEach(el=>el.inert=false);
  if(clear){
   const app=document.getElementById('app');if(app)app.innerHTML='';
@@ -3853,7 +3921,7 @@ async function launchLoadGroup(id,ticket=++launchLoad){
   launchPanelIndex=supplierRestore?Math.max(0,Math.min((launchCurrent.panels?.length||1)-1,Number(supplierRestore.panel)||0)):0;
   launchCanvasEditing=!!supplierRestore?.canvas&&launchCurrent.status==='最新開團'&&!launchIsPrizeGroup(launchCurrent);
   launchUndoStack=[];launchStatus=launchCurrent.status;
-  sessionStorage.setItem(LAUNCH_STATUS_KEY,launchStatus);launchRenderEditor();launchRestoreSupplierScroll(supplierRestore,launchCurrent.id);void launchAutoDomesticShipping();applied=detail;
+  sessionStorage.setItem(LAUNCH_STATUS_KEY,launchStatus);launchRenderEditor();launchReturnWarmImages(supplierRestore);launchRestoreSupplierScroll(supplierRestore,launchCurrent.id);void launchAutoDomesticShipping();applied=detail;
  }catch(e){
   if(read.auth!==authToken||ticket!==launchLoad||document.body.dataset.page!=='launch')return;
   launchCurrent=null;
@@ -24258,7 +24326,8 @@ function launchCatalogProductImage(item,index,single=null,singleIndex=-1,imageIn
  const ownURL=launchProductImageURL(item),url=ownURL||(single&&!(launchDrawType(item)&&launchMoguDrawURLs(launchCurrent,item,single))?launchProductImageURL(single):'');
  const linkIndex=ownURL?index:singleIndex;
  const link=url?`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" class="launchCatalogImage" ${odmVariant?'data-odm-variant ':''}data-launch-product-link="${linkIndex}" aria-label="開啟 ${name} 商品頁面">`:'<span class="launchCatalogImage">';
- const picture=image?`<img class="inventoryProductImage"${menuAttrs} src="${launchImage(image)}" alt="${name}" draggable="false" decoding="async" onerror="this.hidden=true">`:`<span class="inventoryNoImage" oncontextmenu="launchCatalogAddImage(event,${index})">無圖片</span>`;
+ const imageSrc=image?launchImage(image):'',snapshotCors=/^https:\/\/raw\.githubusercontent\.com\/jiwusales\/imgh\//i.test(imageSrc)?' crossorigin="anonymous"':'';
+ const picture=image?`<img class="inventoryProductImage"${menuAttrs}${snapshotCors} src="${imageSrc}" alt="${name}" draggable="false" decoding="async" onerror="this.hidden=true">`:`<span class="inventoryNoImage" oncontextmenu="launchCatalogAddImage(event,${index})">無圖片</span>`;
  return link+picture+(url?'</a>':'</span>');
 }
 function launchCatalogSwitchVariant(button,index){
