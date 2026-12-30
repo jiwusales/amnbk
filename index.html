@@ -3125,7 +3125,9 @@ function launchToggleFreeShipping(button){
 function launchTagFieldValue(value){
  const text=String(value??'').trim();
  if(/^https?:\/\/[^\s]+$/i.test(text))return text; // retain legacy misplaced short URL migration
- return text.replace(/[#＃]+/gu,' ').replace(/\s+/gu,' ').trim();
+ const normalized=text.replace(/[#＃]+/gu,' ').replace(/\s+/gu,' ').trim();
+ const parts=normalized.split(/[\s,，]+/u).filter(Boolean);
+ return parts.includes('動漫周邊')?[...parts.filter(tag=>tag!=='動漫周邊'),'動漫周邊'].join(' '):normalized;
 }
 function launchSetGroupText(field,value){
  if(!launchCurrent||!['name','adName','tags','shortUrl','storefrontNote'].includes(field))return;
@@ -12362,15 +12364,13 @@ function launchMergeIpTagRow(value,row,suppressed=new Set()){
  const added=row?row.split(' ').filter(tag=>!keep.has(launchIpTagKey(tag))&&!suppressed.has(launchIpTagKey(tag))):[];
  return {value:[manual,...added].filter(Boolean).join(' '),added};
 }
-// Anime is an independent new-group option; put its tag before the IP auto suffix.
+// Anime label always follows the IP suffix.
 function launchSyncAnimeTag(form,session=launchURLImportSession){
  if(!session?.newGroup||!form)return;
  const tags=form.elements.namedItem('tags');if(!tags)return;
  if(session.animeTag===true){
-  if(!launchIpTagParts(tags.value).has(launchIpTagKey('動漫周邊'))){
-   tags.value=['動漫周邊',launchTagFieldValue(tags.value)].filter(Boolean).join(' ');
-   session.animeTagAdded=true;
-  }
+  if(!launchIpTagParts(tags.value).has(launchIpTagKey('動漫周邊')))session.animeTagAdded=true;
+  tags.value=launchTagFieldValue([tags.value,'動漫周邊'].filter(Boolean).join(' '));
  }else if(session.animeTagAdded){
   tags.value=launchTagFieldValue(tags.value).replace(/(^|[\s,，])動漫周邊(?=$|[\s,，])/u,'$1').trim().replace(/\s+/gu,' ');
   session.animeTagAdded=false;
@@ -12392,13 +12392,14 @@ function launchPreviewIpTags(form,session=launchURLImportSession){
  const row=launchIpTagRow({name:name.value,ip:session.group?.ip,sources:session.sources||[],items});
  if(row===session.ipTagRow)return;
  // Remove only the untouched suffix inserted by this form, never an edited tag field.
- let value=tags.value.trim();
+ const animeLast=launchIpTagParts(tags.value).has(launchIpTagKey('動漫周邊'));
+ let value=launchTagFieldValue(tags.value).replace(/(?:^|\s)動漫周邊$/u,'').trim();
  if(session.ipTagAutoSuffix&&value.endsWith(session.ipTagAutoSuffix)){
   const start=value.length-session.ipTagAutoSuffix.length;
   if(start===0||/\s/u.test(value[start-1]))value=value.slice(0,start).trimEnd();
  }
  const next=launchMergeIpTagRow(value,row,session.ipTagSuppressed?.get(row));
- tags.value=next.value;session.ipTagRow=row;session.ipTagAutoSuffix=next.added.join(' ');
+ tags.value=launchTagFieldValue([next.value,animeLast?'動漫周邊':''].filter(Boolean).join(' '));session.ipTagRow=row;session.ipTagAutoSuffix=next.added.join(' ');
 }
 function launchEditIpTags(input,session=launchURLImportSession){
  if(!session?.newGroup)return;
@@ -12409,7 +12410,7 @@ function launchEditIpTags(input,session=launchURLImportSession){
   session.ipTagSuppressed.set(row,suppressed);
  }
  // Before a rename, only a still-identical appended suffix counts as automatic.
- const suffix=session.ipTagAutoSuffix||'',value=input.value.trim();
+ const suffix=session.ipTagAutoSuffix||'',value=launchTagFieldValue(input.value).replace(/(?:^|\s)動漫周邊$/u,'').trim();
  if(suffix&&!(value===suffix||value.endsWith(' '+suffix)))session.ipTagAutoSuffix='';
 }
 
