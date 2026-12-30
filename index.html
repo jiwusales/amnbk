@@ -6405,7 +6405,18 @@ function launchPaintMoveProgress(){
  const host=document.querySelector('dialog[open]')||document.body;if(box.parentElement!==host)host.appendChild(box);
  box.innerHTML=[...launchMoveProgressJobs].map(([id,j])=>`<div class="saveProgressJob" data-progress-id="${esc(id)}"><button type="button" class="saveProgressStep" ${j.state==='失敗'?'onclick="backendRestoreFailedDialog(this.parentElement.dataset.progressId)"':''} title="${esc(j.error||'')}">${esc(j.action)}</button>${j.cutout?`<div class="cutoutBatchCount">已回填 ${j.cutout.done}/${j.cutout.total}</div>`:''}<progress class="saveProgressBar" aria-label="${esc(j.action)}${esc(j.state)}" ${j.cutout?`max="${j.cutout.total}" value="${j.cutout.done}"`:j.state==='完成'?'max="1" value="1"':j.state==='失敗'?'max="1" value="0"':''}></progress><div class="saveProgressTime ${j.state==='失敗'?'saveProgressFailed':''}">${esc(j.state)} · ${Math.floor(((j.end||Date.now())-j.start)/1000)}秒${j.state==='失敗'&&backendFailedRetries.has(id)?` <button type="button" class="saveProgressRetry" onclick="backendRetryFailedWrite(this.closest('.saveProgressJob').dataset.progressId)">重試</button>`:''}${typeof inventoryAvailabilityBatch!=='undefined'&&inventoryAvailabilityBatch?.id===id&&!['完成','失敗'].includes(j.state)?` <button type="button" class="saveProgressStop" onclick="stopInventoryAvailabilityBatch()" ${inventoryAvailabilityBatch.stop?'disabled':''}>${inventoryAvailabilityBatch.stop?'停止中':'停止檢查'}</button>`:''}${j.state==='失敗'?` <button type="button" class="saveProgressClose" aria-label="關閉失敗提示" data-id="${esc(id)}" onclick="launchNameSaveConflicts.delete(this.dataset.id);launchMoveProgressJobs.delete(this.dataset.id);backendDiscardFailedDialog(this.dataset.id);launchPaintMoveProgress()">×</button>`:''}</div>${j.state==='失敗'&&j.error?`<div class="saveProgressError" style="font-size:10px;line-height:1.4;color:#b54b58;white-space:normal;overflow-wrap:anywhere;margin-top:4px">${esc(j.error)}</div>${launchNameSaveConflicts.has(id)?'<button class="btn light" type="button" onclick="launchReviewNameSaveConflict(this.closest(&quot;.saveProgressJob&quot;).dataset.progressId)">核對名稱</button>':''}`:''}</div>`).join('');
 }
+function launchMissingImageSources(item,prior){
+ const pending=Array.isArray(item?.imageMissingSources)?item.imageMissingSources:Array.isArray(prior?.imageMissingSources)?prior.imageMissingSources:[];
+ if(!pending.length)return [];
+ const urls=[...(item?.images||[]),...(item?.apparelOptions?.variants||[]).flatMap(v=>[v.image,...(Array.isArray(v.images)?v.images:[])])].filter(Boolean).map(v=>String(v).trim());
+ if(!urls.length)return [...new Set(pending)];
+ return [...new Set(pending.filter(u=>urls.includes(u)))];
+}
 function launchMove(status){
+ if(status==='最新開團'&&launchCurrent?.status==='尚未上架'){
+  const missing=launchCurrent.items.filter(p=>launchMissingImageSources(p).length);
+  if(missing.length){launchCompletionToast('還有 '+missing.length+' 項商品待補圖，請補圖後再上架。',true);return;}
+ }
  if(launchMergeWaiting)launchMergeFlush();
  if(launchCurrent&&launchMergeHolds.has(launchCurrent)){void launchResolveMerge().then(done=>{if(done)launchMove(status);});return;}
  if(launchPresentationNeedsSave())return;
@@ -11088,6 +11099,7 @@ async function launchProcessProductForm(form,index,mode,preparedItems=null){
  const talkingURL=String(p.url||'').trim();
  if(f.has('ipName'))p.ipName=String(f.get('ipName')||'').trim();
  else if(group.items[index]?.ipName!==undefined)p.ipName=group.items[index].ipName;
+ if(group.items[index]?.imageMissingSources?.length)p.imageMissingSources=[...group.items[index].imageMissingSources];
  const oldProduct=group.items[index], talkingKnown=launchApparelURLKey(form.jiwuApparelSourceURL)===launchApparelURLKey(talkingURL)?form.jiwuApparelOptions:
   launchApparelURLKey(oldProduct?.url)===launchApparelURLKey(talkingURL)?oldProduct?.apparelOptions:null;
  if(!imagesOnly&&!drawForm&&launchTalkingApparelURL(talkingURL)&&(!String(p.original||'').trim()||launchTalkingNeedsPrices({url:talkingURL,apparelOptions:talkingKnown}))&&!form.jiwuTalkingSubmit){
@@ -13213,6 +13225,7 @@ function launchRobotStageDraftCheck(event){
  event.preventDefault();const session=launchURLImportSession,form=event.currentTarget;if(!session?.newGroup||!launchURLImportActive(session)||session.loading)return;
  const state=launchRobotStageData(session),status=form.querySelector('[data-url-import-validation]');
  state.draftPreview=null;
+ const saveButton=form.querySelector('[data-robot-draft-save]');if(saveButton)saveButton.hidden=true;
  if(state.coverReading||form.querySelector('[data-direct-banner][data-uploading]')){status.textContent='首圖處理中，請稍候。';return;}if(state.busy){status.textContent='商品圖處理中，請等檢查完成。';return;}
  const directCover=String(form.elements.coverUrl.value||'').trim();if(directCover&&!launchSafeURL(directCover)){status.textContent='首圖網址格式不正確。';return;}
  const group=launchReadURLGroupForm(form),name=String(group.name||'').trim();
@@ -13228,13 +13241,13 @@ function launchRobotStageDraftCheck(event){
  const photos=[...new Set(sourceSelections.flatMap(item=>state.sourceImages.get(item)?.urls||launchRobotImageURLs(item)))],ok=photos.filter(u=>state.photos.get(u)?.success).length;
  const blocked=photos.filter(u=>{const r=state.photos.get(u);return !r||r.blocked||r.needsHosting&&!r.verifiedReplacementURL&&!launchRobotImageMimeExt(r.originalData);});
  const missingImages=sourceSelections.filter(i=>!(state.sourceImages.get(i)?.images||[]).some(u=>{const r=state.photos.get(launchProductImageToolSource(u));return !!r&&(r.displayVerified||r.verifiedReplacementURL||r.needsHosting&&launchRobotImageMimeExt(r.originalData));}));
- if(blocked.length||missingImages.length){status.textContent='仍有 '+Math.max(blocked.length,missingImages.length)+' 個商品圖原檔未確認，未建立空圖草稿；請先從官網正常取得原圖後再處理。';return;}
+ const pendingItems=sourceSelections.filter(i=>missingImages.includes(i)||(state.sourceImages.get(i)?.urls||launchRobotImageURLs(i)).some(u=>blocked.includes(u)));
  const reviewPending=photos.filter(u=>state.photos.get(u)?.reviewPending).length;
  const missing=selected.filter(i=>!i.code&&!i.apparelOptions?.variants?.every(v=>v.sku||v.code)).length;
  const untranslated=selected.filter(i=>/[ぁ-ゟ゠-ヿ]/.test(i.name)).length;
- status.textContent='草稿預覽：'+name+'｜'+selected.length+' 項｜'+ok+'/'+photos.length+' 張圖可預覽'+(directCover?'｜已指定首圖網址':state.cover?.preview?'｜首圖可預覽':'｜首圖尚未確認')+(missing?'｜'+missing+' 項貨號待核對':'')+(untranslated?'｜'+untranslated+' 項品名有日文待核對':'')+(reviewPending?'｜'+reviewPending+' 張待處理（保留高清原圖，尚非完成品）':'')+'。此畫面尚未建立草稿或上傳圖片。';
- state.draftPreview={status:'尚未上架',name,items:selected,sourceSelections,photoURLs:photos,group,coverSource:state.cover?.fileName||'',photoReady:ok,signature:launchRobotDraftSignature(session,form)};
- const commit=form.querySelector('[data-robot-draft-save]');if(commit)commit.hidden=false;
+ status.textContent='草稿預覽：'+name+'｜'+selected.length+' 項｜'+ok+'/'+photos.length+' 張圖可預覽'+(directCover?'｜已指定首圖網址':state.cover?.preview?'｜首圖可預覽':'｜首圖尚未確認')+(missing?'｜'+missing+' 項貨號待核對':'')+(untranslated?'｜'+untranslated+' 項品名有日文待核對':'')+(reviewPending?'｜'+reviewPending+' 張待處理（保留高清原圖，尚非完成品）':'')+(pendingItems.length?'｜'+pendingItems.length+' 項待補圖，可先存草稿，補圖後才能上架':'')+'。此畫面尚未建立草稿或上傳圖片。';
+ state.draftPreview={status:'尚未上架',name,items:selected,sourceSelections,photoURLs:photos,blockedURLs:blocked,missingItems:missingImages,group,coverSource:state.cover?.fileName||'',photoReady:ok,signature:launchRobotDraftSignature(session,form)};
+ const commit=form.querySelector('[data-robot-draft-save]');if(commit){commit.hidden=false;commit.textContent=pendingItems.length?'存入草稿區（待補圖）':'存入草稿區';}
  return true;
 }
 function launchRobotStageCompare(session){
@@ -13267,7 +13280,11 @@ function launchRobotApprovedProduct(session,source,copy,originalImages){
  const replace=value=>assets.photos.get(launchProductImageToolSource(value))||value;
  const retained=launchRobotStageData(session).sourceImages.get(source)?.images;
  const item={...copy,images:[...new Set((retained?.length?retained:originalImages).map(replace))]};
- const pending=(launchRobotStageData(session).sourceImages.get(source)?.urls||[]).filter(u=>launchRobotStageData(session).photos.get(u)?.reviewPending).map(replace);if(pending.length)item.imageReviewPending=[...new Set(pending)];
+ const sourceUrls=launchRobotStageData(session).sourceImages.get(source)?.urls||launchRobotImageURLs(source);
+ const pending=sourceUrls.filter(u=>launchRobotStageData(session).photos.get(u)?.reviewPending).map(replace);if(pending.length)item.imageReviewPending=[...new Set(pending)];
+ const missing=sourceUrls.filter(u=>assets.missingURLs?.has(u)&&!assets.photos.has(u)).map(replace);
+ if(assets.missingItems?.has(source)&&!item.images.length)missing.push('待補圖');
+ if(missing.length)item.imageMissingSources=[...new Set(missing)];
  if(Object.hasOwn(item,'image'))item.image=item.images[0]||'';
  if(item.apparelOptions?.variants){
   item.apparelOptions={...item.apparelOptions,variants:item.apparelOptions.variants.map(row=>({...row,...(row.image?{image:replace(row.image)}:{}),...(Array.isArray(row.images)?{images:row.images.map(replace)}:{})}))};
@@ -13300,6 +13317,7 @@ async function launchRobotStageSave(button){
   if(!active())return;
   const norm=v=>String(v||'').normalize('NFKC').replace(/\s+/g,'').toLowerCase();
   if(lists.groups?.some(g=>g.id!==id&&norm(g.name)===norm(draft.name)))throw Error('草稿區已有同名團，未建立第二團。');
+  const missingURLs=new Set(draft.blockedURLs||[]),missingItems=new Set(draft.missingItems||[]);
   const keys=draft.photoURLs;
   const directCover=String(form.elements.coverUrl.value||'').trim();const cover=!directCover&&state.cover?.preview&&form.elements.robotApplyCover.checked?state.cover:null;
   const useCutouts=!!form.elements.robotApplyCutouts.checked;
@@ -13310,14 +13328,15 @@ async function launchRobotStageSave(button){
   for(const url of keys){
    if(!active())return;
    const row=state.photos.get(url);if(row?.verifiedReplacementURL){overrides.set(url,row.verifiedReplacementURL);continue;}
-   if(!row?.needsHosting)continue;
-   const raw=row.originalData;if(!launchRobotImageMimeExt(raw))throw Error('原圖未確認，未儲存商品卡');
+   if(!row?.needsHosting||missingURLs.has(url))continue;
+   const raw=row.originalData;if(!launchRobotImageMimeExt(raw)){missingURLs.add(url);continue;}
    let dest=hosted.get(raw);
-   if(!dest){status.textContent='先上傳並驗證防盜來源原圖…';let receipt=receipts.get(raw);if(!receipt){const saved=await launchGitHubImages([raw],{signal:controller.signal});if(!active())return;receipt=saved?.[0];if(!launchCutoutGitHubURL(receipt,launchRobotImageMimeExt(raw)))throw Error('圖床未回傳有效原圖網址，未儲存商品卡');receipts.set(raw,receipt);}dest=await launchRobotVerifyHostedOriginal(raw,receipt,controller.signal);if(!active())return;hosted.set(raw,dest);}
+   try{if(!dest){status.textContent='先上傳並驗證防盜來源原圖…';let receipt=receipts.get(raw);if(!receipt){const saved=await launchGitHubImages([raw],{signal:controller.signal});if(!active())return;receipt=saved?.[0];if(!launchCutoutGitHubURL(receipt,launchRobotImageMimeExt(raw)))throw Error('圖床未回傳有效原圖網址，未儲存商品卡');receipts.set(raw,receipt);}dest=await launchRobotVerifyHostedOriginal(raw,receipt,controller.signal);if(!active())return;hosted.set(raw,dest);}
    overrides.set(url,dest);
+   }catch(error){if(!active())return;missingURLs.add(url);}
   }
   if(cover&&!upload.has(cover.preview))queue.push(cover.preview);
-  for(const url of useCutouts?keys:[]){const row=state.photos.get(url);if(row?.success&&!row.wasTransparent&&row.preview&&!upload.has(row.preview)&&!queue.includes(row.preview))queue.push(row.preview);}
+  for(const url of useCutouts?keys:[]){const row=state.photos.get(url);if(!missingURLs.has(url)&&row?.success&&!row.wasTransparent&&row.preview&&!upload.has(row.preview)&&!queue.includes(row.preview))queue.push(row.preview);}
   for(let i=0;i<queue.length;i+=6){
    if(!active())return;
    status.textContent='上傳已預覽圖片 '+i+'/'+queue.length+'…';
@@ -13327,7 +13346,7 @@ async function launchRobotStageSave(button){
    batch.forEach((value,index)=>upload.set(value,saved[index]));
   }
   if(!active())return;
-  session.robotApprovedAssets={id,cover:directCover||(cover?upload.get(cover.preview)||'':''),photos:new Map([...((useCutouts?keys:[]).map(url=>[url,upload.get(state.photos.get(url)?.preview)]).filter(([,dest])=>dest)),...overrides])};
+  session.robotApprovedAssets={id,missingURLs,missingItems,cover:directCover||(cover?upload.get(cover.preview)||'':''),photos:new Map([...((useCutouts?keys:[]).map(url=>[url,upload.get(state.photos.get(url)?.preview)]).filter(([,dest])=>dest)),...overrides])};
   status.textContent='正在存入草稿區…';
   await launchConfirmURLImport({preventDefault(){},currentTarget:form});
  }catch(error){if(form.isConnected)status.textContent=String(error.message||error);}
@@ -24472,7 +24491,7 @@ function launchCatalogProductImage(item,index,single=null,singleIndex=-1,imageIn
  const linkIndex=ownURL?index:singleIndex;
  const link=url?`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" class="launchCatalogImage" ${odmVariant?'data-odm-variant ':''}data-launch-product-link="${linkIndex}" aria-label="開啟 ${name} 商品頁面">`:'<span class="launchCatalogImage">';
  const imageSrc=image?launchImage(image):'',snapshotCors=/^https:\/\/raw\.githubusercontent\.com\/jiwusales\/imgh\//i.test(imageSrc)?' crossorigin="anonymous"':'';
- const picture=image?`<img class="inventoryProductImage"${menuAttrs}${snapshotCors} src="${imageSrc}" alt="${name}" draggable="false" decoding="async" onerror="this.hidden=true">`:`<span class="inventoryNoImage" oncontextmenu="launchCatalogAddImage(event,${index})">無圖片</span>`;
+ const picture=launchMissingImageSources(item).includes(ownImage)||(!image&&launchMissingImageSources(item).length)?`<span class="inventoryNoImage" oncontextmenu="launchCatalogAddImage(event,${index})">待補圖</span>`:image?`<img class="inventoryProductImage"${menuAttrs}${snapshotCors} src="${imageSrc}" alt="${name}" draggable="false" decoding="async" onerror="this.hidden=true">`:`<span class="inventoryNoImage" oncontextmenu="launchCatalogAddImage(event,${index})">無圖片</span>`;
  return link+picture+(url?'</a>':'</span>');
 }
 function launchCatalogSwitchVariant(button,index){
@@ -24971,7 +24990,7 @@ function launchCatalogCardHTML(group,entry,position,index=launchLegacyCoverIndex
   return `<article class="launchAllItem inventoryCard launchCatalogCard${print?' launchCatalogPrintCard':''}${peer?' launchCatalogDrawCard':hasSizes?' launchCatalogSizeCard':formats.length?' launchCatalogFormatCard':''}${availabilityClass}" data-launch-sort-index="${index}" data-launch-product-id="${esc(p.id)}"${peer?' data-launch-stock-index="'+index+'"':''} data-launch-catalog-position="${position}" data-launch-card-span="${span}" ondragstart="return false" onpointerdown="launchCatalogPointer(event,${position})" ontouchstart="launchCatalogTouch(event,${position})">
    ${p.isDraft&&launchCanvasSelectionApplies(p)?`<input class="launchDraftCanvasToggle" type="checkbox" data-launch-product-select="${index}" aria-label="顯示於畫布 ${name}" title="顯示於目前畫布" ${selected?'checked':''} onchange="launchSetProductVisible(${index},this.checked,${peerIndex})">`:`<input hidden data-launch-product-select="${index}" type="checkbox" ${selected?'checked':''}>
    <button class="launchCatalogSelect" type="button" aria-label="選取 ${name}" aria-pressed="${selected}" onclick="launchCatalogSelect(${index},${peerIndex})" onkeydown="launchCatalogSortKey(event,${position})"></button>`}
-   ${p.isDraft?'<span class="launchProductDraftBadge">草稿</span>':''}
+   ${p.isDraft?'<span class="launchProductDraftBadge">草稿</span>':''}${launchMissingImageSources(p).length?'<span class="launchProductDraftBadge" style="background:#FADCDC;color:#9b4646;pointer-events:none">待補圖</span>':''}
    ${moguSizes?`<span data-launch-mogu-size-stock style="display:contents">${launchMoguSizeButton(p,index,size)}</span>`:peer?`<span data-launch-variant-stock style="display:contents">${launchAvailabilityButton(p,index)}</span>`:launchAvailabilityButton(p,index)}${launchProductOrderInput(p,index,position)}
    <div class="inventoryImageWrap">${launchCatalogProductImage(view,index,null,-1,0,moguSizes||!!choice&&!entry.odm)}</div>
    <div class="inventoryInfo">${launchMixedIpLabel(group,p)}<button type="button" class="inventoryName launchCatalogName" onclick="launchProductDialog(${index})">${launchCardNameHtml(launchDisplayName({...display,name:printTitle||display.name}))}</button>
