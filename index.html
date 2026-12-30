@@ -1970,9 +1970,11 @@ body[data-page="purchase"] #purchaseHeaderActions{display:flex}
 .launchURLImportForm{min-width:0}.launchURLImportForm .launchSelectAll{font-size:14px!important}.launchURLImportForm>label{display:block}.launchURLImportForm textarea{display:block;width:100%;box-sizing:border-box;resize:vertical;font:inherit;border:1px solid var(--border);border-radius:9px;padding:10px;color:var(--text);background:var(--card)}.launchURLSource{padding:12px;background:var(--soft);border-radius:9px;margin:12px 0;overflow-wrap:anywhere}.launchURLSource small{display:block;margin-top:6px}.launchURLProducts{grid-template-columns:1fr!important}.launchURLProduct{display:flex;align-items:center;gap:12px!important;min-width:0}.launchURLThumb{width:96px;height:96px;flex:0 0 96px;display:grid;place-items:center;background:var(--soft);border-radius:8px;overflow:hidden;font-size:12px;text-align:center}.launchURLThumb img{display:block;width:100%;height:100%;object-fit:contain}.launchURLProductText{min-width:0;overflow-wrap:anywhere}.launchURLProductText strong{font-weight:500}.launchURLProductText small{display:block;margin-top:5px;color:#777}.launchURLGroupFields{border:1px solid var(--border);border-radius:10px;padding:14px;display:grid;gap:12px;margin:20px 0}.launchURLGroupFields>label,.launchURLGroupFields .launchPair>label{display:flex;flex-direction:column;gap:6px;min-width:0}.launchURLGroupFields input:not([type=checkbox]){width:100%;min-width:0;box-sizing:border-box}.launchURLGroupFields .launchPair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.launchURLGroupFields .launchTools{flex-wrap:wrap}.launchURLGroupFields .launchSelectAll{display:inline-flex;align-items:center;gap:6px;margin:0}.launchURLImportForm>.launchTools{flex-wrap:wrap}@media(max-width:500px){.launchURLThumb{width:72px;height:80px;flex-basis:72px}.launchURLGroupFields{padding:10px}.launchURLProduct{gap:9px!important}.launchURLProductText{font-size:13px}.launchURLImportForm textarea,.launchURLGroupFields input:not([type=checkbox]){font-size:16px}}
 .launchNewGroupHeading,.launchNewGroupURLHeading{display:flex;align-items:center;gap:8px}
 .launchNewGroupHeading{margin-bottom:16px}.launchDialog .launchNewGroupHeading h2{margin:0}
-#launchDialog .launchNewGroupHeading :is(.launchPrizeToggle,.launchOdmToggle){box-sizing:border-box;width:52px;line-height:1.25;border-radius:999px;white-space:nowrap}
+#launchDialog .launchNewGroupHeading :is(.launchPrizeToggle,.launchOdmToggle,.launchAnimeToggle){box-sizing:border-box;width:52px;line-height:1.25;border-radius:999px;white-space:nowrap}
 .launchNewGroupHeading .launchPrizeToggle{padding:4px 10px;font-size:12px;background:#fff;color:#E6D5E0;border:1px solid #E6D5E0}
 .launchNewGroupHeading .launchPrizeToggle[aria-pressed="true"]{background:#E6D5E0;color:var(--text)}
+#launchDialog .launchNewGroupHeading .launchAnimeToggle{padding:4px 10px;font-size:12px;background:#fff;color:#756083;border:1px solid #CBBAD7}
+#launchDialog .launchNewGroupHeading .launchAnimeToggle[aria-pressed="true"]{background:#CBBAD7;color:#483653}
 .launchNewGroupURLHeading{line-height:1.25}.launchDialog .launchNewGroupURLHeading label{margin:0}
 .launchNewGroupURLHeading .btn{height:1.25em;padding:0 .5em;font-size:inherit;line-height:1;white-space:nowrap}
 .launchNewAnnouncementForm .launchURLGroupFields{min-width:0}
@@ -12299,10 +12301,32 @@ function launchMergeIpTagRow(value,row,suppressed=new Set()){
  const added=row?row.split(' ').filter(tag=>!keep.has(launchIpTagKey(tag))&&!suppressed.has(launchIpTagKey(tag))):[];
  return {value:[manual,...added].filter(Boolean).join(' '),added};
 }
+// Anime is an independent new-group option; put its tag before the IP auto suffix.
+function launchSyncAnimeTag(form,session=launchURLImportSession){
+ if(!session?.newGroup||!form)return;
+ const tags=form.elements.namedItem('tags');if(!tags)return;
+ if(session.animeTag===true){
+  if(!launchIpTagParts(tags.value).has(launchIpTagKey('動漫周邊'))){
+   tags.value=['動漫周邊',launchTagFieldValue(tags.value)].filter(Boolean).join(' ');
+   session.animeTagAdded=true;
+  }
+ }else if(session.animeTagAdded){
+  tags.value=launchTagFieldValue(tags.value).replace(/(^|[\s,，])動漫周邊(?=$|[\s,，])/u,'$1').trim().replace(/\s+/gu,' ');
+  session.animeTagAdded=false;
+ }
+}
+function launchToggleNewAnime(button){
+ const session=launchURLImportSession;
+ if(!session?.newGroup||!launchURLImportActive(session))return;
+ session.animeTag=!session.animeTag;
+ button.setAttribute('aria-pressed',String(session.animeTag));
+ launchSyncAnimeTag(button.form,session);
+}
 function launchPreviewIpTags(form,session=launchURLImportSession){
  if(!session?.newGroup||!form)return;
  const tags=form.elements.namedItem('tags'),name=form.elements.namedItem('name');
  if(!tags||!name)return;
+ launchSyncAnimeTag(form,session);
  const items=(session.items||[]).filter((_,i)=>session.selected?.has(i));
  const row=launchIpTagRow({name:name.value,ip:session.group?.ip,sources:session.sources||[],items});
  if(row===session.ipTagRow)return;
@@ -12335,7 +12359,7 @@ function launchOpenNewAnnouncement(){
  launchDialog('');session.dialog=document.getElementById('launchDialog');launchURLImportSession=session;
  session.dialog.addEventListener('close',()=>{if(launchURLImportSession===session)launchURLImportSession=null;},{once:true});launchRenderURLImport();
 }
-function launchReadURLGroupForm(form){const values=new FormData(form),group={};for(const field of ['name','openDate','openTime','closeDate','closeTime','shipDate','domesticShipping','secondShipping','tags','storefrontNote'])group[field]=field==='tags'?launchTagFieldValue(values.get(field)):String(values.get(field)||'');const parsed=launchNormalizeOpenDateInput(group.openDate,launchURLImportSession?.group?.openDate);if(parsed!==null)group.openDate=parsed;group.noFreeShipping=values.has('noFreeShipping');group.needsSecondPayment=values.has('needsSecondPayment');return group;}
+function launchReadURLGroupForm(form){launchSyncAnimeTag(form);const values=new FormData(form),group={};for(const field of ['name','openDate','openTime','closeDate','closeTime','shipDate','domesticShipping','secondShipping','tags','storefrontNote'])group[field]=field==='tags'?launchTagFieldValue(values.get(field)):String(values.get(field)||'');const parsed=launchNormalizeOpenDateInput(group.openDate,launchURLImportSession?.group?.openDate);if(parsed!==null)group.openDate=parsed;group.noFreeShipping=values.has('noFreeShipping');group.needsSecondPayment=values.has('needsSecondPayment');return group;}
 function launchOpenCanvasMunyuImport(form,url){
  const destination={group:launchCurrent,panel:launchPanelIndex,canvas:launchCurrent.panels?.[launchPanelIndex]};
  const values=new FormData(form);
@@ -13222,7 +13246,7 @@ function launchRobotCompareRows(state){
 }
 function launchRobotDraftSignature(session,form){
  const state=launchRobotStageData(session);
- return JSON.stringify([[...new FormData(form)].filter(([,v])=>typeof v==='string'),[...session.selected],session.publishToPrize,session.odmMadeToOrder,state.coverTicket||0,state.coverFileRun||0,state.photos.size,session.items.filter((_,i)=>session.selected.has(i)).map(p=>[p.name,p.price,p.format,p.size,p.code])]);
+ return JSON.stringify([[...new FormData(form)].filter(([,v])=>typeof v==='string'),[...session.selected],session.publishToPrize,session.odmMadeToOrder,session.animeTag===true,state.coverTicket||0,state.coverFileRun||0,state.photos.size,session.items.filter((_,i)=>session.selected.has(i)).map(p=>[p.name,p.price,p.format,p.size,p.code])]);
 }
 function launchRobotSaveBackup(record){
  return new Promise((resolve,reject)=>{
@@ -13337,7 +13361,7 @@ function launchRenderNewAnnouncementForm(session){
  const source=session.sources[0]?.source;
  const reference=source?`<div class="launchURLSource"><strong>${esc(source.title||'')}</strong><small>${esc([source.onlineDate?'線上開賣 '+source.onlineDate+' '+(source.onlineTime||''):'',source.closeDate?'收單 '+source.closeDate+(source.closeTime?' '+source.closeTime:''):'',source.releaseDate?'門市發售 '+source.releaseDate:''].filter(Boolean).join('｜'))}</small></div>`:'';
  const products=session.items.map((item,index)=>`<label class="launchAllItem launchURLProduct"><input type="checkbox" data-url-import-item="${index}" ${session.selected.has(index)?'checked':''} onchange="launchToggleURLImport(${index},this.checked)">${launchRenderURLImportThumbnail(item,index,session)}<span class="launchURLProductText">${item.nameBlank?`<input data-url-import-name="${index}" class="launchURLImportName" type="text" autocomplete="off" aria-label="商品名稱" placeholder="請輸入商品名稱" value="${esc(item.name||'')}" onclick="event.stopPropagation()" oninput="launchSetURLImportName(${index},this.value)">`:`<strong>${esc(item.name)}</strong>`}<small>${esc(item.role||'角色待確認')}${item.imageIsShared?' · 系列合照':''}</small><small>${esc(item.japaneseName||'')}</small><small>${esc(launchURLImportOriginal(item))}${launchUsdReferenceMarkup(item.original)} · <span data-robot-price-cell>售價${item.price?' $'+esc(item.price):'待填'}</span></small>${launchRobotStageRow(item,session)}${launchURLImportMetadataText(item)?`<small>${esc(launchURLImportMetadataText(item))}</small>`:''}</span></label>`).join('');
- session.dialog.innerHTML=`<form class="launchURLImportForm launchNewAnnouncementForm" data-explicit-confirm onsubmit="launchRobotStageDraftCheck(event)"><div class="launchNewGroupHeading"><h2>建立新團</h2><button class="btn light launchPrizeToggle" type="button" data-launch-prize aria-pressed="${session.publishToPrize===true}" title="上架後顯示在景品開團" onclick="launchTogglePrizeGroup(this)">景品</button><button class="btn light launchOdmToggle" type="button" data-launch-new-odm aria-pressed="${launchIsOdmGroup({name:session.group.name,odmMadeToOrder:session.odmMadeToOrder})}" title="ODM 客製團：隱藏現貨與預購數量" onclick="launchToggleNewOdm(this)">ODM</button></div>${launchInlineRobotMarkup(session)}${launchRobotStageContent(session)}${reference}<div hidden>${launchURLImportGroupFields(session)}</div>${session.items.length?`<h3>辨識到的商品</h3><label class="launchSelectAll"><input type="checkbox" data-url-import-all aria-label="全選網址商品" onchange="launchSelectURLImports(this.checked)">全選／取消全選</label><p data-url-import-count role="status"></p><div class="launchAllGrid launchURLProducts">${products}</div>`:''}${session.warnings.length?`<p class="launchHelp">${esc(session.warnings.join('；'))}</p>`:''}${session.failures.length?`<p role="alert" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(session.failures.join('\n'))}</p>`:''}${launchRobotStageCompare(session)}<div class="launchNewGroupURLHeading"><label for="launchNewGroupProductURL">商品網站</label><button class="btn light" type="button" data-url-read onclick="launchReadImportURLs({preventDefault(){},currentTarget:this.form})">讀取網址商品</button></div><textarea id="launchNewGroupProductURL" name="urls" rows="2" placeholder="貼上任一公開商品或公告網址，自動帶入商品與圖片">${esc(session.urls||'')}</textarea><p data-url-import-message role="status"></p><p data-url-import-validation role="alert"></p><div class="launchTools" style="margin-top:16px"><button class="btn light" type="button" onclick="launchCancelURLImport()">取消</button><button class="btn" type="submit" data-url-import-confirm hidden>檢查草稿</button><button class="btn" type="button" data-robot-draft-save hidden onclick="launchRobotStageSave(this)">存入草稿區</button></div></form>`;
+ session.dialog.innerHTML=`<form class="launchURLImportForm launchNewAnnouncementForm" data-explicit-confirm onsubmit="launchRobotStageDraftCheck(event)"><div class="launchNewGroupHeading"><h2>建立新團</h2><button class="btn light launchPrizeToggle" type="button" data-launch-prize aria-pressed="${session.publishToPrize===true}" title="上架後顯示在景品開團" onclick="launchTogglePrizeGroup(this)">景品</button><button class="btn light launchOdmToggle" type="button" data-launch-new-odm aria-pressed="${launchIsOdmGroup({name:session.group.name,odmMadeToOrder:session.odmMadeToOrder})}" title="ODM 客製團：隱藏現貨與預購數量" onclick="launchToggleNewOdm(this)">ODM</button><button class="btn light launchAnimeToggle" type="button" data-launch-new-anime aria-pressed="${session.animeTag===true}" title="自動加入動漫周邊標籤" onclick="launchToggleNewAnime(this)">動漫</button></div>${launchInlineRobotMarkup(session)}${launchRobotStageContent(session)}${reference}<div hidden>${launchURLImportGroupFields(session)}</div>${session.items.length?`<h3>辨識到的商品</h3><label class="launchSelectAll"><input type="checkbox" data-url-import-all aria-label="全選網址商品" onchange="launchSelectURLImports(this.checked)">全選／取消全選</label><p data-url-import-count role="status"></p><div class="launchAllGrid launchURLProducts">${products}</div>`:''}${session.warnings.length?`<p class="launchHelp">${esc(session.warnings.join('；'))}</p>`:''}${session.failures.length?`<p role="alert" style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(session.failures.join('\n'))}</p>`:''}${launchRobotStageCompare(session)}<div class="launchNewGroupURLHeading"><label for="launchNewGroupProductURL">商品網站</label><button class="btn light" type="button" data-url-read onclick="launchReadImportURLs({preventDefault(){},currentTarget:this.form})">讀取網址商品</button></div><textarea id="launchNewGroupProductURL" name="urls" rows="2" placeholder="貼上任一公開商品或公告網址，自動帶入商品與圖片">${esc(session.urls||'')}</textarea><p data-url-import-message role="status"></p><p data-url-import-validation role="alert"></p><div class="launchTools" style="margin-top:16px"><button class="btn light" type="button" onclick="launchCancelURLImport()">取消</button><button class="btn" type="submit" data-url-import-confirm hidden>檢查草稿</button><button class="btn" type="button" data-robot-draft-save hidden onclick="launchRobotStageSave(this)">存入草稿區</button></div></form>`;
 
  window.launchRobotMountGaze?.();
  launchPreviewIpTags(session.dialog.querySelector('form'),session);
