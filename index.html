@@ -176,7 +176,7 @@ window.jiwuErrorText=function(error,kind){
 
 <script src="ship-market-export.js?v=20261022-ship100" defer></script>
 <script src="launch-transfer-products.js?v=20261031-friendly-errors" defer></script>
-<script src="purchase-batches.js?v=20261203-cancel-packing" defer></script>
+<script src="purchase-batches.js?v=20261230-parcel-packing" defer></script>
 <style>
 *{box-sizing:border-box}
 :root{
@@ -14974,6 +14974,37 @@ async function purchaseDrainChecks(){
  try{while(purchaseCheckJobs.length){const job=purchaseCheckJobs[0];if(purchaseRecoveredChecks.has(job.id)&&purchaseRecoveredReview.get(job.id)!=='unrelated'){purchasePromptRecoveredCheck(job,purchaseRecoveredReview.get(job.id));break;}launchMoveProgress(job.id,'點貨確認','傳送中','','儲存點貨');try{await launchPost('purchaseCheck',{job:JSON.stringify(job),requestId:job.id},job.id);purchaseCheckJobs.shift();purchaseRecoveredChecks.delete(job.id);purchaseRecoveredReview.delete(job.id);purchaseKeepChecks();launchMoveProgress(job.id,'點貨確認','完成','','儲存點貨');}catch(e){launchMoveProgress(job.id,'點貨確認','失敗',e.message,'儲存點貨');purchaseEditToast('點貨確認尚未儲存：'+e.message,true);const retry=document.querySelector('#purchaseEditToast button');if(retry)retry.onclick=()=>purchaseDrainChecks();break;}}}finally{purchaseCheckRunning=false;purchaseRefreshChecks();}
 }
 setInterval(()=>{if(document.body.dataset.page==='purchase'&&purchaseClickChecking()&&!document.getElementById('appDialog')&&!backendInputFocused()){const box=document.getElementById('purchaseManagement');if(box)box.innerHTML=purchaseDailyView();}},10000);
+function purchasePackingParcelKey(order){
+ const tracking=String(order.tracking??'').normalize('NFKC').replace(/\s+/g,'').toUpperCase();
+ return purchaseOrderRegion(order)==='cn'&&/^[A-Z\d][A-Z\d-]{5,}$/.test(tracking)&&/\d/.test(tracking)?'tracking:'+tracking:'order:'+order.number;
+}
+function purchasePackingEligible(order){return !!order&&order.status==='集運中'&&(purchaseRegion!=='cn'||purchaseOrderRegion(order)==='cn'&&!order.packId);}
+function purchasePackingUnitOrders(unit){return unit.packingMembers||[unit];}
+function purchasePackingUnits(orders){
+ if(purchaseRegion!=='cn')return orders;
+ const groups=new Map();
+ for(const o of orders){const key=purchasePackingParcelKey(o);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(o);}
+ return [...groups.values()].map(members=>{
+  const first=members[0],weights=[...new Set(members.map(o=>purchaseWeightGrams(o.weight)).filter(Boolean))];
+  const items=purchaseTrackingCardContents(members).map(({name,quantity})=>({name,quantity}));
+  return {...first,packingMembers:members,packingSignature:JSON.stringify(members.map(o=>[o.number,purchaseSplitSnapshot(o)]).sort((a,b)=>String(a[0]).localeCompare(String(b[0])))),packingWeightConflict:weights.length>1,weight:weights.length===1?String(weights[0]/1000):'',items,channel:[...new Set(members.map(o=>o.channel).filter(Boolean))].join(' / '),contents:[...new Set(members.map(o=>o.contents).filter(Boolean))].join('、')};
+ });
+}
+function purchasePackingCurrentUnits(entries){
+ const current=purchaseOrders.filter(purchasePackingEligible);
+ if(purchaseRegion!=='cn')return entries.map(unit=>current.find(o=>o.number===unit.number));
+ const units=new Map(purchasePackingUnits(current).map(unit=>[purchasePackingParcelKey(unit),unit]));
+ return entries.map(entry=>{
+  const fresh=units.get(purchasePackingParcelKey(entry));
+  return fresh&&fresh.packingSignature===entry.packingSignature&&fresh.packingMembers.every(o=>!purchaseSplitBlocked(o))?fresh:null;
+ });
+}
+function purchasePackingSelectedOrders(entries){
+ const units=purchasePackingCurrentUnits(entries);
+ if(units.some(o=>!o||o.packingWeightConflict))return null;
+ return units.flatMap(purchasePackingUnitOrders);
+}
+function purchasePackingUnitLabel(o){return purchasePackingUnitOrders(o).map(order=>/^MANUAL-/.test(order.number)?order.tracking||'手動訂單':order.number).join('、');}
 function purchasePackingPlan(orders){
  // 輸入與輸出均為 kg；內部乘以 1000 以整數運算，避免小數誤差。
  const weighted=orders.map(o=>({order:o,grams:Math.round(Number(o.weight)*1000)})).filter(x=>String(x.order.weight??'').trim()!==''&&Number.isFinite(x.grams)&&x.grams>0);
@@ -14983,8 +15014,10 @@ function purchasePackingPlan(orders){
  const selected=new Set((best?.indexes||[]).map(i=>weighted[i].order.number));return {included:orders.filter(o=>selected.has(o.number)),remaining:orders.filter(o=>!selected.has(o.number)),weight:(best?.sum||0)/1000,remainingWeight:(total-(best?.sum||0))/1000,unknown:orders.filter(o=>!weighted.some(x=>x.order===o))};
 }
 function purchasePackingDialog(){
- const orders=purchaseFilteredOrders().filter(o=>o.status==='集運中'&&(purchaseRegion!=='cn'||!o.packId));
- purchasePackingCurrent=purchasePackingPlan(orders);
+ const visible=purchaseFilteredOrders().filter(purchasePackingEligible);
+ const keys=new Set(visible.map(purchasePackingParcelKey));
+ const orders=purchaseRegion==='cn'?purchaseOrders.filter(o=>purchasePackingEligible(o)&&keys.has(purchasePackingParcelKey(o))):visible;
+ purchasePackingCurrent=purchasePackingPlan(purchasePackingUnits(orders));
  const targetForm=purchaseRegion==='cn'?'<form onsubmit="purchasePackingSetTarget(event)" style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:12px 0"><label for="purchasePackingTarget">目標重量</label><input id="purchasePackingTarget" name="target" type="number" inputmode="decimal" min="0.001" step="0.001" style="width:7rem" required><span>kg</span><button type="submit" class="btn light">自動配重</button></form><p id="purchasePackingTargetResult" role="status" hidden></p>':'';
  closeDialog();
  document.body.insertAdjacentHTML('beforeend',`<div id="appDialog" class="dialogOverlay" onclick="if(event.target===this)closeDialog()"><div class="dialogCard purchasePackingDialog" id="purchasePackingBody"><h3>打包明細</h3>${targetForm}<div id="purchasePackingResults"></div></div></div>`);
@@ -14997,15 +15030,13 @@ function purchasePackingSetTarget(event){
  const result=document.getElementById('purchasePackingTargetResult');
  const showResult=message=>{result.textContent=message;result.hidden=false;};
  if(!targetGrams)return showResult('請輸入有效的目標重量');
- const current=new Map(purchaseOrders.map(order=>[order.number,order]));
- const canPack=order=>order&&!order.packId&&order.status==='集運中'&&purchaseOrderRegion(order)==='cn'&&!purchaseSplitBlocked(order);
- const included=plan.included.map(order=>current.get(order.number));
- if(!included.every(canPack))return showResult('「確定打包」的訂單正在同步或狀態已變更，請重新確認後再配重');
+ const included=purchasePackingCurrentUnits(plan.included);
+ if(included.some(o=>!o||o.packingWeightConflict))return showResult('「確定打包」的包裹已變更、正在同步或重量不一致，請重新確認後再配重');
  const includedWeights=included.map(order=>purchaseWeightGrams(order.weight));
  if(includedWeights.includes(0))return showResult('「確定打包」有訂單未填有效重量，請先確認重量');
  const includedGrams=includedWeights.reduce((total,grams)=>total+grams,0);
  const remainingGrams=targetGrams-includedGrams;
- const candidates=plan.remaining.map(order=>current.get(order.number)).filter(canPack);
+ const candidates=purchasePackingCurrentUnits(plan.remaining).filter(o=>o&&!o.packingWeightConflict);
  const added=purchaseChooseOrdersByWeight(candidates,remainingGrams);
  const addedNumbers=new Set(added.map(order=>order.number));
  plan.included=[...included,...added];
@@ -15020,7 +15051,7 @@ function purchaseRenderPacking(){
  const plan=purchasePackingCurrent;if(!plan)return;
  const weight=list=>list.reduce((sum,order)=>sum+purchaseWeightGrams(order.weight),0)/1000;
  plan.weight=weight(plan.included);plan.remainingWeight=weight(plan.remaining);
- const section=(key,title)=>`<section class="purchasePackingZone" data-pack-zone="${key}" ondragover="event.preventDefault()" ondrop="purchasePackingDrop(event,this.dataset.packZone)"><h4>${title} · ${plan[key].length} 筆 · ${weight(plan[key]).toFixed(3)} kg</h4><table><thead><tr><th></th><th>訂單</th><th>出貨單號</th><th>商品內容</th><th>重量 kg</th></tr></thead><tbody>${plan[key].map(o=>`<tr data-pack-number="${esc(o.number)}" ondragover="event.preventDefault()" ondrop="event.stopPropagation();purchasePackingDrop(event,'${key}',this.dataset.packNumber)"><td><button type="button" class="purchasePackingHandle" draggable="true" data-number="${esc(o.number)}" ondragstart="purchasePackingDrag(event,this.dataset.number)" onclick="purchasePackingMove(this.dataset.number,'${key==='included'?'remaining':'included'}')" aria-label="拖曳排序或點擊移至${key==='included'?'下次打包':'確定打包'}" title="拖曳移動，或點擊切換打包區">≡</button></td><td>${esc(o.channel||'')}<br>${esc(/^MANUAL-/.test(o.number)?o.tracking||'手動訂單':o.number)}</td><td>${esc(o.tracking||'—')}</td><td>${o.items.map(x=>esc(purchaseProductName(x))+' × '+(Number(x.quantity)||0)).join('<br>')}${o.contents?'<br>內容物：'+esc(o.contents):''}</td><td>${Number(o.weight)>0?esc(String(o.weight)):'未填有效重量'}</td></tr>`).join('')||'<tr><td colspan="5">將訂單拖曳到這裡</td></tr>'}</tbody></table></section>`;
+ const section=(key,title)=>`<section class="purchasePackingZone" data-pack-zone="${key}" ondragover="event.preventDefault()" ondrop="purchasePackingDrop(event,this.dataset.packZone)"><h4>${title} · ${plan[key].length} 筆 · ${weight(plan[key]).toFixed(3)} kg</h4><table><thead><tr><th></th><th>訂單</th><th>出貨單號</th><th>商品內容</th><th>重量 kg</th></tr></thead><tbody>${plan[key].map(o=>`<tr data-pack-number="${esc(o.number)}" ondragover="event.preventDefault()" ondrop="event.stopPropagation();purchasePackingDrop(event,'${key}',this.dataset.packNumber)"><td><button type="button" class="purchasePackingHandle" draggable="true" data-number="${esc(o.number)}" ondragstart="purchasePackingDrag(event,this.dataset.number)" onclick="purchasePackingMove(this.dataset.number,'${key==='included'?'remaining':'included'}')" aria-label="拖曳排序或點擊移至${key==='included'?'下次打包':'確定打包'}" title="拖曳移動，或點擊切換打包區">≡</button></td><td>${esc(o.channel||'')}<br>${esc(purchasePackingUnitLabel(o))}</td><td>${esc(o.tracking||'—')}</td><td>${o.items.map(x=>esc(purchaseProductName(x))+' × '+(Number(x.quantity)||0)).join('<br>')}${o.contents?'<br>內容物：'+esc(o.contents):''}</td><td>${o.packingWeightConflict?'重量不一致，請確認':Number(o.weight)>0?esc(String(o.weight)):'未填有效重量'}</td></tr>`).join('')||'<tr><td colspan="5">將訂單拖曳到這裡</td></tr>'}</tbody></table></section>`;
  const box=document.getElementById('purchasePackingBody'),scroll=box.scrollTop;
  document.getElementById('purchasePackingResults').innerHTML=`<p>拖曳「≡」調整順序或移到另一區，也可點擊「≡」切換區域。</p>${section('included','確定打包')}${section('remaining','下次打包')}<p id="purchasePackingMessage" role="status"></p><div class="dialogActions"><button class="btn light" onclick="purchaseCopyPacking()">複製明細</button><button class="btn green" onclick="purchaseConfirmPacking()" ${plan.included.length?'':'disabled'}>確認打包</button></div>`;
  const targetResult=document.getElementById('purchasePackingTargetResult');
@@ -15048,8 +15079,8 @@ function purchaseQueuePackingOrders(orders){
 }
 function purchaseConfirmPacking(){
  const plan=purchasePackingCurrent;if(!plan?.included.length)return;
- const orders=plan.included.map(entry=>purchaseOrders.find(order=>order.number===entry.number));
- if(orders.some(order=>!order||order.status!=='集運中'||purchaseSplitPending.has(order.number))){purchaseEditToast('訂單狀態已變更或正在拆分，請重新開啟打包明細',true);return;}
+ const orders=purchasePackingSelectedOrders(plan.included);
+ if(!orders||orders.some(order=>!order||order.status!=='集運中'||purchaseSplitPending.has(order.number))){purchaseEditToast('訂單狀態已變更或正在拆分，請重新開啟打包明細',true);return;}
  if(!confirm(`確定將已加入打包的 ${orders.length} 筆訂單移至點貨區？\n未加入的剩餘訂單會留在打包區。`))return;
  purchaseQueuePackingOrders(orders);
  purchaseKeepPending();purchasePackingCurrent=null;closeDialog();
@@ -15057,7 +15088,7 @@ function purchaseConfirmPacking(){
  purchaseEditToast(`${orders.length} 筆已移至點貨區，正在儲存`);void purchaseDrainEdits();
 }
 
-async function purchaseCopyPacking(){const p=purchasePackingCurrent;if(!p)return;const list=orders=>orders.map(o=>`${o.channel||''} ${o.number}\n出貨單號：${o.tracking||'—'}\n重量：${o.weight||'未填'} kg\n${o.items.map(x=>`${purchaseProductName(x)} × ${x.quantity}`).join('\n')}${o.contents?'\n內容物：'+o.contents:''}`).join('\n\n');try{await navigator.clipboard.writeText(`打包明細\n已加入總重量：${p.weight.toFixed(3)} kg\n${list(p.included)}\n\n未加入剩餘總重量：${p.remainingWeight.toFixed(3)} kg\n${list(p.remaining)}`);document.getElementById('purchasePackingMessage').textContent='已複製明細';}catch(e){document.getElementById('purchasePackingMessage').textContent=jiwuErrorText(e,'system');}}
+async function purchaseCopyPacking(){const p=purchasePackingCurrent;if(!p)return;const list=orders=>orders.map(o=>`${o.channel||''} ${purchasePackingUnitLabel(o)}\n出貨單號：${o.tracking||'—'}\n重量：${o.weight||'未填'} kg\n${o.items.map(x=>`${purchaseProductName(x)} × ${x.quantity}`).join('\n')}${o.contents?'\n內容物：'+o.contents:''}`).join('\n\n');try{await navigator.clipboard.writeText(`打包明細\n已加入總重量：${p.weight.toFixed(3)} kg\n${list(p.included)}\n\n未加入剩餘總重量：${p.remainingWeight.toFixed(3)} kg\n${list(p.remaining)}`);document.getElementById('purchasePackingMessage').textContent='已複製明細';}catch(e){document.getElementById('purchasePackingMessage').textContent=jiwuErrorText(e,'system');}}
 function purchaseNumericOrderNumber(value){const text=String(value||'').trim().normalize('NFKC');if(/^MANUAL-/i.test(text))return text;if(/^\d+(?:\s*-\s*\d+)+$/.test(text))return text.replace(/\s/g,'');const suffix=text.match(/-\s*(\d+)\s*$/);return suffix?suffix[1]:text;}
 function purchaseOrderNumberLabel(order){const original=String(order.mailOriginalNumber||'').trim();if(original)return original;const sources=[...new Set((order.mailOriginalNumbers||(/^MAIL_[a-f0-9]+$/i.test(order.number)?order.originalNumbers:[])||[]).map(value=>String(value||'').trim()).filter(Boolean))];return sources.length?sources.join(' / '):purchaseNumericOrderNumber(order.number);}
 function purchaseOrderSite(url){

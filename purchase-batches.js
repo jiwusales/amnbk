@@ -9,7 +9,7 @@ function purchaseBatchPayload(orders){return orders.map(o=>({number:o.number,exp
 function purchaseBatchBlocked(orders){return purchaseBatchBusy||orders.some(purchaseSplitBlocked);}
 async function purchaseSaveBatch(payload,button,successMessage='打包批次已儲存'){
  if(purchaseBatchBusy)return;purchaseBatchBusy=true;if(button)button.disabled=true;
- try{await api('purchaseBatch',payload);closeDialog();await purchaseLoad();purchaseEditToast(successMessage);}
+ try{await api('purchaseBatch',payload);closeDialog();await purchaseLoad(true);purchaseEditToast(successMessage);}
  catch(error){purchaseEditToast(error.message,true);}
  finally{purchaseBatchBusy=false;if(button?.isConnected)button.disabled=false;}
 }
@@ -26,8 +26,8 @@ async function purchaseCancelBatch(button){
 }
 purchaseConfirmPacking=async function(){
  const plan=purchasePackingCurrent;if(!plan?.included.length)return;
- const orders=plan.included.map(x=>purchaseOrders.find(o=>o.number===x.number));
- if(orders.some(o=>!o||o.status!=='集運中')||purchaseBatchBlocked(orders)){purchaseEditToast('訂單正在同步或狀態已變更，請稍後重新開啟打包明細');return;}
+ const orders=purchasePackingSelectedOrders(plan.included);
+ if(!orders||orders.some(o=>!o||o.status!=='集運中')||purchaseBatchBlocked(orders)){purchaseEditToast('訂單正在同步或狀態已變更，請稍後重新開啟打包明細');return;}
  if(purchaseRegion!=='cn'){
   if(!confirm(`確定將 ${orders.length} 筆訂單移至點貨區？`))return;
   purchaseQueuePackingOrders(orders);purchaseKeepPending();purchasePackingCurrent=null;closeDialog();renderPurchase();void purchaseDrainEdits();return;
