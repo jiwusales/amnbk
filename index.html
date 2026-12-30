@@ -2527,6 +2527,42 @@ window.jiwuMountLaunchRobot=mount;
 <button id="btn-ship" onclick="tab('ship',this)">出貨</button>
 </div>
 <div id="app" class="page"></div>
+<script id="jiwu-launch-early-return">
+// iOS may recreate the entire home-screen document on closing a supplier
+// page. Restore the already-visible, inert snapshot as soon as its host is
+// parsed, before the large admin scripts and authenticated network read.
+// Never use it as data or an authorization grant.
+(function(){
+ try{
+  const q=new URL(location.href).searchParams;
+  if(q.has('jiwuTab')||q.has('jiwuRefreshTab')||q.has('jiwuRobot')||sessionStorage.getItem('jiwu_safari_order_import_v1')||location.hash)return;
+  const token=localStorage.getItem('jiwu_supabase_test_admin_auth_token_trusted')||sessionStorage.getItem('jiwu_supabase_test_admin_auth_token')||'';
+  if(!token)return;
+  let h=2166136261;for(const c of token)h=Math.imul(h^c.charCodeAt(0),16777619);
+  const tag=String(token.length)+':'+(h>>>0).toString(16);
+  const tab=sessionStorage.getItem('jiwu_supabase_test_current_tab'),openId=sessionStorage.getItem('jiwu_supabase_test_launch_open_group');
+  const standalone=navigator.standalone===true||matchMedia('(display-mode: standalone)').matches;
+  if(tab&&tab!=='launch')return;
+  const key='jiwu_launch_supplier_return_v2';
+  const saved=JSON.parse(sessionStorage.getItem(key)||(standalone?localStorage.getItem(key):null)||'null');
+  if(!saved?.id||(!openId&&!standalone)||(openId&&openId!==saved.id)||saved.authTag!==tag||!Number.isFinite(saved.at)||Date.now()-saved.at>600000||saved.at>Date.now()+60000||!['最新開團','已收單','尚未上架'].includes(saved.status)||typeof saved.preview!=='string'||!saved.preview||saved.preview.length>650000)return;
+  const app=document.getElementById('app'),shell=document.getElementById('protectedShell');if(!app||!shell)return;
+  shell.inert=true;
+  document.body.dataset.page='launch';
+  document.body.classList.add('isAuthenticated');
+  app.innerHTML=saved.preview;
+  for(const child of app.children)child.inert=true;
+  const host=document.querySelector('.topActions');
+  if(host&&typeof saved.topPreview==='string'&&saved.topPreview.length<10000){host.querySelector('.launchMobileActions')?.remove();host.insertAdjacentHTML('afterbegin',saved.topPreview);}
+  const back=document.getElementById('launchHeaderBack');if(back)back.hidden=false;
+  document.querySelectorAll('.nav button').forEach(el=>el.classList.toggle('active',el.id==='btn-launch'));
+  const scroll=()=>{if(!window.jiwuEarlySupplierPreview)return;const root=document.scrollingElement;if(root){root.scrollTop=Number(saved.top)||0;root.scrollLeft=Number(saved.left)||0;}app.scrollTop=Number(saved.appTop)||0;app.scrollLeft=Number(saved.appLeft)||0;};
+  window.jiwuEarlySupplierPreview=true;
+  scroll();requestAnimationFrame(scroll);
+ }catch(_){}
+})();
+</script>
+
 <style>
 /* 訂購使用獨立捲動區，內容高度限制在頂列與底部導覽之間。 */
 body[data-page="purchase"] #app.page{
@@ -2809,7 +2845,13 @@ function launchProductImageURL(item){
 // Keep the open group intact on return from supplier links, including iOS
 // standalone windows whose click/pointer events are not always delivered.
 // The hold is view-specific. Manual refresh or explicit navigation releases it.
-let launchSupplierReturnView=null;
+let launchSupplierReturnView=null,launchSupplierPrefetched=null,launchSupplierPreAuthView=window.jiwuEarlySupplierPreview===true;
+// This tag only correlates a prior frozen local view with the same stored
+// token; it is not authentication and never permits any write.
+function launchSupplierSessionTag(token){
+ let h=2166136261;for(const c of String(token||'')){h=Math.imul(h^c.charCodeAt(0),16777619);}
+ return token?String(token.length)+':'+(h>>>0).toString(16):'';
+}
 const LAUNCH_SUPPLIER_RETURN_KEY='jiwu_launch_supplier_return_v2';
 const LAUNCH_SUPPLIER_RETURN_AGE=2*60*60*1000;
 function launchSupplierViewKey(){
@@ -2845,10 +2887,13 @@ function launchRememberSupplierView(){
  launchSupplierReturnView=view;
  try{
   const scroll=launchOrderScrollState(),app=document.getElementById('app');
-  const saved={id:launchCurrent.id,status:launchCurrent.status,panel:launchPanelIndex,canvas:launchCanvasEditing,at:Date.now(),top:scroll.pageTop,left:scroll.pageLeft,appTop:scroll.appTop,appLeft:scroll.appLeft,mode:scroll.mode,scrollTop:scroll.scrollTop,scrollLeft:scroll.scrollLeft};
+  const saved={id:launchCurrent.id,status:launchCurrent.status,panel:launchPanelIndex,canvas:launchCanvasEditing,at:Date.now(),authTag:launchSupplierSessionTag(authToken),top:scroll.pageTop,left:scroll.pageLeft,appTop:scroll.appTop,appLeft:scroll.appLeft,mode:scroll.mode,scrollTop:scroll.scrollTop,scrollLeft:scroll.scrollLeft};
   // Save only already-settled views. A pending edit is not authoritative.
   if(!launchHasUnsentChanges()&&!launchBusy&&!launchPendingSaves&&(matchMedia('(max-width: 850px)').matches||launchStandaloneSupplierReturn())){
    saved.preview=launchSupplierPreviewHTML(app);
+   const actions=document.querySelector('.topActions .launchMobileActions');
+   if(actions){const copy=actions.cloneNode(true);copy.querySelectorAll('*').forEach(n=>{for(const a of [...n.attributes])if(/^on/i.test(a.name)||a.name==='autofocus')n.removeAttribute(a.name);});copy.inert=true;saved.topPreview=copy.outerHTML;}
+
   }
   const payload=JSON.stringify(saved);
   try{sessionStorage.setItem(LAUNCH_SUPPLIER_RETURN_KEY,payload);}catch(_){delete saved.preview;sessionStorage.setItem(LAUNCH_SUPPLIER_RETURN_KEY,JSON.stringify(saved));}
@@ -2872,9 +2917,43 @@ function launchShowSupplierPreview(saved){
  const app=document.getElementById('app');if(!app)return false;
  app.innerHTML=saved.preview;
  for(const child of app.children)child.inert=true;
+ if(saved.topPreview&&typeof saved.topPreview==='string'&&saved.topPreview.length<10000){
+  const host=document.querySelector('.topActions');if(host){host.querySelector('.launchMobileActions')?.remove();host.insertAdjacentHTML('afterbegin',saved.topPreview);const actions=host.querySelector('.launchMobileActions');if(actions)actions.inert=true;}
+ }
  const apply=()=>{if(!app.querySelector('[inert]')||document.body.dataset.page!=='launch')return;const root=document.scrollingElement;if(root){root.scrollTop=Number(saved.top)||0;root.scrollLeft=Number(saved.left)||0;}app.scrollTop=Number(saved.appTop)||0;app.scrollLeft=Number(saved.appLeft)||0;};
  apply();requestAnimationFrame(apply);
  return true;
+}
+function launchColdSupplierReturn(){
+ if(!authToken||appStarted||new URL(location.href).searchParams.has('jiwuRefreshTab')||new URL(location.href).searchParams.has('jiwuTab')||sessionStorage.getItem(PURCHASE_SAFARI_KEY))return null;
+ const currentTab=sessionStorage.getItem('jiwu_supabase_test_current_tab'),openId=sessionStorage.getItem(LAUNCH_OPEN_KEY);
+ if(currentTab&&currentTab!=='launch')return null;
+ const saved=launchPeekSupplierRestore(openId);
+ if(!saved||(!openId&&!launchStandaloneSupplierReturn())||Date.now()-saved.at>10*60*1000||saved.authTag!==launchSupplierSessionTag(authToken))return null;
+ return saved;
+}
+function launchPaintColdSupplierReturn(saved){
+ if(launchSupplierPreAuthView)return true;
+ if(!saved?.preview)return false;
+ document.body.dataset.page='launch';
+ document.querySelectorAll('.nav button').forEach(el=>el.classList.toggle('active',el.id==='btn-launch'));
+ launchSupplierPreAuthView=launchShowSupplierPreview(saved);
+ if(launchSupplierPreAuthView)document.querySelectorAll('.protectedShell').forEach(el=>el.inert=true);
+ else delete document.body.dataset.page;
+ return launchSupplierPreAuthView;
+}
+function launchFinishColdSupplierPreview(clear=false){
+ if(!launchSupplierPreAuthView)return;
+ launchSupplierPreAuthView=false;window.jiwuEarlySupplierPreview=false;
+ document.querySelectorAll('.protectedShell').forEach(el=>el.inert=false);
+ if(clear){
+  const app=document.getElementById('app');if(app)app.innerHTML='';
+  document.querySelector('.topActions .launchMobileActions')?.remove();
+  document.querySelectorAll('.nav button').forEach(el=>el.classList.remove('active'));
+ }
+ // Allow startApp/tab to perform normal navigation without interpreting the
+ // frozen preview as an already-started view or a user's manual refresh.
+ if(document.body.dataset.page==='launch')delete document.body.dataset.page;
 }
 function launchRestoreSupplierScroll(saved,groupId){
  if(!saved)return;
@@ -3763,7 +3842,9 @@ async function launchLoadGroup(id,ticket=++launchLoad){
  if(!launchShowSupplierPreview(savedReturn))document.getElementById('app').innerHTML='<div class="launchPage"><div class="loading">讀取資料庫最新商品內容中…</div><button class="btn light" onclick="launchBack()">返回清單</button></div>';
  const read=beginLaunchViewRead(ticket);let applied;
  try{
-  const detail=await api('launchGet',{id,status:launchStatus});
+  const prefetched=launchSupplierPrefetched;
+  launchSupplierPrefetched=null;
+  const detail=prefetched?.id===id&&prefetched.auth===authToken?prefetched.detail:await api('launchGet',{id,status:launchStatus});
   if(read.auth!==authToken||ticket!==launchLoad||document.body.dataset.page!=='launch')return;
   if(launchDirty||launchPendingSaves)throw new Error('背景儲存尚未完成，請稍候按重試');
   if(!detail.group)throw new Error('找不到此團，請返回清單重新載入');
@@ -23084,6 +23165,7 @@ function consumeBackendSwitch(){
 function startApp(initialTab){
 if(appStarted)return;
 appStarted=true;
+launchFinishColdSupplierPreview();
 document.body.classList.add('isAuthenticated');
 if(new URL(location.href).searchParams.get('jiwuRobot')==='1'&&window.jiwuMountLaunchRobot?.())return;
 detectSalesperson();
@@ -23104,6 +23186,8 @@ tab(tabName,document.getElementById('btn-'+tabName));
 backendSyncStart();void purchaseResumeSafariImport();
 }
 function showLogin(){
+launchFinishColdSupplierPreview(true);
+launchSupplierPrefetched=null;
 launchClearSupplierView();
 launchResetReferenceReads();launchOrderBadgeGroups.clear();
 if(typeof profitLock==='function')profitLock(false);
@@ -23133,6 +23217,7 @@ input.disabled=true;
 error.textContent='驗證中…';
 try{
 const result=await api('authLogin',{password:input.value,trusted:remember});
+launchClearSupplierView();
 authToken=result.token;
 if(remember){localStorage.setItem(AUTH_PERSISTENT_TOKEN_KEY,authToken);sessionStorage.removeItem(AUTH_TOKEN_KEY);}else{sessionStorage.setItem(AUTH_TOKEN_KEY,authToken);localStorage.removeItem(AUTH_PERSISTENT_TOKEN_KEY);}
 input.value='';
@@ -23148,6 +23233,31 @@ input.select();
 }finally{input.disabled=false;if(!appStarted&&input.isConnected)input.focus();}
 }
 async function restoreLogin(){
+const returning=launchColdSupplierReturn();
+if(!returning)launchFinishColdSupplierPreview(true);
+if(returning){
+ const token=authToken;
+ launchPaintColdSupplierReturn(returning);
+ try{
+  // launchGet is itself an authenticated request. Reuse the exact response
+  // as the editor's first authoritative read, instead of authCheck+launchGet.
+  const detail=await api('launchGet',{id:returning.id,status:returning.status});
+  if(token!==authToken||appStarted)return;
+  if(!detail?.group||detail.group.id!==returning.id)throw Error('開團資料已變更');
+  launchSupplierPrefetched={id:returning.id,auth:token,detail};
+  sessionStorage.setItem(LAUNCH_OPEN_KEY,returning.id);
+  sessionStorage.setItem(LAUNCH_STATUS_KEY,detail.group.status);
+  sessionStorage.setItem('jiwu_supabase_test_current_tab','launch');
+  launchStatus=detail.group.status;
+  startApp();
+  return;
+ }catch(_){
+  launchSupplierPrefetched=null;
+  if(token!==authToken||appStarted)return;
+  // Fall back to the existing session recovery, including its login error
+  // handling. The cached page remains inert during the validation.
+ }
+}
 if(window.jiwuRestoreStoreSession){
  await window.jiwuRestoreStoreSession();
  if(!authToken&&!appStarted)void warmAuth();
