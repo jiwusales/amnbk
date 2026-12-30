@@ -26380,7 +26380,7 @@ html body :is(.launchTile:has(.launchHandle:focus-visible),.launchProduct:has(.l
 #launchDialog .launchSelectionEditBar .selRow small{flex:1}
 #launchDialog .launchSelectionEditBar label{display:flex;align-items:center;gap:5px;margin:0;flex:1;min-width:145px;font-size:13px}
 #launchDialog .launchSelectionEditBar label span{white-space:nowrap}
-#launchDialog .launchSelectionEditBar :is(input[type=text]){height:32px;min-width:0;box-sizing:border-box;font-size:14px;padding:3px 7px;margin:0;color:#555}
+#launchDialog .launchSelectionEditBar :is(input[type=text],select){height:32px;min-width:0;box-sizing:border-box;font-size:14px;padding:3px 7px;margin:0;color:#555}
 #launchDialog .launchSelectionEditBar .btn{height:32px}
 #launchDialog .launchSelectionEditBar .selNameRow{display:flex;flex-wrap:nowrap;align-items:center;gap:7px 10px}
 #launchDialog .launchSelectionEditBar .selNameRow label{min-width:0}
@@ -26430,7 +26430,7 @@ function launchSelectionWire(session,grid){
    if(remembered)session.selected.delete(remembered.id);
    if(box.checked){
     const current=launchSelectionSameGroup(session)&&(session.toggleAll?itemsById.get(id):launchCurrent.items.find(row=>launchSelectionId(row)===id));
-    if(current)session.selected.set(id,{id,card,index,item:current,members,role:String(current.role??''),ipName:String(current.ipName??''),format:String(current.format??'')});
+    if(current)session.selected.set(id,{id,card,index,item:current,members,role:String(current.role??''),ipName:String(current.ipName??''),format:String(current.format??''),kind:String(current.kind??''),memberKinds:members.map(key=>String(itemsById.get(key)?.kind??''))});
     else box.checked=false;
    }
    card.classList.toggle('isNameEditSelected',box.checked);if(!session.toggleAll)launchSelectionNamePaint();
@@ -26477,29 +26477,52 @@ function launchSelectionNameToggle(){
  launchSelectionWire(session,grid);
  launchSelectionNamePaint();
 }
+function launchSelectionKindOptions(shared='',selected=''){
+ const kinds=[...new Set([...launchProductKinds,...launchCustomKinds(),...(launchCurrent?.items||[]).map(i=>i.kind)].map(launchCanonicalProductKind).filter(Boolean))];
+ if(selected&&!kinds.includes(selected))kinds.push(selected);
+ const ordered=['吊娃','娃'].filter(k=>kinds.includes(k)).concat(kinds.filter(k=>!['吊娃','娃'].includes(k)));
+ return '<option value="">'+esc(shared?shared+'（不修改）':'留空不修改')+'</option>'+ordered.map(k=>'<option value="'+esc(k)+'"'+(k===selected?' selected':'')+'>'+esc(k)+'</option>').join('')+'<option value="__jiwu_new_kind__">新增種類…</option>';
+}
 function launchSelectionNamePaint(){
  const m=selectionNameMode;if(!m||!launchSelectionSameGroup(m))return;
  const picks=[...m.selected.values()].sort((a,b)=>a.index-b.index);
  if(m.all){m.all.checked=picks.length===m.grid.querySelectorAll('.launchSelectionEditCheck').length;m.all.indeterminate=picks.length>0&&!m.all.checked;}
- const fields=[['name','商品名稱'],['role','角色'],...(launchIsMixedIpGroup(launchCurrent)?[['ipName','IP']]:[])];
+ const fields=[['name','商品名稱'],['role','角色'],...(!launchIsPrizeGroup()?[['kind','種類']]:[]),...(launchIsMixedIpGroup(launchCurrent)?[['ipName','IP']]:[])];
  const value=(item,key)=>String(item?.[key]??'');
  const before=picks.map(x=>Object.fromEntries(fields.map(([k])=>[k,value(x.item,k)])));
  const labels=Object.fromEntries(fields);
  m.bar.innerHTML='<div class="selRow"><strong>已選 '+picks.length+' 張</strong><small>'+(picks.length?'留空的欄位不修改。':'勾選要編輯的商品。')+'</small></div>'+
  (picks.length?'<div class="selRow selNameRow"><div class="selFieldRows">'+fields.map(([key,label])=>{
   const vals=before.map(x=>x[key]),shared=vals.length&&vals.every(v=>v===vals[0])?vals[0]:'';
+  if(key==='kind')return '<label><span>種類</span><select aria-label="種類" data-selection-field="kind" data-kind-value="">'+launchSelectionKindOptions(shared)+'</select></label>';
   return '<label><span>'+esc(label)+'</span><input type="text" '+(key==='name'?'data-name-single ':'')+'data-selection-field="'+key+'" maxlength="'+(key==='ipName'?100:500)+'" placeholder="'+esc(shared||'留空不修改')+'"></label>';
  }).join('')+'</div><button type="button" class="btn" data-selection-apply disabled><span>套用</span></button><button type="button" class="btn light" data-selection-clear>取消選取</button></div><div class="selEdits" aria-live="polite" hidden></div>':'');
  if(!picks.length)return;
- const patch=()=>Object.fromEntries([...m.bar.querySelectorAll('[data-selection-field]')].map(el=>[el.dataset.selectionField,el.value.trim()]).filter(([,v])=>v!==''));
+ const patch=()=>Object.fromEntries([...m.bar.querySelectorAll('[data-selection-field]')].map(el=>[el.dataset.selectionField,el.value.trim()]).filter(([,v])=>v!==''&&v!=='__jiwu_new_kind__'));
  const edits=m.bar.querySelector('.selEdits'),apply=m.bar.querySelector('[data-selection-apply]');
  const update=()=>{
-  const proposed=patch(),changes=before.flatMap((old,i)=>Object.entries(proposed).filter(([k,v])=>old[k]!==v).map(([k,v])=>[labels[k],old[k],v,picks[i].item.role]));
+  const proposed=patch(),changes=before.flatMap((old,i)=>Object.entries(proposed).filter(([k,v])=>k==='kind'?picks[i].memberKinds.some(kind=>kind!==v):old[k]!==v).map(([k,v])=>[labels[k],old[k],v,picks[i].item.role]));
   apply.disabled=!changes.length;
   edits.replaceChildren(...changes.map(([label,x,y,role])=>{const t=document.createElement('span');t.textContent=label+'：'+(x||'未填')+' → '+y+(role?'（'+role+'）':'');return t;}));
   edits.hidden=!changes.length;
  };
  m.bar.querySelectorAll('input').forEach(x=>x.oninput=update);
+ const kindSelect=m.bar.querySelector('[data-selection-field="kind"]');
+ if(kindSelect){
+  const shared=before.every(v=>v.kind===before[0].kind)?before[0].kind:'';
+  kindSelect.onchange=()=>{
+   let v=kindSelect.value;
+   if(v==='__jiwu_new_kind__'){
+    launchChooseKind(kindSelect);v=kindSelect.value;
+   }
+   kindSelect.innerHTML=launchSelectionKindOptions(shared,v);kindSelect.dataset.kindValue=v;update();
+  };
+  launchReadProductKinds().then(data=>{
+   if(!kindSelect.isConnected||selectionNameMode!==m)return;
+   launchProductKinds=Array.isArray(data.kinds)?data.kinds:launchProductKinds;
+   kindSelect.innerHTML=launchSelectionKindOptions(shared,kindSelect.value);
+  }).catch(()=>{});
+ }
  m.bar.querySelector('[data-selection-clear]').onclick=()=>{
   if(selectionNameMode!==m||!launchSelectionSameGroup(m))return;
   const grid=m.dialog.querySelector('.launchCatalogGrid');if(!grid)return;
@@ -26520,12 +26543,12 @@ function launchSelectionNamePaint(){
   for(const [i,x] of picks.entries()){
    const current=byId.get(x.id),members=entries.get(x.id);
    if(!current||!members||members.join('\0')!==x.members.join('\0')||
-      value(current,'name')!==before[i].name||value(current,'role')!==x.role||value(current,'ipName')!==x.ipName||value(current,'format')!==x.format)
+      value(current,'name')!==before[i].name||value(current,'role')!==x.role||value(current,'ipName')!==x.ipName||value(current,'format')!==x.format||value(current,'kind')!==x.kind||(Object.hasOwn(changes,'kind')&&members.some((id,j)=>value(byId.get(id),'kind')!==x.memberKinds[j])))
     return fail('已選商品的資料或款式剛變更，請取消勾選後重新選取。');
    for(const [k,v] of Object.entries(changes)){
-    if(before[i][k]===v)continue;
+    if(k!=='kind'&&before[i][k]===v)continue;
     for(const id of members){
-     const variant=byId.get(id);if(!variant||value(variant,k)!==before[i][k])continue;
+     const variant=byId.get(id);if(!variant||(k==='kind'?value(variant,k)===v:value(variant,k)!==before[i][k]))continue;
      const target=targets.get(variant)||{};
      if(Object.hasOwn(target,k)&&target[k]!==v)return fail('選到同一張商品卡，請重新選取。');
      target[k]=v;targets.set(variant,target);
@@ -26534,7 +26557,23 @@ function launchSelectionNamePaint(){
    resolved.push([x,current,members]);
   }
   if(!targets.size)return;
-  launchPushUndo();for(const [item,values] of targets)Object.assign(item,values);
+  launchPushUndo();for(const [item,values] of targets){
+   Object.assign(item,values);
+   if(Object.hasOwn(values,'kind')&&values.kind!=='抽抽')launchClearDrawDesignation(item);
+  }
+  if([...targets.values()].some(values=>Object.hasOwn(values,'kind'))){
+   const selectedIds=new Set(picks.flatMap(x=>x.members)),top=m.dialog.scrollTop,left=m.dialog.scrollLeft;
+   launchMark();launchRenderEditor();
+   launchSelectionUnbind(m);m.selected.clear();grid.outerHTML=launchDraftRows();
+   const fresh=m.dialog.querySelector('.launchCatalogGrid');if(!fresh)return;
+   launchSelectionWire(m,fresh);
+   m.toggleAll=true;
+   for(const card of fresh.querySelectorAll('.launchCatalogCard')){
+    const box=card.querySelector('.launchSelectionEditCheck');
+    if(box&&selectedIds.has(card.dataset.launchProductId)){box.checked=true;box.dispatchEvent(new Event('change'));}
+   }
+   m.toggleAll=false;launchSelectionNamePaint();m.dialog.scrollTop=top;m.dialog.scrollLeft=left;return;
+  }
   const cards=new Map([...grid.querySelectorAll('.launchCatalogCard')].map(node=>[node.dataset.launchProductId,node]));
   for(const [x,current,members] of resolved){
    x.item=current;x.role=value(current,'role');x.ipName=value(current,'ipName');
@@ -26579,7 +26618,7 @@ function launchSelectionNamePaint(){
 .launchCanvasMixedIp,.launchThumbMixedIp{display:block;font-size:.80em;font-weight:600;color:inherit;line-height:1.15;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;flex:none}
 .launchProduct .launchCanvasMixedIp{margin-top:.2em}.launchProduct .launchCanvasMixedIp+h3{margin-top:0!important}
 #launchDialog .launchSelectionEditBar .selFieldRows{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:6px 10px;flex:1;min-width:0}
-#launchDialog .launchSelectionEditBar .selFieldRows label{min-width:0}
+#launchDialog .launchSelectionEditBar .selFieldRows label{min-width:0}#launchDialog .launchSelectionEditBar .selFieldRows select{width:100%;flex:1;min-width:0;border:1px solid #ccc;border-radius:10px;background:white}
 @media(max-width:600px){#launchDialog .launchSelectionEditBar .selNameRow{flex-wrap:wrap}#launchDialog .launchSelectionEditBar .selFieldRows{flex-basis:100%;grid-template-columns:1fr}}
 </style>
 </body>
