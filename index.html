@@ -19202,7 +19202,7 @@ async function findInventoryBarcodeMatches(...values){
  return (await readInventoryBarcodeState(values)).matches;
 }
 let inventoryBarcodeReaderPromise=null;
-function inventoryBarcodeReader(){
+function inventoryBarcodeReader(tryHarder=false){
  if(!inventoryBarcodeReaderPromise){
   inventoryBarcodeReaderPromise=new Promise((resolve,reject)=>{
    const script=document.createElement('script');
@@ -19218,8 +19218,33 @@ function inventoryBarcodeReader(){
    document.head.appendChild(script);
   }).catch(error=>{inventoryBarcodeReaderPromise=null;throw error;});
  }
- return inventoryBarcodeReaderPromise.then(Reader=>new Reader());
+ return inventoryBarcodeReaderPromise.then(Reader=>new Reader(tryHarder?new Map([[3,true]]):undefined));
 }
+async function jiwuDecodeBarcodePhoto(file,createReader){
+ const linear=new Set([1,2,3,4,6,7,8,12,13,14,15,16]);
+ const valid=result=>result&&linear.has(result.getBarcodeFormat())&&String(result.getText()||'').trim();
+ const src=URL.createObjectURL(file),img=new Image();
+ try{
+  img.src=src;await img.decode();
+  if(!img.naturalWidth||!img.naturalHeight)return null;
+  const reader=await createReader(true),canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true});
+  const regions=[[0,0,1,1],[.1,.2,.8,.6],[.2,.1,.6,.8],[0,0,1,.55],[0,.45,1,.55],[0,0,.55,1],[.45,0,.55,1],[.25,.25,.5,.5]];
+  for(const [rx,ry,rw,rh] of regions){
+   const sx=img.naturalWidth*rx,sy=img.naturalHeight*ry,sw=img.naturalWidth*rw,sh=img.naturalHeight*rh;
+   const factor=Math.min(1,2400/Math.max(sw,sh)),w=Math.max(1,Math.round(sw*factor)),h=Math.max(1,Math.round(sh*factor));
+   for(const angle of [0,90]){
+    canvas.width=angle?h:w;canvas.height=angle?w:h;
+    ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.save();
+    if(angle){ctx.translate(h,0);ctx.rotate(Math.PI/2);}
+    ctx.drawImage(img,sx,sy,sw,sh,0,0,w,h);ctx.restore();
+    try{const result=reader.decodeFromCanvas(canvas);if(valid(result))return result;}catch{}
+   }
+   await new Promise(resolve=>setTimeout(resolve,0));
+  }
+  return null;
+ }finally{URL.revokeObjectURL(src);}
+}
+
 function inventoryScanProductHtml(product){
  const image=product.image?window.jiwuImageURL?.(product.image)??product.image:'';
  const thumbnail=image?`<img loading="lazy" src="${esc(image)}" alt="" onerror="this.remove()">`:'';
@@ -19449,7 +19474,23 @@ function openInventoryScanDialog(){
  const form=dialog.querySelector('form'),fieldset=form.querySelector('fieldset'),status=form.querySelector('[role=status]');
  const input=form.elements.barcode,photo=form.elements.photo,video=form.querySelector('video');
  const cameraButton=form.querySelector('[data-inventory-scan-camera]');
- cameraButton.hidden=!navigator.mediaDevices?.getUserMedia;
+ // HTTP on iPhone cannot open a camera stream; its secure top-level scanner returns only the barcode.
+ const secureScanOrigin='https://jiwu-catalog-admin.jiwusales.workers.dev';
+ let secureScan=null,secureNonce='';
+ const receiveSecureScan=event=>{
+  if(!dialog.open||event.origin!==secureScanOrigin||event.source!==secureScan||event.data?.type!=='jiwu-inventory-barcode'||event.data?.nonce!==secureNonce)return;
+  const code=inventoryBarcodeText(event.data.code);if(!code)return;
+  secureNonce='';try{secureScan.postMessage({type:'jiwu-inventory-barcode-ack'},secureScanOrigin);}catch{}
+  secureScan=null;void lookup(code);
+ };
+ window.addEventListener('message',receiveSecureScan);
+ function openSecureScan(){
+  const random=new Uint32Array(4);crypto.getRandomValues(random);secureNonce=Array.from(random,x=>x.toString(16).padStart(8,'0')).join('');
+  const target=new URL('/barcode-scan.html',secureScanOrigin);target.hash=new URLSearchParams({origin:location.origin,nonce:secureNonce}).toString();
+  secureScan=window.open(target.href,'_blank');
+  status.textContent=secureScan?'掃碼完成會自動回填本機入庫':'請允許開啟掃碼視窗，或用拍照掃碼';
+ }
+ cameraButton.hidden=false;
  let camera=null;
  function focusCapabilities(track){
   try{return track?.getCapabilities?.()||{};}catch{return {};}
@@ -19469,7 +19510,7 @@ function openInventoryScanDialog(){
   if(!track||session.focusing||camera!==session||!dialog.open)return false;
   session.focusing=true;
   try{
-   if(modes.includes('single-shot'))return await applyCameraFocus(track,'single-shot',point);
+   
    if(modes.includes('manual')&&modes.includes('continuous')&&Number.isFinite(track.getSettings?.().focusDistance)){
     if(tapped)await applyCameraFocus(track,'continuous',point);
     await new Promise(resolve=>setTimeout(resolve,650));
@@ -19479,7 +19520,8 @@ function openInventoryScanDialog(){
    }
    // When the browser exposes only continuous autofocus, don't restart it
    // unless the user explicitly taps a supported point.
-   if(tapped&&modes.includes('continuous')&&point)return await applyCameraFocus(track,'continuous',point);
+   if(modes.includes('single-shot'))return await applyCameraFocus(track,'single-shot',point);
+  if(tapped&&modes.includes('continuous')&&point)return await applyCameraFocus(track,'continuous',point);
    return false;
   }finally{session.focusing=false;}
  }
@@ -19627,9 +19669,10 @@ function openInventoryScanDialog(){
  });
  form.addEventListener('submit',event=>{event.preventDefault();void lookup(input.value);});
  form.querySelector('[data-inventory-scan-close]').onclick=()=>dialog.close();
- dialog.addEventListener('close',()=>{stopCamera();dialog.remove();},{once:true});
+ dialog.addEventListener('close',()=>{stopCamera();window.removeEventListener('message',receiveSecureScan);try{secureScan?.close();}catch{}secureScan=null;secureNonce='';dialog.remove();},{once:true});
  cameraButton.onclick=async()=>{
   dialog.inventoryScanLastReceipt=null;
+  if(!navigator.mediaDevices?.getUserMedia){openSecureScan();return;}
   const session={};camera=session;cameraButton.disabled=true;status.textContent='正在開啟相機…';
   try{
    const reader=await inventoryBarcodeReader();
@@ -19655,15 +19698,13 @@ function openInventoryScanDialog(){
  photo.onchange=async()=>{
   const file=photo.files[0];photo.value='';if(!file||fieldset.disabled)return;
   stopCamera();fieldset.disabled=true;status.textContent='辨識條碼中…';
-  const url=URL.createObjectURL(file);let code='';
+  let code='';
   try{
-   const reader=await inventoryBarcodeReader();
-   if(!dialog.open)return;
-   const result=await reader.decodeFromImageUrl(url).catch(()=>null);
+   const result=await jiwuDecodeBarcodePhoto(file,inventoryBarcodeReader).catch(()=>null);
    if(result)code=result.getText();
    else if(dialog.open)status.textContent='照片未辨識到條碼，請對準後重拍或輸入條碼';
   }catch(error){if(dialog.open)status.textContent=error.message;}
-  finally{URL.revokeObjectURL(url);fieldset.disabled=false;}
+  finally{fieldset.disabled=false;}
   if(code)void lookup(code);
  };
  document.body.append(dialog);dialog.showModal();

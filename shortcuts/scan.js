@@ -31,7 +31,7 @@
     if(!track||token.focusing||session!==token||busy||unloading)return false;
     token.focusing=true;
     try{
-      if(modes.includes('single-shot'))return await applyFocus(track,'single-shot',point);
+      
       if(modes.includes('manual')&&modes.includes('continuous')&&Number.isFinite(track.getSettings?.().focusDistance)){
         if(tapped)await applyFocus(track,'continuous',point);
         await new Promise(resolve=>setTimeout(resolve,650));
@@ -39,7 +39,8 @@
         const distance=track.getSettings?.().focusDistance;
         if(Number.isFinite(distance))return await applyFocus(track,'manual',null,distance);
       }
-      if(tapped&&modes.includes('continuous')&&point)return await applyFocus(track,'continuous',point);
+      if(modes.includes('single-shot'))return await applyFocus(track,'single-shot',point);
+  if(tapped&&modes.includes('continuous')&&point)return await applyFocus(track,'continuous',point);
       return false;
     }finally{token.focusing=false;}
   }
@@ -51,11 +52,36 @@
       (d.deviceId === active || /back|rear|environment|後置|後鏡|背面|背部|后置|超廣角|超广角|ultra.?wide/i.test(d.label)) &&
       !/front|selfie|前置|前鏡|前摄|前攝/i.test(d.label));
   }
-  function reader() {
+  async function jiwuDecodeBarcodePhoto(file,createReader){
+   const linear=new Set([1,2,3,4,6,7,8,12,13,14,15,16]);
+   const valid=result=>result&&linear.has(result.getBarcodeFormat())&&String(result.getText()||'').trim();
+   const src=URL.createObjectURL(file),img=new Image();
+   try{
+    img.src=src;await img.decode();
+    if(!img.naturalWidth||!img.naturalHeight)return null;
+    const reader=await createReader(true),canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true});
+    const regions=[[0,0,1,1],[.1,.2,.8,.6],[.2,.1,.6,.8],[0,0,1,.55],[0,.45,1,.55],[0,0,.55,1],[.45,0,.55,1],[.25,.25,.5,.5]];
+    for(const [rx,ry,rw,rh] of regions){
+     const sx=img.naturalWidth*rx,sy=img.naturalHeight*ry,sw=img.naturalWidth*rw,sh=img.naturalHeight*rh;
+     const factor=Math.min(1,2400/Math.max(sw,sh)),w=Math.max(1,Math.round(sw*factor)),h=Math.max(1,Math.round(sh*factor));
+     for(const angle of [0,90]){
+      canvas.width=angle?h:w;canvas.height=angle?w:h;
+      ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.save();
+      if(angle){ctx.translate(h,0);ctx.rotate(Math.PI/2);}
+      ctx.drawImage(img,sx,sy,sw,sh,0,0,w,h);ctx.restore();
+      try{const result=reader.decodeFromCanvas(canvas);if(valid(result))return result;}catch{}
+     }
+     await new Promise(resolve=>setTimeout(resolve,0));
+    }
+    return null;
+   }finally{URL.revokeObjectURL(src);}
+  }
+  
+  function reader(tryHarder=false) {
     // Use the 1D reader only, never the generic multi-format QR decoder.
     const Reader = window.ZXingBrowser?.BrowserMultiFormatOneDReader;
     if (!Reader) throw Error('條碼辨識載入失敗，請重新整理');
-    return new Reader();
+    return new Reader(tryHarder?new Map([[3,true]]):undefined);
   }
   async function add(result) {
     if (busy || unloading) return;
@@ -143,10 +169,9 @@
     const selected = file.files[0]; file.value = '';
     if (!selected || busy || unloading) return;
     stopCamera(); busy = true; buttons(false); message('辨識條碼中…');
-    const url = URL.createObjectURL(selected);
     let found;
-    try { found = await reader().decodeFromImageUrl(url); } catch {}
-    finally { URL.revokeObjectURL(url); busy = false; }
+    try { found = await jiwuDecodeBarcodePhoto(selected,reader); } catch {}
+    finally { busy = false; }
     if (unloading) return;
     if (found) { await add(found); if (!busy && start.hidden) buttons(true); }
     else { message('未掃到商品條碼，請重新掃描。', 'error'); buttons(true); }
