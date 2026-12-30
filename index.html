@@ -14072,16 +14072,33 @@ const jiwuNameSegmenter=typeof Intl.Segmenter==='function'?new Intl.Segmenter('z
 function jiwuNameChars(text){
  return jiwuNameSegmenter?Array.from(jiwuNameSegmenter.segment(text),part=>part.segment):Array.from(text);
 }
+// Two half-width characters occupy one Chinese-character slot.
+function jiwuNameUnits(c){return /^[\x21-\x7e]$/u.test(c)?1:2;}
+function jiwuNameWidth(chars){return chars.reduce((n,c)=>n+jiwuNameUnits(c),0);}
+// The line budget is logical; wide Latin glyphs still need room when rendered.
+function jiwuNameFitEm(c){
+ if(c===' ')return .4;
+ if(jiwuNameUnits(c)===2)return 1;
+ if(/[MW@%]/.test(c))return 1;
+ if(/[A-Zmw&]/.test(c))return .8;
+ return .62;
+}
 function jiwuCardNameLines(text){
- const lines=[],limit=8;
+ const lines=[],limit=16;
  let line='',used=0;
  for(const word of String(text??'').trim().split(/\s+/u)){
-  const chars=jiwuNameChars(word);
-  if(line&&used+chars.length>limit){lines.push(line);line='';used=0;}
-  let start=0;
-  for(;start+limit<chars.length;start+=limit)lines.push(chars.slice(start,start+limit).join(''));
-  line+=(line?' ':'')+chars.slice(start).join('');
-  used+=chars.length-start;
+  if(!word)continue;
+  const chars=jiwuNameChars(word),wordWidth=jiwuNameWidth(chars);
+  // Keep the previous word-boundary rule, including the existing space behavior.
+  if(line&&used+wordWidth>limit){lines.push(line);line='';used=0;}
+  let part='',partWidth=0;
+  for(const c of chars){
+   const units=jiwuNameUnits(c);
+   if(partWidth+units>limit){lines.push(part);part='';partWidth=0;}
+   part+=c;partWidth+=units;
+  }
+  line+=(line?' ':'')+part;
+  used+=partWidth;
  }
  if(line)lines.push(line);
  return lines;
@@ -25430,7 +25447,7 @@ function launchDirectPriceKey(event,index,input){
 function launchCardNameHtml(name){
  const lines=jiwuCardNameLines(name);
  return lines.map(line=>{
-  const em=jiwuNameChars(line).reduce((width,c)=>width+(c===' '?0.4:1),0);
+  const em=jiwuNameChars(line).reduce((width,c)=>width+jiwuNameFitEm(c),0);
   return '<span style="--name-fit:'+(98/em).toFixed(2)+'cqw">'+esc(line)+'</span>';
  }).join('<br>');
 }
