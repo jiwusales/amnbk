@@ -12556,6 +12556,10 @@ function launchMunyuImageProductPage(item,value){
  }catch{return '';}
 }
 function launchURLImportDisplayImageURL(url){return window.jiwuImageURL?window.jiwuImageURL(url):url;}
+// 熊熊的新團不再抓取已知防盜來源的商品圖；保留商品頁網址。
+function launchRobotSkipProtectedImage(item,value,session){
+ return !!session?.newGroup&&!!launchMunyuImageProductPage(item,value);
+}
 function launchURLImportOfficialMunyuImage(item,value){
  return ['munyu-variant','card'].includes(item.confidence)&&!!launchMunyuImageProductPage(item,value);
 }
@@ -12573,7 +12577,7 @@ function launchRenderURLImportThumbnail(item,index,session){
  const url=launchURLImportPreviewImage(item,session),thumbnail=launchURLImportPreviewDataUrl(item,url,session);
  return url
   ?`<span class="launchURLThumb"><img src="${thumbnail?esc(thumbnail):launchImage(url)}" alt="" loading="lazy" decoding="async" data-url-import-image="${esc(url)}"${thumbnail?' data-url-import-preview="thumbnail"':''} data-url-import-item-key="${esc(launchURLImportItemKey(item))}" onerror="launchURLImportImageFailed(${index},this,${esc(JSON.stringify(url))})"></span>`
-  :`<span class="launchURLThumb">${launchURLImportImagePlaceholder(item)}</span>`;
+  :`<span class="launchURLThumb">${session?.newGroup?'待補圖':launchURLImportImagePlaceholder(item)}</span>`;
 }
 function launchProbeURLImportImage(url,timeout=6000,thumbnail=''){
  return new Promise(resolve=>{
@@ -12603,6 +12607,9 @@ async function launchValidateURLImportImages(data,session,onProgress=()=>{},isAc
  const provided=data.munyuPreviewImages,thumbnails=new Map(),verifiedThumbnails=new Map(),direct=new Set(),valid=new Map();
  const pending=new Set();
  for(const [item,images] of candidates)for(const url of images){
+  if(launchRobotSkipProtectedImage(item,url,session)){
+   (session.unavailableMunyuPreviewImages??=new Set()).add(url);continue;
+  }
   if(checked(item,url))continue;
   pending.add(url);
   if(session&&launchURLImportOfficialMunyuImage(item,url)){
@@ -12980,9 +12987,9 @@ function launchRobotStageContent(session){
 }
 function launchRobotStageRow(item,session){
  const state=launchRobotStageData(session),urls=state.sourceImages.get(item)?.urls||launchRobotImageURLs(item),rows=urls.map(url=>state.photos.get(url)),basis=state.priceBasis.get(item);
- const n=rows.filter(r=>r?.success).length,fail=rows.filter(r=>r?.failed&&!r?.success).length,pending=urls.length-n-fail,review=rows.filter(r=>r?.reviewPending).length,hosting=rows.filter(r=>r?.needsHosting&&!r?.verifiedReplacementURL).length;
+ const n=rows.filter(r=>r?.success).length,skipped=rows.filter(r=>r?.skipProtected).length,fail=rows.filter(r=>r?.failed&&!r?.success&&!r?.skipProtected).length,pending=urls.length-n-fail-skipped,review=rows.filter(r=>r?.reviewPending).length,hosting=rows.filter(r=>r?.needsHosting&&!r?.verifiedReplacementURL).length;
  const key=launchURLImportItemKey(item);
- return `<span class="launchRobotStageMeta" data-robot-photo-key="${esc(key)}">${urls.length?`${n}/${urls.length} 圖可預覽${fail?' · '+fail+' 張保留原圖待修':''}${pending?' · '+pending+' 張待處理':''}${review?' · '+review+' 張 SAMPLE／原圖待確認':''}${hosting?' · '+hosting+' 張需驗證圖床':''}`:'無官方商品圖，待補'}${basis?'<small class="launchRobotPendingPrice">'+esc(basis)+'</small>':''}</span>`;
+ return `<span class="launchRobotStageMeta" data-robot-photo-key="${esc(key)}">${urls.length?`${n}/${urls.length} 圖可預覽${skipped?' · '+skipped+' 張防盜圖留空':''}${fail?' · '+fail+' 張原圖待確認':''}${pending?' · '+pending+' 張待處理':''}${review?' · '+review+' 張 SAMPLE／原圖待確認':''}${hosting?' · '+hosting+' 張需驗證圖床':''}`:'無官方商品圖，待補'}${basis?'<small class="launchRobotPendingPrice">'+esc(basis)+'</small>':''}</span>`;
 }
 function launchRobotImageURLs(item){
  const raw=[...(item.images||[]),...(item.apparelOptions?.variants||[]).flatMap(v=>[v.image,...(Array.isArray(v.images)?v.images:[])])];
@@ -13190,6 +13197,9 @@ async function launchRobotStageProducts(session){
  for(const url of todo){
   if(!active())break;
   const owners=products.filter(item=>s.sourceImages.get(item)?.urls.includes(url));
+  if(owners.some(item=>launchRobotSkipProtectedImage(item,url,session))){
+   s.photos.set(url,{originalURL:url,failed:true,blocked:true,skipProtected:true,reason:'防盜圖留空，請自行補圖'});setStatus();continue;
+  }
   const unstable=owners.some(item=>s.sourceImages.get(item)?.failed.has(url)||session.unavailableMunyuPreviewImages?.has(url)||(()=>{try{return new URL(item.url).hostname==='munyugurumi.jp';}catch{return false;}})());
   const directAnique=owners.length>0&&owners.every(item=>item.confidence==='anique-product')&&!unstable;
   if(directAnique){s.photos.set(url,{originalURL:url,success:true,wasTransparent:true,originalPreserved:true,displayVerified:true});setStatus();continue;}
@@ -13277,17 +13287,20 @@ function launchRobotSaveBackup(record){
 }
 function launchRobotApprovedProduct(session,source,copy,originalImages){
  const assets=session.robotApprovedAssets;if(!assets)return null;
- const replace=value=>assets.photos.get(launchProductImageToolSource(value))||value;
+ const replace=value=>{
+  const key=launchProductImageToolSource(value);
+  return assets.photos.get(key)||(assets.missingURLs?.has(key)?'':value);
+ };
  const retained=launchRobotStageData(session).sourceImages.get(source)?.images;
- const item={...copy,images:[...new Set((retained?.length?retained:originalImages).map(replace))]};
+ const item={...copy,images:[...new Set((retained?.length?retained:originalImages).map(replace).filter(Boolean))]};
  const sourceUrls=launchRobotStageData(session).sourceImages.get(source)?.urls||launchRobotImageURLs(source);
- const pending=sourceUrls.filter(u=>launchRobotStageData(session).photos.get(u)?.reviewPending).map(replace);if(pending.length)item.imageReviewPending=[...new Set(pending)];
- const missing=sourceUrls.filter(u=>assets.missingURLs?.has(u)&&!assets.photos.has(u)).map(replace);
+ const pending=sourceUrls.filter(u=>launchRobotStageData(session).photos.get(u)?.reviewPending).map(replace).filter(Boolean);if(pending.length)item.imageReviewPending=[...new Set(pending)];
+ const missing=sourceUrls.filter(u=>assets.missingURLs?.has(u)&&!assets.photos.has(u));
  if(assets.missingItems?.has(source)&&!item.images.length)missing.push('待補圖');
  if(missing.length)item.imageMissingSources=[...new Set(missing)];
  if(Object.hasOwn(item,'image'))item.image=item.images[0]||'';
  if(item.apparelOptions?.variants){
-  item.apparelOptions={...item.apparelOptions,variants:item.apparelOptions.variants.map(row=>({...row,...(row.image?{image:replace(row.image)}:{}),...(Array.isArray(row.images)?{images:row.images.map(replace)}:{})}))};
+  item.apparelOptions={...item.apparelOptions,variants:item.apparelOptions.variants.map(row=>({...row,...(row.image?{image:replace(row.image)}:{}),...(Array.isArray(row.images)?{images:row.images.map(replace).filter(Boolean)}:{})}))};
  }
  return item;
 }
