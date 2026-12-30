@@ -8,7 +8,6 @@
   function stopCamera() {
     const old = session; session = null;
     if (old) {
-      clearTimeout(old.focusTimer);
       try { old.controls?.stop(); } catch {}
       old.stream?.getTracks().forEach(track => track.stop());
     }
@@ -16,16 +15,33 @@
   }
   function buttons(visible) { start.hidden = photo.hidden = !visible; start.disabled = photo.disabled = busy; lens.hidden = true; }
   function capabilities(track) { try { return track?.getCapabilities?.() || {}; } catch { return {}; } }
-  async function applyFocus(track, mode, point) {
-    const base = track.getConstraints?.() || {};
-    const advanced = (base.advanced || []).map(({focusMode, pointsOfInterest, ...rest}) => rest);
-    const settings = {focusMode:mode};
-    if(point) settings.pointsOfInterest = [point];
-    try { await track.applyConstraints({...base, advanced:[...advanced, settings]}); }
-    catch(error) {
-      if(!point) throw error;
-      await track.applyConstraints({...base, advanced:[...advanced, {focusMode:mode}]});
-    }
+  async function applyFocus(track,mode,point,distance) {
+    if(!track?.applyConstraints)return false;
+    const base=track.getConstraints?.()||{};
+    const advanced=(base.advanced||[]).map(({focusMode,focusDistance,pointsOfInterest,...rest})=>rest);
+    const settings={focusMode:mode};
+    if(point)settings.pointsOfInterest=[point];
+    if(Number.isFinite(distance))settings.focusDistance=distance;
+    try{await track.applyConstraints({...base,advanced:[...advanced,settings]});}
+    catch(error){if(!point)throw error;delete settings.pointsOfInterest;await track.applyConstraints({...base,advanced:[...advanced,settings]});}
+    return true;
+  }
+  async function steadyFocus(token,point=null,tapped=false) {
+    const track=token?.stream?.getVideoTracks()[0],modes=capabilities(track).focusMode||[];
+    if(!track||token.focusing||session!==token||busy||unloading)return false;
+    token.focusing=true;
+    try{
+      if(modes.includes('single-shot'))return await applyFocus(track,'single-shot',point);
+      if(modes.includes('manual')&&modes.includes('continuous')&&Number.isFinite(track.getSettings?.().focusDistance)){
+        if(tapped)await applyFocus(track,'continuous',point);
+        await new Promise(resolve=>setTimeout(resolve,650));
+        if(session!==token||busy||unloading)return false;
+        const distance=track.getSettings?.().focusDistance;
+        if(Number.isFinite(distance))return await applyFocus(track,'manual',null,distance);
+      }
+      if(tapped&&modes.includes('continuous')&&point)return await applyFocus(track,'continuous',point);
+      return false;
+    }finally{token.focusing=false;}
   }
   async function rearLenses(track) {
     const all = await navigator.mediaDevices.enumerateDevices?.() || [];
@@ -83,9 +99,6 @@
       if (session !== token || unloading) { stream.getTracks().forEach(t=>t.stop()); return; }
       token.stream = stream; box.hidden = false; photo.hidden = false; photo.disabled = false; message('條碼離鏡頭約 15–25 公分，可點畫面對焦');
       const track = stream.getVideoTracks()[0];
-      try {
-        if (capabilities(track).focusMode?.includes('continuous')) await applyFocus(track,'continuous');
-      } catch {}
       if(session !== token || unloading) return;
       // Enumerate after permission has been granted. Multiple rear lenses are optional.
       void rearLenses(track).then(devices => {
@@ -97,34 +110,24 @@
         token.controls = activeControls;
         void add(result);
       });
-      if (session === token) token.controls = controls; else controls.stop();
+      if(session===token){token.controls=controls;void steadyFocus(token).catch(()=>{});}else controls.stop();
     } catch (err) {
       if (session !== token) return;
       stopCamera(); message(err.name === 'NotAllowedError' ? '請允許相機，或改用拍照掃碼' : '無法開啟相機，可重新掃描或拍照掃碼', 'error'); buttons(true);
     }
   }
-  video.addEventListener('click', async event => {
-    const token = session, track = token?.stream?.getVideoTracks()[0];
-    if (!track || token.focusing || busy) return;
-    const modes = capabilities(track).focusMode || [];
-    const single = modes.includes('single-shot'), continuous = modes.includes('continuous');
-    if (!single && !continuous) { message('這個鏡頭由手機自動對焦，請稍微拉遠；也可以切換鏡頭或拍照掃碼'); return; }
-    let point;
-    if(navigator.mediaDevices.getSupportedConstraints?.().pointsOfInterest && video.videoWidth && video.videoHeight) {
-      const r = video.getBoundingClientRect(), scale = Math.max(r.width/video.videoWidth,r.height/video.videoHeight);
-      const w = video.videoWidth*scale, h = video.videoHeight*scale;
-      if(w && h) point = {x:Math.max(0,Math.min(1,(event.clientX-r.left+(w-r.width)/2)/w)),y:Math.max(0,Math.min(1,(event.clientY-r.top+(h-r.height)/2)/h))};
+  video.addEventListener('click', async event=>{
+    const token=session,track=token?.stream?.getVideoTracks()[0];
+    if(!track||token.focusing||busy)return;
+    let point=null;
+    if(navigator.mediaDevices.getSupportedConstraints?.().pointsOfInterest&&video.videoWidth&&video.videoHeight){
+      const r=video.getBoundingClientRect(),scale=Math.min(r.width/video.videoWidth,r.height/video.videoHeight),w=video.videoWidth*scale,h=video.videoHeight*scale;
+      if(w&&h){const x=(event.clientX-r.left-(r.width-w)/2)/w,y=(event.clientY-r.top-(r.height-h)/2)/h;if(x>=0&&x<=1&&y>=0&&y<=1)point={x,y};}
     }
-    clearTimeout(token.focusTimer); token.focusing = true;
-    try {
-      await applyFocus(track,single?'single-shot':'continuous',point);
-      if (session !== token) return;
-      message('已要求相機對焦，保持條碼穩定');
-      if (single && continuous) token.focusTimer = setTimeout(()=>{
-        if(session===token) void applyFocus(track,'continuous',point).catch(()=>{});
-      },1400);
-    } catch { if(session===token) message('請稍微拉遠，或切換鏡頭／拍照掃碼'); }
-    finally { token.focusing = false; }
+    try{
+      const focused=await steadyFocus(token,point,true);
+      if(session===token)message(focused?'已點按對焦，保持條碼穩定':'這個鏡頭由手機自動對焦，請稍微拉遠或切換鏡頭');
+    }catch{if(session===token)message('請稍微拉遠，或切換鏡頭／拍照掃碼');}
   });
   lens.onclick = () => {
     const token = session, devices = token?.lenses || [];
