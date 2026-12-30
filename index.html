@@ -15851,8 +15851,8 @@ function purchaseWarmRmbCard(index){
  const order=purchaseOrders[index];if(order&&purchaseOrderRegion(order)==='cn')void purchaseWarmRmbDates([order]);
 }
 function purchaseWarmRmbTracking(button){
- const tracking=button.closest('[data-purchase-tracking]').dataset.purchaseTracking;
- void purchaseWarmRmbDates(purchaseTrackingEditRefs(tracking));
+ const card=button.closest('[data-purchase-tracking]'),tracking=card.dataset.purchaseTracking;
+ void purchaseWarmRmbDates(purchaseTrackingEditRefs(tracking,card));
 }
 async function purchaseCopyCardValue(index,type){
  const order=purchaseOrders[index];if(!order)return;
@@ -15882,16 +15882,21 @@ function purchaseOrderCardChannel(channel){
  return ['nagano官網','nagono官網','ナガノマーケット'].includes(name)?'nagano官網':channel;
 }
 function purchaseManagedTrackingKey(order){
- if(purchaseView!=='manage'||purchaseRegion!=='cn'||purchaseOrderRegion(order)!=='cn'||order.status==='砍單')return '';
+ if(!['manage','packed'].includes(purchaseView)||purchaseRegion!=='cn'||purchaseOrderRegion(order)!=='cn'||order.status==='砍單')return '';
+ if(purchaseView==='packed'&&!['集運中','已打包'].includes(order.status))return '';
  const tracking=String(order.tracking??'').normalize('NFKC').replace(/\s+/g,'').toUpperCase();
  return /^[A-Z\d][A-Z\d-]{5,}$/.test(tracking)&&/\d/.test(tracking)?tracking:'';
 }
+function purchaseTrackingScopeKey(order){
+ const tracking=purchaseManagedTrackingKey(order);
+ return tracking?JSON.stringify([tracking,purchaseView==='packed'?purchasePackingDate(order):'']):'';
+}
 function purchaseManagedShipmentOrders(orders){
- if(purchaseView!=='manage'||purchaseRegion!=='cn')return orders;
- const matching=new Set(orders.map(purchaseManagedTrackingKey).filter(Boolean));
+ if(!['manage','packed'].includes(purchaseView)||purchaseRegion!=='cn')return orders;
+ const matching=new Set(orders.map(purchaseTrackingScopeKey).filter(Boolean));
  if(!matching.size)return orders;
  const seen=new Set(orders.map(o=>o.number));
- const related=purchaseOrders.filter(order=>!seen.has(order.number)&&matching.has(purchaseManagedTrackingKey(order)));
+ const related=purchaseOrders.filter(order=>!seen.has(order.number)&&matching.has(purchaseTrackingScopeKey(order)));
  return [...orders,...related];
 }
 function purchaseTrackingCardGroups(orders){
@@ -15899,8 +15904,9 @@ function purchaseTrackingCardGroups(orders){
  for(const order of orders){
   const tracking=purchaseManagedTrackingKey(order);
   if(!tracking){rows.push({orders:[order]});continue;}
-  if(!byTracking.has(tracking)){const row={tracking,orders:[]};rows.push(row);byTracking.set(tracking,row);}
-  byTracking.get(tracking).orders.push(order);
+  const key=purchaseTrackingScopeKey(order);
+  if(!byTracking.has(key)){const row={tracking,orders:[]};rows.push(row);byTracking.set(key,row);}
+  byTracking.get(key).orders.push(order);
  }
  return rows;
 }
@@ -15991,9 +15997,9 @@ function purchaseTrackingQueueFx(tracking,orders,amount){
  if(!amount.missing?.length)return;
  setTimeout(async()=>{
   await Promise.all(amount.missing.map(purchaseTrackingReadFx));
-  const card=[...document.querySelectorAll('.purchaseTrackingCard')].find(x=>x.dataset.purchaseTracking===tracking);
+  const card=[...document.querySelectorAll('.purchaseTrackingCard')].find(x=>x.dataset.purchaseTracking===tracking&&x.dataset.purchaseOrderNumbers===purchaseTrackingCardScope(orders));
   if(!card)return;
-  const current=purchaseOrders.filter(o=>purchaseManagedTrackingKey(o)===tracking);
+  const current=purchaseTrackingEditRefs(tracking,card);
   if(current.length<2)return;
   const fresh=purchaseTrackingDisplayAmount(current),value=purchaseTrackingAmountText(fresh);
   const text=card.querySelector('.purchaseOrderAmount'),copy=card.querySelector('[data-amount]');
@@ -16005,20 +16011,25 @@ function purchaseTrackingCurrentStatus(orders){
  const stages=purchaseStatuses.filter(s=>s[0]!=='砍單'),present=new Set(orders.map(purchaseDisplayStatus));
  return stages.filter(status=>present.has(status[0])).at(-1)||stages[0];
 }
-function purchaseTrackingEditRefs(tracking){
- return purchaseOrders.filter(o=>purchaseManagedTrackingKey(o)===tracking);
+function purchaseTrackingCardScope(orders){return JSON.stringify(orders.map(o=>String(o.number)).sort());}
+function purchaseTrackingEditRefs(tracking,card=null){
+ if(!card)return purchaseView==='manage'?purchaseOrders.filter(o=>purchaseManagedTrackingKey(o)===tracking):[];
+ let numbers;try{numbers=JSON.parse(card.dataset.purchaseOrderNumbers||'[]');}catch{return [];}
+ const scope=card.dataset.purchaseTrackingScope;
+ const matched=purchaseOrders.filter(o=>purchaseManagedTrackingKey(o)===tracking&&purchaseTrackingScopeKey(o)===scope&&numbers.includes(String(o.number)));
+ return matched.length===numbers.length?matched:[];
 }
 function purchaseOpenTrackingStatus(event,button){
- event.stopPropagation();const tracking=button.closest('[data-purchase-tracking]').dataset.purchaseTracking,orders=purchaseTrackingEditRefs(tracking);
+ event.stopPropagation();const card=button.closest('[data-purchase-tracking]'),tracking=card.dataset.purchaseTracking,orders=purchaseTrackingEditRefs(tracking,card);
  if(orders.length<2)return;
  if(orders.some(purchaseSplitBlocked)){purchaseEditToast('包裹有訂單正在同步，請稍候');return;}
- const same=purchaseStatusMenu?.dataset.tracking===tracking;purchaseCloseStatus();if(same)return;
+ const same=purchaseStatusMenu?.dataset.trackingScope===card.dataset.purchaseTrackingScope;purchaseCloseStatus();if(same)return;
  const current=purchaseTrackingCurrentStatus(orders)[0],menu=document.createElement('div');
- menu.className='purchaseStatusMenu';menu.dataset.tracking=tracking;menu.setAttribute('role','group');menu.setAttribute('aria-label','選擇整包狀態');
+ menu.className='purchaseStatusMenu';menu.dataset.tracking=tracking;menu.dataset.trackingScope=card.dataset.purchaseTrackingScope;menu.setAttribute('role','group');menu.setAttribute('aria-label','選擇整包狀態');
  menu.innerHTML=purchaseStatuses.filter(s=>s[0]!=='砍單').map(([status,mark,color])=>`<button type="button" data-status="${status}" style="background:${color}" title="${status}" aria-label="${status}" aria-pressed="${status===current}">${mark}</button>`).join('');
  menu.addEventListener('click',e=>{
   const choice=e.target.closest('button[data-status]');if(!choice)return;
-  const currentOrders=purchaseTrackingEditRefs(tracking);
+  const currentOrders=purchaseTrackingEditRefs(tracking,card);
   if(currentOrders.length<2||currentOrders.some(purchaseSplitBlocked)){purchaseCloseStatus();purchaseEditToast('包裹已更新或正在同步');return;}
   currentOrders.forEach(o=>purchaseQueueEdit(o,{status:choice.dataset.status},true));purchaseCloseStatus();purchaseTrackingSaveQueued();
  });
@@ -16035,7 +16046,7 @@ function purchaseTrackingCardHTML(row){
  const notes=[...new Set(orders.map(o=>purchaseVisibleNote(o.note)).filter(Boolean))];
  const meta=[`出貨單號：${tracking}`,weights.length===1?`重量：${weights[0]} kg`:'',...notes.map(note=>`備註：${note}`)].filter(Boolean).join(' ｜ ');
  const refs=orders.map(o=>purchaseOrders.indexOf(o)).filter(i=>i>=0);
- return `<article class="purchaseOrderCard purchaseTrackingCard" data-purchase-tracking="${esc(tracking)}"><header>${badges}<button type="button" class="purchaseQuickCopy" title="複製出貨單號" aria-label="複製出貨單號" onclick="purchaseCopyTrackingValue(this,'tracking')">單</button><button type="button" class="purchaseQuickCopy" title="複製人民幣金額" aria-label="複製人民幣金額" data-amount="${esc(amounts)}" onpointerenter="purchaseWarmRmbTracking(this)" onfocus="purchaseWarmRmbTracking(this)" onclick="purchaseCopyTrackingValue(this,'amount')">$</button><strong>${esc(channels)}</strong><button type="button" class="purchaseEditButton" title="編輯合併包裹" aria-label="編輯合併包裹（${orders.length} 筆）" data-refs="${refs.join(',')}" onclick="purchaseTrackingDetails(this)">＋</button></header><div class="purchaseCardSummary"><span class="purchaseOrderAmount" title="${esc(amount.title)}">${esc(amounts)}</span></div><div class="purchaseOrderContents">${purchaseTrackingCardContents(orders).map(item=>`<div class="purchaseOrderContent"><div class="purchaseOrderContentHeading"><strong>${esc(item.name)}</strong><span>× ${item.quantity}</span></div></div>`).join('')}</div><footer class="purchaseOrderFooter">${esc(meta)}</footer></article>`;
+ return `<article class="purchaseOrderCard purchaseTrackingCard" data-purchase-tracking="${esc(tracking)}" data-purchase-order-numbers="${esc(purchaseTrackingCardScope(orders))}" data-purchase-tracking-scope="${esc(purchaseTrackingScopeKey(orders[0]))}"><header>${badges}<button type="button" class="purchaseQuickCopy" title="複製出貨單號" aria-label="複製出貨單號" onclick="purchaseCopyTrackingValue(this,'tracking')">單</button><button type="button" class="purchaseQuickCopy" title="複製人民幣金額" aria-label="複製人民幣金額" data-amount="${esc(amounts)}" onpointerenter="purchaseWarmRmbTracking(this)" onfocus="purchaseWarmRmbTracking(this)" onclick="purchaseCopyTrackingValue(this,'amount')">$</button><strong>${esc(channels)}</strong><button type="button" class="purchaseEditButton" title="編輯合併包裹" aria-label="編輯合併包裹（${orders.length} 筆）" data-refs="${refs.join(',')}" onclick="purchaseTrackingDetails(this)">＋</button></header><div class="purchaseCardSummary"><span class="purchaseOrderAmount" title="${esc(amount.title)}">${esc(amounts)}</span></div><div class="purchaseOrderContents">${purchaseTrackingCardContents(orders).map(item=>`<div class="purchaseOrderContent"><div class="purchaseOrderContentHeading"><strong>${esc(item.name)}</strong><span>× ${item.quantity}</span></div></div>`).join('')}</div><footer class="purchaseOrderFooter">${esc(meta)}</footer></article>`;
 }
 function purchaseTrackingEditSignature(order){
  return JSON.stringify([order.tracking,order.weight,order.status,order.payCurrency,order.date,order.channel,order.groupName,order.note,order.items.map(i=>[i.name,i.role,i.code,i.group,i.size,i.format,i.quantity,i.total])]);
@@ -16070,7 +16081,7 @@ function purchaseTrackingAddLine(button){
  box.lastElementChild.querySelector('.purchaseEditName').focus();
 }
 function purchaseTrackingDetails(button){
- const tracking=button.closest('[data-purchase-tracking]').dataset.purchaseTracking,orders=purchaseTrackingEditRefs(tracking);
+ const card=button.closest('[data-purchase-tracking]'),tracking=card.dataset.purchaseTracking,orders=purchaseTrackingEditRefs(tracking,card);
  if(orders.length<2){purchaseEditToast('包裹資料已更新，請重新開啟');return;}
  closeDialog();document.body.insertAdjacentHTML('beforeend',purchaseTrackingEditMarkup(tracking,orders));
  const dialog=document.getElementById('appDialog'),form=dialog.querySelector('[data-purchase-tracking-edit]');
@@ -16179,8 +16190,8 @@ function purchaseSubmitTrackingEdit(event){
  closeDialog();purchaseTrackingSaveQueued();
 }
 async function purchaseCopyTrackingValue(button,type){
- const tracking=button.closest('[data-purchase-tracking]').dataset.purchaseTracking;
- if(type==='amount'){const orders=purchaseTrackingEditRefs(tracking);if(orders.some(o=>purchaseOrderCurrency(o)==='TWD'))return purchaseCopyRmb(orders);}
+ const card=button.closest('[data-purchase-tracking]'),tracking=card.dataset.purchaseTracking;
+ if(type==='amount'){const orders=purchaseTrackingEditRefs(tracking,card);if(!orders.length){purchaseEditToast('包裹資料已更新，請重新開啟');return;}if(orders.some(o=>purchaseOrderCurrency(o)==='TWD'))return purchaseCopyRmb(orders);}
  const value=type==='tracking'?tracking:button.dataset.amount;
  return purchaseCopyOrderText(value,type);
 }
