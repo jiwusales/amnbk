@@ -5668,7 +5668,7 @@ function launchEditFooter(){
  const current=launchFooterText(launchCurrent);
  launchDialog(`<form onsubmit="event.preventDefault();launchCurrent.footer=this.elements.footer.value.trim();launchMark();document.getElementById('launchDialog').close();launchRenderEditor()"><h2>修改底部文字</h2><label>文字<input name="footer" value="${esc(current)}" autofocus></label><div class="launchTools"><button class="btn light" type="button" onclick="document.getElementById('launchDialog').close()">取消</button><button class="btn" type="submit">套用</button></div></form>`);
 }
-function launchBack(){if(launchBusy)return;if(!launchIsPrizeGroup()&&launchCurrent?.status==='最新開團'&&launchCanvasEditing){launchClearSupplierView();launchCanvasEditing=false;launchRenderEditor();return;}if(launchHasUnsentChanges()&&!confirm('尚未儲存，要放棄變更嗎？'))return;launchClearSupplierView();sessionStorage.removeItem(LAUNCH_OPEN_KEY);launchMessage='';renderLaunch();}
+function launchBack(){if(launchBusy)return;if(window.jiwuCatalogImagePending?.(launchCurrent)?.length){launchCompletionToast('請先等候圖片上傳完成，或取消失敗的圖片。',true);return;}if(!launchIsPrizeGroup()&&launchCurrent?.status==='最新開團'&&launchCanvasEditing){launchClearSupplierView();launchCanvasEditing=false;launchRenderEditor();return;}if(launchHasUnsentChanges()&&!confirm('尚未儲存，要放棄變更嗎？'))return;launchClearSupplierView();sessionStorage.removeItem(LAUNCH_OPEN_KEY);launchMessage='';renderLaunch();}
 async function launchPersist(){await launchAutoDomesticShipping();launchNormalizeGroupURLs(launchCurrent);if(!launchCurrent.name.trim())throw new Error('請輸入團名');launchNotice('儲存中…');const d=await launchPost('launchSave',{group:launchCurrent,baseGroup:readBackendSnapshot('launchGroup_'+launchCurrent.id)});launchCurrent=launchPreserveEmptyPanels(d.group);saveBackendSnapshot('launchGroup_'+launchCurrent.id,d.group);launchClearListCache();sessionStorage.setItem(LAUNCH_OPEN_KEY,launchCurrent.id);sessionStorage.setItem(LAUNCH_STATUS_KEY,launchCurrent.status);launchDirty=false;launchNotice('已儲存到「'+launchStatusLabel(launchCurrent.status)+'」');}
 function launchMergeProductMasterValues(target,baseline,actual){
  if(!target||!actual)return target;
@@ -6413,6 +6413,7 @@ function launchMissingImageSources(item,prior){
  return [...new Set(pending.filter(u=>urls.includes(u)))];
 }
 function launchMove(status){
+ if(window.jiwuCatalogImagePending?.(launchCurrent)?.length){launchCompletionToast('圖片尚未完成上傳，請先等候。',true);return;}
  if(status==='最新開團'&&launchCurrent?.status==='尚未上架'){
   const missing=launchCurrent.items.filter(p=>launchMissingImageSources(p).length);
   if(missing.length){launchCompletionToast('還有 '+missing.length+' 項商品待補圖，請補圖後再上架。',true);return;}
@@ -13947,6 +13948,12 @@ function launchToggleProductStock(index,button){
  }if(result.availabilityMonitor)item.availabilityMonitor=result.availabilityMonitor;if(result.availabilitySummary){group.availabilitySummary=result.availabilitySummary;const listed=launchGroups.find(entry=>entry.id===group.id);if(listed)listed.availabilitySummary=result.availabilitySummary;launchSaveListCache(group.status,launchGroups);}launchRefreshAvailabilityControls(launchAvailabilityKey(group,item));}).catch(error=>{item.availabilityMonitor=previousMonitor;launchRefreshAvailabilityControls(launchAvailabilityKey(group,item));item.stockOut=previous;item.stockQuantity=previousQuantity;button.classList.toggle('isShortage',previous);button.textContent='缺貨';if(input)input.value=previousQuantity;alert(error.message);}).finally(()=>{button.disabled=false;});
 }
 function launchAllSave(){
+ const group=launchCurrent,pending=window.jiwuCatalogImagePending?.(group)||[];
+ if(pending.length){
+  if(pending.some(j=>j.state==='error')){launchCompletionToast('有圖片上傳失敗，請在商品卡重試或取消。',true);return;}
+  launchCompletionToast('背景圖片上傳完成後自動儲存');
+  Promise.all(pending.map(j=>j.promise)).then(()=>{if(launchCurrent?.id===group.id)launchAllSave();});return;
+ }
  const dialog=document.getElementById('launchDialog');
  const adName=dialog?.querySelector('[name="adName"]');if(adName)launchSetGroupText('adName',adName.value);
  const cover=dialog?.querySelector('[name="coverUrl"]');
@@ -17264,6 +17271,7 @@ if(name==='profit'&&!profitToken){openProfitPage();return;}
 if(document.body.dataset.page===name){
 void refreshCurrentMobileTab(name,el);return;
 }
+if(document.body.dataset.page==='launch'&&window.jiwuCatalogImagePending?.(launchCurrent)?.length){launchCompletionToast('圖片正在背景上傳，請先等候完成。',true);return;}
 if(document.body.dataset.page==='launch'&&(launchBusy||(launchHasUnsentChanges()&&!confirm('尚未儲存，要放棄變更並離開嗎？'))))return;
 if(document.body.dataset.page==='launch'){launchClearSupplierView();launchDirty=false;launchLoad++;}
 backendTabNavigation++;
@@ -22975,7 +22983,7 @@ function backendSyncCanApply(page,manual=false){
  if(page==='inventory'&&(inventoryLoadPromise||inventoryProductSaves.size||inventoryOrderSaving||inventoryOrderGesture||inventoryStatusCheckingRows.size||inventoryComposing))return false;
  if(page==='ship'&&(shipPendingWrites||shipLoadPromise))return false;
  if(page==='store'&&(storeSalesPromise||cartPendingWrites||cartUnsaved||cartOperationBusy))return false;
- if(page==='launch'&&(launchBusy||document.getElementById('launchMergeDialog')||(launchHasUnsentChanges()&&(manual||!launchCanMergeRemote()))||launchPendingSaves||launchWorkDirty||document.querySelector('.launchDragging')))return false;
+ if(page==='launch'&&(window.jiwuCatalogImagePending?.(launchCurrent)?.length||launchBusy||document.getElementById('launchMergeDialog')||(launchHasUnsentChanges()&&(manual||!launchCanMergeRemote()))||launchPendingSaves||launchWorkDirty||document.querySelector('.launchDragging')))return false;
  return backendSyncPages.includes(page);
 }
 function backendSyncScrollSnapshot(){
@@ -24441,10 +24449,70 @@ function launchCatalogControls(item,index,editIndex,hidden=false,size=''){
  const stockAction=perSize?`data-launch-size-stock aria-label="${size} 缺貨" aria-pressed="${out}"${launchCatalogSizeWrites.has(launchCatalogSizeWriteKey(launchCurrent,item))?' disabled':''} onclick="launchToggleProductSizeStock(${index},this)"`:`onclick="launchToggleProductStock(${index},this)"`;
  return `<div class="launchCatalogVariantControls" data-launch-catalog-variant="${index}"${hidden?' hidden':''}>${launchCatalogQuantities(item,index)}<div class="inventoryLinks">${launchKindSelect(item,index)}<button class="inventoryChannelButton" type="button" onclick="launchProductDialog(${editIndex})">編輯</button><button class="inventoryChannelButton launchStockToggle ${out?'isShortage':''}" type="button" ${launchIsPrizeGroup()?`aria-pressed="${!!out}"`:""} ${stockAction}>缺貨</button>${launchPauseButton(item,index)}${launchCatalogOtherChannel(item,index)}</div></div>`;
 }
+// Product-card paste: local preview immediately; original file uploads in a
+// serialized background queue. A blob URL never enters product data.
+const launchCatalogImageJobs=new Map();
+let launchCatalogImageQueue=Promise.resolve();
+const launchCatalogImageKey=(groupId,itemId)=>JSON.stringify([groupId,itemId]);
+function launchCatalogImagePending(group=launchCurrent){return [...launchCatalogImageJobs.values()].filter(j=>j.groupId===group?.id);}
+window.jiwuCatalogImagePending=launchCatalogImagePending;
+function launchCatalogImagePaint(job){
+ if(launchCurrent?.id!==job.groupId)return;
+ const index=launchCurrent.items.findIndex(i=>i.id===job.itemId);if(index<0)return;
+ for(const card of document.querySelectorAll('.launchCatalogCard[data-launch-product-id]')){
+  if(card.dataset.launchProductId===job.itemId)launchCatalogPaintVariantImage(card,index);
+ }
+}
+function launchCatalogImageCurrent(job){
+ const group=launchCurrent,item=group?.id===job.groupId&&group.status===job.status?group.items.find(x=>x.id===job.itemId):null;
+ return item&&JSON.stringify(item.images||[])===job.before?item:null;
+}
+function launchCatalogInstallImage(item,url){
+ const missing=new Set(launchMissingImageSources(item));
+ item.images=[url,...(item.images||[]).filter(v=>v&&v!==url&&!missing.has(v))];
+}
+function launchCatalogImageQueueJob(job){
+ job.state='queued';job.error='';launchCatalogImagePaint(job);
+ const task=async()=>{
+  if(!launchCatalogImageCurrent(job))throw Error('商品圖片已變更，請重新確認。');
+  job.state='uploading';launchCatalogImagePaint(job);
+  const data=await launchFileData(job.file,10*1024*1024),ext=({'image/png':'png','image/jpeg':'jpg','image/webp':'webp'})[job.file.type];
+  const photo=new Image();photo.src=data;await photo.decode();
+  let urls;
+  for(let attempt=0;attempt<12;attempt++){
+   try{urls=await launchGitHubImages([data],{stamps:[job.stamp]});break;}
+   catch(error){if(!/正在上傳，請稍候/.test(String(error.message))||attempt===11)throw error;await new Promise(r=>setTimeout(r,1000));}
+  }
+  if(urls?.length!==1||!launchCutoutGitHubURL(urls[0],ext))throw Error('圖床未確認圖片網址。');
+  const item=launchCatalogImageCurrent(job);if(!item)throw Error('圖片已上傳，但商品資料已變更，未覆蓋。');
+  launchPushUndo();launchCatalogInstallImage(item,urls[0]);launchMark();
+  launchCatalogImageJobs.delete(job.key);job.state='done';
+  launchCatalogImagePaint(job);URL.revokeObjectURL(job.preview);
+  if(job.saveNow)void launchSaveClick({skipAutoShipping:true,actionLabel:'儲存圖片',successMessage:'圖片已儲存',preserveScroll:true,render:false});
+  else jiwuImagePasteMessage('圖片已上傳：'+job.name);
+  return true;
+ };
+ job.promise=launchCatalogImageQueue.then(task).catch(error=>{
+  job.state='error';job.error=String(error.message||error);launchCatalogImagePaint(job);
+  jiwuImagePasteMessage(job.name+'：'+job.error+'（原圖保留，可重試）',true);return false;
+ });
+ launchCatalogImageQueue=job.promise.catch(()=>{});return job.promise;
+}
+function launchCatalogRetryImage(groupId,itemId){
+ const job=launchCatalogImageJobs.get(launchCatalogImageKey(groupId,itemId));if(job?.state==='error')launchCatalogImageQueueJob(job);
+}
+function launchCatalogDiscardImage(groupId,itemId){
+ const job=launchCatalogImageJobs.get(launchCatalogImageKey(groupId,itemId));
+ if(job?.state!=='error')return;
+ launchCatalogImageJobs.delete(job.key);launchCatalogImagePaint(job);URL.revokeObjectURL(job.preview);
+}
+window.addEventListener('beforeunload',event=>{if(launchCatalogImageJobs.size){event.preventDefault();event.returnValue='';}});
 function launchCatalogAddImage(event,index){
  const opener=event.currentTarget,owner=opener.closest('#launchDialog');
  const group=launchCurrent,item=group?.items[index];
  if(!owner?.open||!item||launchBusy)return;
+ if(launchCatalogImageJobs.has(launchCatalogImageKey(group.id,item.id))){event.preventDefault();jiwuImagePasteMessage('這張圖片已排入背景上傳');return;}
+ const before=JSON.stringify(item.images||[]);
  event.preventDefault();
  const card=opener.closest('.launchCatalogCard');
  const saveSeparately=!owner.querySelector('[onclick="launchAllSave()"]')?.getClientRects().length;
@@ -24453,18 +24521,42 @@ function launchCatalogAddImage(event,index){
  dialog.setAttribute('aria-label','貼上圖片網址');
  dialog.innerHTML=`<form><h2>貼上圖片網址</h2><p class="launchHelp">${esc(launchDisplayName(item))}</p><label>圖片網址<input name="url" inputmode="url" placeholder="貼圖片或網址" required autofocus></label><div class="dialogActions"><button class="btn light" type="button">取消</button><button class="btn" type="submit">${saveSeparately?'儲存圖片':'套用'}</button></div></form>`;
  const form=dialog.querySelector('form'),input=form.elements.url;
+ let staged=null;
+ const preview=document.createElement('div');preview.style.cssText='margin:8px 0;display:none;text-align:center';
+ input.closest('label').after(preview);
+ const clearStaged=()=>{if(staged)URL.revokeObjectURL(staged.preview);staged=null;preview.style.display='none';preview.replaceChildren();input.required=true;input.placeholder='貼圖片或網址';};
  form.querySelector('[type="button"]').addEventListener('click',()=>dialog.close());
- input.addEventListener('input',()=>input.setCustomValidity(''));
+ input.addEventListener('input',()=>{clearStaged();input.setCustomValidity('');});
+ // Own this paste event so the generic URL-field uploader doesn't block the modal.
+ input.addEventListener('paste',event=>{
+  const files=jiwuImagePasteFiles(event.clipboardData);if(!files.length)return;
+  event.preventDefault();event.stopPropagation();
+  const file=files[0];
+  if(files.length!==1||!['image/png','image/jpeg','image/webp'].includes(file.type)||!file.size||file.size>10*1024*1024){jiwuImagePasteMessage('一次貼一張 10 MB 以內的 PNG、JPEG 或 WebP 圖片。',true);return;}
+  clearStaged();staged={file,preview:URL.createObjectURL(file)};
+  input.value='';input.required=false;input.setCustomValidity('');input.placeholder='已貼圖，按套用後背景上傳';
+  preview.style.display='block';const img=document.createElement('img');img.src=staged.preview;img.style.cssText='width:100%;max-height:145px;object-fit:contain;border-radius:8px';preview.append(img);
+ });
  const applyImage=saveNow=>{
+  const current=launchCurrent,product=current?.id===group.id?current.items.find(x=>x.id===item.id):null;
+  const already=!staged&&product&&launchSafeURL(input.value.trim())&&launchSafeURL(product.images?.[0])===launchSafeURL(input.value.trim());
+  if(already&&current?.status===group.status){dialog.close();jiwuImagePasteMessage('圖片已套用');return;}
+  if(!owner.open||current?.status!==group.status||!product||JSON.stringify(product.images||[])!==before||
+     (launchSafeURL(product.images?.[0])&&!launchMissingImageSources(product).includes(product.images[0]))){
+   input.setCustomValidity('商品資料已更新，請關閉後重新開啟');input.reportValidity();return;
+  }
+  if(staged){
+   const key=launchCatalogImageKey(group.id,item.id);
+   if(launchCatalogImageJobs.has(key)){jiwuImagePasteMessage('這張圖片已排入背景上傳');return;}
+   const job={...staged,key,groupId:group.id,itemId:item.id,status:group.status,before,name:launchDisplayName(item),saveNow:saveNow||saveSeparately,stamp:new Date(Date.now()+8*3600000).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','_')};
+   staged=null;launchCatalogImageJobs.set(key,job);dialog.close();launchCatalogImageQueueJob(job);
+   jiwuImagePasteMessage('已排入背景上傳，可以繼續貼下一張');return;
+  }
   if(jiwuImagePastePending.has(input)){jiwuImagePasteMessage('圖片還在上傳，請稍候再儲存。',true);return;}
   const value=input.value.trim(),url=/\s/.test(value)?'':launchSafeURL(value);
   if(!url){input.setCustomValidity('請貼上有效的圖片網址');input.reportValidity();return;}
-  const current=launchCurrent,product=current?.items[index];
-  if(!owner.open||!card.isConnected||current?.id!==group.id||current?.status!==group.status||!product||product.id!==item.id||launchSafeURL(product.images?.[0])){
-   input.setCustomValidity('商品資料已更新，請關閉後重新開啟');input.reportValidity();return;
-  }
   launchPushUndo();
-  product.images=[url,...(product.images||[]).filter(Boolean)];
+  launchCatalogInstallImage(product,url);
   launchMark();
   dialog.close();
   launchRenderEditor();
@@ -24485,13 +24577,19 @@ function launchCatalogAddImage(event,index){
   const outside=event.clientX<box.left||event.clientX>box.right||event.clientY<box.top||event.clientY>box.bottom;
   if(outside&&form.reportValidity())applyImage(true);
  });
- dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+ dialog.addEventListener('close',()=>{clearStaged();dialog.remove();},{once:true});
  owner.append(dialog);
  dialog.showModal();
  input.focus({preventScroll:true});
 }
 function launchCatalogProductImage(item,index,single=null,singleIndex=-1,imageIndex=0,odmVariant=false){
  const name=esc(launchDisplayName(item));
+ const queued=launchCatalogImageJobs.get(launchCatalogImageKey(launchCurrent?.id,item.id));
+ if(queued){
+  const ids=esc(JSON.stringify(queued.groupId)+','+JSON.stringify(queued.itemId));
+  const label=queued.state==='error'?'上傳失敗':queued.state==='queued'?'排隊上傳':'上傳中';
+  return `<span class="launchCatalogImage" style="position:relative"><img class="inventoryProductImage" src="${esc(queued.preview)}" alt="${name}" draggable="false"><span style="position:absolute;bottom:0;left:0;right:0;background:#ffffffe6;color:#705b47;text-align:center;font-size:11px;padding:3px">${label}${queued.state==='error'?` <button type="button" onclick="launchCatalogRetryImage(${ids})">重試</button> <button type="button" onclick="launchCatalogDiscardImage(${ids})">取消</button>`:''}</span></span>`;
+ }
  const ownImage=item.images?.[imageIndex],image=launchSafeURL(ownImage||single?.images?.[0]);
  const sourceItem=ownImage?launchCurrent?.items[index]:single;
  const shownSource=launchProductImageToolSource(image),sourceImages=sourceItem?.images||[];
