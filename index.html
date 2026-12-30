@@ -8264,6 +8264,46 @@ function launchProductImageCutoutIdentity(form,box){
 function launchProductImageToolSource(value){
  try{const url=new URL(String(value||'').trim());return /^https?:$/.test(url.protocol)&&!url.username&&!url.password?url.href:'';}catch{return '';}
 }
+function jiwuOwnedEditPath(value){
+ try{
+  const u=new URL(value);if(u.protocol!=='https:'||u.username||u.password||u.port)return '';
+  let path='';
+  if(u.hostname==='raw.githubusercontent.com')path=u.pathname.match(/^\/jiwusales\/imgh\/(?:refs\/heads\/)?main\/(.+)$/)?.[1]||'';
+  else if(u.hostname==='github.com')path=u.pathname.match(/^\/jiwusales\/imgh\/(?:raw|blob)\/(?:refs\/heads\/)?main\/(.+)$/)?.[1]||'';
+  else if(['cdn.jsdelivr.net','fastly.jsdelivr.net','testingcf.jsdelivr.net','gcore.jsdelivr.net'].includes(u.hostname))path=u.pathname.match(/^\/gh\/jiwusales\/imgh(?:@main)?\/(.+)$/)?.[1]||'';
+  else if(u.hostname==='jiwusales.github.io')path=u.pathname.match(/^\/imgh\/(.+)$/)?.[1]||'';
+  else if(u.hostname==='img88.jiwusales.workers.dev'&&(!u.searchParams.get('ref')||u.searchParams.get('ref')==='main'))path=u.pathname.match(/^\/media\/(.+)$/)?.[1]||'';
+  path=decodeURIComponent(path);
+  if(!/^(?:images|images_1350)\/(?:munyu\/)?(?![. ])[^/\\%?#\x00-\x1f\x7f]+\.(?:png|jpe?g|webp|gif)$/i.test(path)||path.split('/').length>3||path.startsWith('images_1350/munyu/')||new TextEncoder().encode(path.split('/').at(-1)).length>255)return '';
+  return path;
+ }catch{return '';}
+}
+function jiwuOwnedEditURL(path){return 'https://raw.githubusercontent.com/jiwusales/imgh/main/'+path.split('/').map(encodeURIComponent).join('/');}
+async function jiwuImageBlobSha(dataUrl){
+ const m=String(dataUrl||'').match(/^data:image\/[a-z0-9.+-]+;base64,([A-Za-z0-9+/]+={0,2})$/i);if(!m)throw Error('無法確認原圖版本，請重新載入。');
+ const bytes=atob(m[1]);if(!bytes.length||bytes.length>10*1024*1024)throw Error('無法確認原圖版本，請重新載入。');
+ const h=new TextEncoder().encode('blob '+bytes.length+'\0'),n=h.length+bytes.length;
+ const input=new Uint8Array(n);input.set(h);for(let i=0;i<bytes.length;i++)input[h.length+i]=bytes.charCodeAt(i);
+ if(globalThis.crypto?.subtle)return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-1',input)),b=>b.toString(16).padStart(2,'0')).join('');
+ // HTTP LAN is not a secure context. Standard SHA-1 for Git's blob identity, not authentication.
+ const padded=new Uint8Array(Math.ceil((n+9)/64)*64),view=new DataView(padded.buffer),w=new Uint32Array(80);
+ padded.set(input);padded[n]=128;view.setUint32(padded.length-4,n*8,false);
+ let a0=0x67452301,b0=0xefcdab89,c0=0x98badcfe,d0=0x10325476,e0=0xc3d2e1f0;
+ const rot=(x,s)=>(x<<s)|(x>>>(32-s));
+ for(let off=0;off<padded.length;off+=64){
+  for(let j=0;j<16;j++)w[j]=view.getUint32(off+j*4,false);
+  for(let j=16;j<80;j++)w[j]=rot(w[j-3]^w[j-8]^w[j-14]^w[j-16],1);
+  let a=a0,b=b0,c=c0,d=d0,e=e0;
+  for(let j=0;j<80;j++){let f,k;if(j<20){f=(b&c)|(~b&d);k=0x5a827999;}else if(j<40){f=b^c^d;k=0x6ed9eba1;}else if(j<60){f=(b&c)|(b&d)|(c&d);k=0x8f1bbcdc;}else{f=b^c^d;k=0xca62c1d6;}const t=(rot(a,5)+f+e+k+w[j])|0;e=d;d=c;c=rot(b,30);b=a;a=t;}
+  a0=(a0+a)|0;b0=(b0+b)|0;c0=(c0+c)|0;d0=(d0+d)|0;e0=(e0+e)|0;
+ }
+ return [a0,b0,c0,d0,e0].map(x=>(x>>>0).toString(16).padStart(8,'0')).join('');
+}
+async function jiwuImageEditTarget(url,dataUrl){const path=jiwuOwnedEditPath(url);return path?{path,sha:await jiwuImageBlobSha(dataUrl)}:null;}
+function jiwuSignalOwnedEdit(path,sha,previousSha){
+ try{localStorage.setItem('jiwu_image_updated',JSON.stringify({path,sha,previousSha,name:path.split('/').pop(),at:Date.now()}));window.jiwuRefreshImages?.();}catch{}
+}
+
 async function launchProductImageToolData(url,signal){
  try{
   const timeout=typeof AbortSignal.timeout==='function'?AbortSignal.timeout(15000):undefined;
@@ -9463,6 +9503,12 @@ function launchSendCutoutImage(dataUrl,options,valid){
  return send;
 }
 
+async function launchSendEditedCutout(dataUrl,options,valid,target){
+ const urls=await launchSendCutoutImage(dataUrl,target?{...options,path:target.path,sha:target.sha,autoOverwrite:true}:options,valid);
+ if(!target){if(!launchCutoutGitHubURL(urls?.[0],null))throw Error('圖庫未確認上傳。');return {url:urls[0],reused:false};}
+ const r=urls.details?.[0];if(!r||r.path!==target.path||!/^[a-f0-9]{40}$/.test(r.sha)||r.url!==jiwuOwnedEditURL(target.path))throw Error('圖庫未確認覆蓋，原圖已保留。');
+ jiwuSignalOwnedEdit(r.path,r.sha,target.sha);return {url:r.url,reused:true,sha:r.sha};
+}
 async function launchProductImageCutout(button,quick=false){
  const form=button.closest('form'),box=button.closest('.launchProductImages'),row=button.closest('.launchProductImageRow');
  const input=row?.querySelector('[data-product-image-url]'),inputValue=input?.value.trim()||'',sourceUrl=launchProductImageToolSource(inputValue);
@@ -9493,7 +9539,7 @@ async function launchProductImageCutout(button,quick=false){
  const localTool=location.port==='7791'&&location.protocol==='http:';
  const tool=new URL('/image-tools/remove.html',localTool?location.origin:'https://jiwusales.github.io');
  const requestId=typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,'0')).join('');
- tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,auth:'parent',v:'20261229-unified'}).toString();
+ tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,auth:'parent',v:'20261230-reuse-image'}).toString();
  const connectedLaunch=launchProductCutoutWindow&&!launchProductCutoutWindow.closed;
  const connectedInventory=inventoryCutoutEditor&&!inventoryCutoutEditor.closed;
  let editor=connectedLaunch?launchProductCutoutWindow:connectedInventory?inventoryCutoutEditor:null;
@@ -9521,7 +9567,7 @@ async function launchProductImageCutout(button,quick=false){
  const batchOwner=print||form;
  if(!launchCutoutBatchKeys.has(batchOwner))launchCutoutBatchKeys.set(batchOwner,requestId);
  const batchKey=launchCutoutBatchKeys.get(batchOwner);
- const controller=new AbortController();let observer,timer,sourceTask;
+ const controller=new AbortController();let observer,timer,sourceTask,sourceTarget=null;
  const linkedRepair=()=>launchRepairLink(dialog,sourceUrl);
  const cancel=document.createElement('button');cancel.type='button';cancel.className='btn light';cancel.textContent='取消修圖';cancel.dataset.launchCutoutCancel='';
  const toolTitle=button.title;
@@ -9638,8 +9684,8 @@ async function launchProductImageCutout(button,quick=false){
     const reason=typeof message==='string'?message.trim().slice(0,180):'';
     report((reason?reason+' ':'')+launchCutoutRetryMessage,true);
    };
-   // Only upload a new image for this accepted cutout. The tool cannot choose
-   // an API action, a replacement path, a session or an authorization value.
+   // The parent binds the exact source path and blob version at load time.
+   // The tool cannot select an arbitrary replacement target.
    let sending=false,receipt=null;
    async function saveOnLan(data,port){
     if(!port)return;
@@ -9660,16 +9706,15 @@ async function launchProductImageCutout(button,quick=false){
       fail('圖片格式或大小不正確。');return;
      }
      if(receipt&&receipt.stamp===stamp&&receipt.dataUrl===dataUrl){
-      port.postMessage({url:receipt.url});return;
+      port.postMessage({url:receipt.url,reused:receipt.reused,sha:receipt.sha});return;
      }
      sending=true;
      try{
       port.postMessage({started:true});
-      const urls=await launchSendCutoutImage(dataUrl,{stamps:[stamp],signal:pending.signal,onSetup:()=>port.postMessage({setup:true})},valid);
+      const saved=await launchSendEditedCutout(dataUrl,{stamps:[stamp],signal:pending.signal,onSetup:()=>port.postMessage({setup:true})},valid,sourceTarget);
       if(!valid())throw Error('商品或登入狀態已變更，未回填。');
-      if(!launchCutoutGitHubURL(urls[0],null))throw Error('圖庫未確認上傳。');
-      receipt={stamp,dataUrl,url:urls[0]};
-      port.postMessage({url:receipt.url});
+      receipt={stamp,dataUrl,...saved};
+      port.postMessage({url:receipt.url,reused:receipt.reused,sha:receipt.sha});
      }catch(error){
       fail(error?.name==='Error'?String(error.message).slice(0,180):'區網上傳未完成，請重試。');
      }finally{sending=false;}
@@ -9717,7 +9762,7 @@ async function launchProductImageCutout(button,quick=false){
     };
     const output=launchProductImageToolSource(data.url);
     if(lanSession&&(!receipt||receipt.url!==data.url)){reject('區網尚未確認這張圖片，請重試。');return;}
-    if(!output||!output.startsWith('https:')||(confirmApply&&!launchCutoutGitHubURL(data.url,null))){reject('上傳未回傳有效圖片網址，已保留原圖');return;}
+    if(!output||!output.startsWith('https:')||(confirmApply&&!launchCutoutGitHubURL(data.url,null)&&!(receipt?.reused&&receipt.url===data.url))){reject('上傳未回傳有效圖片網址，已保留原圖');return;}
     const currentForm=print?launchPrintCutoutOpen(form)&&launchProductFormURL(form)===productURL:
      form.isConnected&&row.isConnected&&input.isConnected&&(!dialog||dialog.open);
     const rowCurrent=currentForm&&row.closest('form')===form&&row.contains(input)&&input.value.trim()===inputValue&&launchCurrent?.id===groupId;
@@ -9767,9 +9812,9 @@ async function launchProductImageCutout(button,quick=false){
          port.postMessage({error:'原商品卡已變更，或圖片不是去背成品。'});port.close();return;
        }
        try{
-         const url=await launchSendCutoutImage(data.dataUrl,{stamps:[data.stamp],signal:controller.signal},valid).then(urls=>launchCutoutGitHubURL(urls[0],null)?urls[0]:null);
-         if(!valid()||!url)throw Error('後台沒有確認這張圖片。');
-         port.postMessage({url});
+         const saved=await launchSendEditedCutout(data.dataUrl,{stamps:[data.stamp],signal:controller.signal},valid,data.newFile===true?null:sourceTarget);
+         if(!valid()||!saved.url)throw Error('後台沒有確認這張圖片。');
+         port.postMessage(saved);
        }catch(e){port.postMessage({error:String(e.message||'圖庫尚未確認上傳').slice(0,180)});}
        finally{port.close();}
        return;
@@ -9786,6 +9831,8 @@ async function launchProductImageCutout(button,quick=false){
     const [source,repairDataUrl]=await sourceTask;
     if(!active())return;
     if(typeof source?.dataUrl!=='string'||!source.dataUrl.startsWith('data:image/'))throw Error('圖片讀取失敗');
+    sourceTarget=await jiwuImageEditTarget(sourceUrl,source.dataUrl);
+    if(!active())return;
     editor.postMessage({type:'jiwu-image-edit-source',requestId,sourceUrl,dataUrl:source.dataUrl,delegated:true,batchKey,...(repair?{repairDataUrl}:{})},tool.origin);
    }catch(error){
     if(active()){
@@ -9961,7 +10008,7 @@ const launchGitHubImages=(()=>{
  function valid(result,options,stamp){
   if(!result||typeof result.path!=='string'||!/^[0-9a-f]{40}$/.test(result.sha))return false;
   if(options.path!=null){
-   if(result.path!==options.path||!/^(images|images_1350)\/[^/\\\x00-\x1f]+\.(?:png|jpe?g|gif|webp)$/i.test(result.path))return false;
+   if(result.path!==options.path||jiwuOwnedEditPath(jiwuOwnedEditURL(result.path))!==result.path)return false;
   }else{
    const name=/^images\/jwimg_(\d{8}_\d{6})(?:_([0-9a-f]{8}|[0-9a-f]{16}|[0-9a-f]{40}))?\.(png|jpg|webp)$/.exec(result.path);
    if(!name||name[1]!==stamp||(name[2]&&!result.sha.startsWith(name[2])))return false;
@@ -9985,7 +10032,7 @@ const launchGitHubImages=(()=>{
   if(replace){
    if(dataUrls.length!==1)throw Error('一次只能覆蓋一張圖片。');
    if(!options.path||!/^[0-9a-f]{40}$/i.test(options.sha))throw Error('覆蓋圖片資料不正確，請重新查詢。');
-   if(!confirm('確認覆蓋 GitHub 圖庫中的 '+options.path+'？'))throw Error('已取消覆蓋。');
+   if(!options.autoOverwrite&&!confirm('確認覆蓋 GitHub 圖庫中的 '+options.path+'？'))throw Error('已取消覆蓋。');
   }
   const urls=Array(dataUrls.length).fill('');
   urls.details=Array(dataUrls.length).fill(null);urls.error='';
@@ -10233,10 +10280,11 @@ async function launchPageCutout(button,selected=null){
     if(!guard())return;
     lastUpload=Date.now();
     r.stamp??=new Date(lastUpload+8*3600000).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','_');
-    const urls=await launchSendCutoutImage(png,{stamps:[r.stamp],signal},current);
+    const target=await jiwuImageEditTarget(url,source.dataUrl);
     if(!guard())return;
-    if(!launchCutoutGitHubURL(urls?.[0],'png'))throw Error('圖庫尚未確認上傳。');
-    launchFillCutoutImage(r.input,urls[0],trace.link);
+    const saved=await launchSendEditedCutout(png,{stamps:[r.stamp],signal},current,target);
+    if(!guard())return;
+    launchFillCutoutImage(r.input,saved.url,trace.link);
     remaining.delete(r);
     mark(r,'done','已回填');
    }catch(error){
