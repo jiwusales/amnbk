@@ -1677,6 +1677,12 @@ body[data-page="online"] .topStarButton{display:inline-flex}
 #appDialog .purchaseFormatPreview{width:44px;height:44px;object-fit:contain;border-radius:8px;background:#f7f6f4}
 #appDialog .purchaseEditItem{display:grid;grid-template-columns:28px repeat(3,minmax(0,1fr));gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid #eee}
 #appDialog .purchaseChinaEditItem{grid-template-columns:28px minmax(0,1fr) 65px}
+#appDialog form[data-purchase-tracking-edit] .purchaseEditItem{grid-template-columns:minmax(0,1fr) 84px;gap:8px}
+#appDialog form[data-purchase-tracking-edit] .purchaseEditItem[data-package-add]{grid-template-columns:28px minmax(0,1fr) 84px}
+#appDialog form[data-purchase-tracking-edit] .purchaseEditItem .purchaseEditName,#appDialog form[data-purchase-tracking-edit] .purchaseEditItem .purchaseEditQuantity{width:100%!important;min-width:0;box-sizing:border-box}
+#appDialog form[data-purchase-tracking-edit] .purchaseEditItem>label{grid-column:auto;grid-row:auto;min-width:0;white-space:nowrap}
+#appDialog form[data-purchase-tracking-edit] .purchaseOrderNote>span{text-align:left;text-align-last:left}
+@media(max-width:580px){#appDialog form[data-purchase-tracking-edit] .purchaseEditItem{grid-template-columns:minmax(0,1fr) 65px}#appDialog form[data-purchase-tracking-edit] .purchaseEditItem[data-package-add]{grid-template-columns:22px minmax(0,1fr) 65px}}
 #appDialog .purchaseChinaEditItem .purchaseEditChoice{grid-column:2/-1;grid-row:2}
 #appDialog .purchaseChinaEditItem .purchaseEditChoice[hidden],#appDialog .purchaseFormatPreview[hidden]{display:none!important}
 #appDialog .purchaseChinaEditItem label{grid-column:3;grid-row:1}
@@ -16599,15 +16605,32 @@ async function purchaseDrainEdits(){
    launchMoveProgress(pending.progressId,'訂購','完成','','儲存訂單');
    if(purchaseEditQueue.get(number)?.version===pending.version)purchaseEditQueue.delete(number);
    purchaseKeepPending();purchaseEditToast('訂單已儲存至資料庫');redraw=true;
-   if(result.merged||pending.fields.newItems){flush();await purchaseLoad();}
+   if(result.merged||pending.fields.newItems){await purchaseLoad(true);redraw=false;}
   }
-  catch(e){launchMoveProgress(pending.progressId,'訂購','失敗',e.message,'儲存訂單');purchaseEditToast('訂單 '+number+' 未送出修改已保留：'+e.message,true);
+  catch(e){
+   if(/找不到訂單/.test(String(e?.message||e))){
+    try{
+     const fresh=await api('purchaseOrders'),orders=fresh.orders||[],replacement=orders.find(o=>o.number!==number&&(o.originalNumbers||[]).includes(number));
+     if(replacement&&!orders.some(o=>o.number===number)&&purchaseEditQueue.get(number)?.version===pending.version){
+      // Indices and amounts from old order must never be applied to the merged order.
+      // Preserve the rejected draft for recovery; let the operator edit the canonical card.
+      sessionStorage.setItem('jiwu_purchase_merged_edit_recovery_'+number,JSON.stringify({number,pending,canonical:replacement.number,at:Date.now()}));
+      purchaseEditQueue.delete(number);purchaseKeepPending();
+      launchMoveProgressJobs.delete(pending.progressId);launchPaintMoveProgress();
+      await purchaseLoad(true);
+      const form=document.querySelector('#appDialog form'),error=form?.querySelector('[data-purchase-tracking-error],#purchaseEditError');
+      if(error&&(form.dataset.orderNumber===number||form.purchaseTrackingOriginals?.some(ref=>ref.number===number)))error.textContent='原訂單已合併，請重新開啟合併後的訂單。未儲存的修改未套用。';
+      purchaseEditToast('原訂單已合併，請重新開啟訂單確認未儲存的修改。');redraw=true;continue;
+     }
+    }catch(_){/* Retain original pending edit and ordinary retry if live verification fails. */}
+   }
+   launchMoveProgress(pending.progressId,'訂購','失敗',e.message,'儲存訂單');purchaseEditToast('訂單 '+number+' 未送出修改已保留：'+e.message,true);
    const toast=document.getElementById('purchaseEditToast');if(toast){const discard=document.createElement('button');discard.type='button';discard.textContent='放棄這筆修改';discard.style.marginLeft='10px';discard.onclick=async()=>{
     if(purchaseQueueRunning){purchaseEditToast('正在儲存，請稍後再試',true);return;}
     const current=purchaseEditQueue.get(number);if(!current||current.version!==pending.version){purchaseEditToast('這筆修改已更新，請先重試',true);return;}
     purchaseEditQueue.delete(number);if(current.progressId){launchMoveProgressJobs.delete(current.progressId);launchPaintMoveProgress();}purchaseKeepPending();toast.remove();
-    if(document.querySelector('#appDialog form')?.dataset.orderNumber===number)closeDialog();
-    await purchaseLoad();
+    if(document.querySelector('#appDialog form')?.dataset.orderNumber===number||document.querySelector('#appDialog form')?.purchaseTrackingOriginals?.some(ref=>ref.number===number))closeDialog();
+    await purchaseLoad(true);
    };toast.appendChild(discard);}break;}
  }}finally{purchaseQueueRunning=false;flush();}
 }
@@ -16887,11 +16910,12 @@ function renderPurchase(){
  if(!purchaseOrdersLoaded&&!purchaseBusy&&!purchaseMessage)purchaseLoad();
 }
 let purchaseLoadPromise=null,purchaseLoadEpoch=-1,purchaseImageTicket=0;
-async function purchaseLoad(){
- const epoch=backendSyncPageEpochs.get('purchase')||0;if(purchaseLoadPromise&&purchaseLoadEpoch===epoch)return purchaseLoadPromise;
- purchaseLoadEpoch=epoch;const task=purchaseLoadData(epoch).finally(()=>{if(purchaseLoadPromise===task)purchaseLoadPromise=null;});purchaseLoadPromise=task;return task;
+async function purchaseLoad(afterMutation=false){
+ const epoch=backendSyncPageEpochs.get('purchase')||0;
+ if(purchaseLoadPromise&&purchaseLoadEpoch===epoch){if(!afterMutation)return purchaseLoadPromise;await purchaseLoadPromise;return purchaseLoad(true);}
+ purchaseLoadEpoch=epoch;const task=purchaseLoadData(epoch,afterMutation).finally(()=>{if(purchaseLoadPromise===task)purchaseLoadPromise=null;});purchaseLoadPromise=task;return task;
 }
-async function purchaseLoadData(epoch=backendSyncPageEpochs.get('purchase')||0){const auth=authToken,valid=()=>epoch===(backendSyncPageEpochs.get('purchase')||0)&&auth===authToken&&!backendSyncPageBusy('purchase');try{const read=backendBeginPageRead('purchase'),r=await api('purchaseOrders');if(!valid()){backendSyncDirty.add('purchase');return;}if(backendDeferRead('purchase',purchaseOrdersLoaded))return;purchaseOrders=r.orders||[];purchaseOrders.forEach(purchasePrepareJapanChecks);purchaseReviewRecoveredChecks(purchaseOrders);purchaseRegistrationQueue.forEach((p,number)=>{if(!purchaseOrders.some(o=>o.number===number))purchaseOrders.unshift({number,region:p.region,date:p.date,tracking:p.tracking||'',weight:p.weight??'',payCurrency:p.payCurrency,shipping:p.shipping??'',contents:p.contents||'',note:p.note||'',channel:p.channel||'',orderURL:p.orderURL,status:p.status||'未出貨',items:JSON.parse(p.items)});});purchaseOverlayPending();purchaseOrders.forEach(purchasePrepareJapanChecks);purchaseSyncSharedNames();purchaseCheckJobs.filter(job=>!purchaseRecoveredChecks.has(job.id)||purchaseRecoveredReview.get(job.id)==='unrelated').forEach(purchaseApplyCheck);purchaseDrainChecks();purchaseDrainEdits();purchaseDrainRegistrations();purchaseMessage='';purchaseOrdersLoaded=true;if(!purchaseCheckJobs.length&&!purchaseRegistrationQueue.size&&!purchaseEditQueue.size)backendApplyPageRead(read,r);}catch(e){if(!valid()){backendSyncDirty.add('purchase');return;}purchaseMessage=jiwuErrorText(e,'data');}if(document.body.dataset.page==='purchase'){if(backendInputFocused()){backendDeferPaint('purchase');const input=document.getElementById('purchaseSearch');if(input===document.activeElement&&input.value.trim())afterInputPaint(()=>{if(input.isConnected&&!purchaseSearchComposing)purchaseRunSearch(input.value);});}else renderPurchase();}purchaseLoadImages();}
+async function purchaseLoadData(epoch=backendSyncPageEpochs.get('purchase')||0,afterMutation=false){const auth=authToken,valid=()=>epoch===(backendSyncPageEpochs.get('purchase')||0)&&auth===authToken&&!backendSyncPageBusy('purchase');try{const read=backendBeginPageRead('purchase'),r=await api('purchaseOrders');if(!valid()){backendSyncDirty.add('purchase');return;}if(!afterMutation&&backendDeferRead('purchase',purchaseOrdersLoaded))return;purchaseOrders=r.orders||[];purchaseOrders.forEach(purchasePrepareJapanChecks);purchaseReviewRecoveredChecks(purchaseOrders);purchaseRegistrationQueue.forEach((p,number)=>{if(!purchaseOrders.some(o=>o.number===number))purchaseOrders.unshift({number,region:p.region,date:p.date,tracking:p.tracking||'',weight:p.weight??'',payCurrency:p.payCurrency,shipping:p.shipping??'',contents:p.contents||'',note:p.note||'',channel:p.channel||'',orderURL:p.orderURL,status:p.status||'未出貨',items:JSON.parse(p.items)});});purchaseOverlayPending();purchaseOrders.forEach(purchasePrepareJapanChecks);purchaseSyncSharedNames();purchaseCheckJobs.filter(job=>!purchaseRecoveredChecks.has(job.id)||purchaseRecoveredReview.get(job.id)==='unrelated').forEach(purchaseApplyCheck);purchaseDrainChecks();purchaseDrainEdits();purchaseDrainRegistrations();purchaseMessage='';purchaseOrdersLoaded=true;if(!purchaseCheckJobs.length&&!purchaseRegistrationQueue.size&&!purchaseEditQueue.size)backendApplyPageRead(read,r);}catch(e){if(!valid()){backendSyncDirty.add('purchase');return;}purchaseMessage=jiwuErrorText(e,'data');}if(document.body.dataset.page==='purchase'){if(afterMutation&&!document.getElementById('appDialog')&&document.getElementById('purchaseManagement')&&document.activeElement?.id==='purchaseSearch'&&!purchaseSearchComposing){const app=document.getElementById('app'),scroll=app.scrollTop;purchaseRunSearch(document.activeElement.value);app.scrollTop=scroll;}else if(backendInputFocused()){backendDeferPaint('purchase');const input=document.getElementById('purchaseSearch');if(input===document.activeElement&&input.value.trim())afterInputPaint(()=>{if(input.isConnected&&!purchaseSearchComposing)purchaseRunSearch(input.value);});}else renderPurchase();}purchaseLoadImages();}
 function purchasePaintProductCards(restoreFocus=false){
  const grid=document.querySelector('#purchaseManagement .purchaseProductScroll');
  if(!grid)return;
@@ -16993,7 +17017,7 @@ function purchaseKeepRegistrations(){try{sessionStorage.setItem('jiwu_supabase_t
 async function purchaseDrainRegistrations(){
  if(purchaseRegistrationRunning)return;purchaseRegistrationRunning=true;
  try{purchaseRegistrationQueue.forEach((_,number)=>purchaseRegistrationProgressId(number));while(purchaseRegistrationQueue.size){const [number,payload]=purchaseRegistrationQueue.entries().next().value,progressId=purchaseRegistrationProgressId(number);
-  try{const result=await api('purchaseSave',payload,progressId);launchMoveProgress(progressId,'訂購','完成','','新增訂單');purchaseRegistrationProgress.delete(number);purchaseRegistrationQueue.delete(number);purchaseKeepRegistrations();purchaseDrainEdits();if(result.merged||result.existing)await purchaseLoad();const mergedOrder=!result.existing&&result.merged&&purchaseOrders.find(order=>order.number!==number&&String(order.tracking||'').trim()===String(payload.tracking||'').trim());purchaseRegistrationToast(result.existing?'已經登記過，未重複新增':result.merged?`已併入${mergedOrder?purchaseDateLabel(mergedOrder.date)+' 的訂單，':''}出貨單號 ${payload.tracking||''}，商品已保留`:'登記完成');}
+  try{const result=await api('purchaseSave',payload,progressId);launchMoveProgress(progressId,'訂購','完成','','新增訂單');purchaseRegistrationProgress.delete(number);purchaseRegistrationQueue.delete(number);purchaseKeepRegistrations();if(result.merged||result.existing)await purchaseLoad(true);purchaseDrainEdits();const mergedOrder=!result.existing&&result.merged&&purchaseOrders.find(order=>order.number!==number&&String(order.tracking||'').trim()===String(payload.tracking||'').trim());purchaseRegistrationToast(result.existing?'已經登記過，未重複新增':result.merged?`已併入${mergedOrder?purchaseDateLabel(mergedOrder.date)+' 的訂單，':''}出貨單號 ${payload.tracking||''}，商品已保留`:'登記完成');}
   catch(e){launchMoveProgress(progressId,'訂購','失敗',e.message,'新增訂單');purchaseRegistrationToast('未登記訂單已保留：'+e.message,true);break;}
  }}finally{purchaseRegistrationRunning=false;}
 }
