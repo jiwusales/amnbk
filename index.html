@@ -13626,30 +13626,45 @@ async function launchImportClosedProducts(target='launch'){
  launchImportSource=null;launchImportGroups=[];launchImportCategories=[];launchImportCategory='吉伊&白熊';launchImportSearch='';
  launchDialog('<h2>已結單商品</h2><p class="launchHelp">正在讀取已結單團…</p>');const importDialog=document.getElementById('launchDialog');
  try{
-   const data=await api('launchList',{status:'已收單'}),groups=data.groups||[],dialog=document.getElementById('launchDialog');
+   const data=await api('launchList',{status:'已收單',importPicker:true}),groups=(data.groups||[]).filter(group=>Number(group.itemCount)>0),dialog=document.getElementById('launchDialog');
    if(!dialog?.open||dialog!==importDialog)return;
    launchImportGroups=launchSortClosedImportGroups(groups);
    launchImportCategories=['吉伊&白熊',...new Set(groups.map(group=>String(group.ip||'').trim()).filter(Boolean).filter(category=>category!=='吉伊&白熊')),'全部'];
    launchRenderImportGroups();
  }catch(error){const dialog=document.getElementById('launchDialog');if(dialog)dialog.innerHTML=`<p>${esc(jiwuErrorText(error,'data'))}</p><button class="btn light" type="button" onclick="document.getElementById('launchDialog').close()">關閉</button>`;}
 }
-// Explicit launch dates take priority. Legacy dated titles use the most recent
-// occurrence of MMDD, not next year's date at a year boundary. Never treat a
-// cutoff date (⛔) as the opening date; undated groups keep their existing order.
-function launchSortClosedImportGroups(groups,today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date())){
- const year=Number(today.slice(0,4));
- const dateFor=(group)=>{
-  const explicit=String(group.openDate||'').normalize('NFKC').trim();
-  const title=String(group.name||'').normalize('NFKC').trim();
-  const prefix=title.match(/^(\d{4})(?!\d)(?!\s*(?:收單\s*)?⛔)/);
-  const value=explicit||(prefix?prefix[1]:'');
-  if(!value)return '';
-  if(/^\d{4}-\d{2}-\d{2}$/.test(value))return launchNormalizeOpenDate(value)||'';
-  if(!/^\d{4}$/.test(value))return '';
-  const md=value.slice(0,2)+'-'+value.slice(2);
-  return launchNormalizeOpenDate((year+'-'+md>today?year-1:year)+'-'+md)||'';
+// Never infer a historical year from today's date. Use an explicit opening
+// date, or a title MMDD anchored to the group's own recorded publication/order
+// date. Undated records use those same records; when no evidence exists, use
+// the original closed-list position relative to its dated neighbours.
+function launchSortClosedImportGroups(groups){
+ const full=value=>/^\d{4}-\d{2}-\d{2}$/.test(String(value||''))?launchNormalizeOpenDate(value)||'':'';
+ const nearest=(mmdd,anchor)=>{
+  if(!/^\d{4}$/.test(mmdd)||!anchor)return '';
+  const md=mmdd.slice(0,2)+'-'+mmdd.slice(2),year=Number(anchor.slice(0,4)),at=Date.parse(anchor);
+  return [year,year-1,year+1].map(y=>full(y+'-'+md)).filter(Boolean).sort((a,b)=>Math.abs(Date.parse(a)-at)-Math.abs(Date.parse(b)-at))[0]||'';
  };
- return groups.slice().reverse().map(group=>({group,date:dateFor(group)})).sort((a,b)=>b.date.localeCompare(a.date)).map(entry=>entry.group);
+ const entries=groups.filter(g=>Number(g.itemCount)>0).map((group,index)=>{
+  const explicit=String(group.openDate||'').normalize('NFKC').trim(),anchor=full(group.importDateAnchor);
+  const title=String(group.name||'').normalize('NFKC').trim().match(/^(\d{4})(?!\d)(?!\s*(?:收單\s*)?⛔)/);
+  const mmdd=/^\d{4}$/.test(explicit)?explicit:title?.[1]||'';
+  const date=full(explicit)||nearest(mmdd,anchor)||anchor;
+  return {group,index,date};
+ });
+ // For records without an attributable year, use archival neighbours only as
+ // a sorting position, not a fabricated opening date.
+ let prev=null;
+ const next=new Array(entries.length);
+ for(let i=entries.length-1,after=null;i>=0;i--){next[i]=after;if(entries[i].date)after=entries[i];}
+ for(const entry of entries){
+  if(entry.date){entry.sortAt=Date.parse(entry.date);prev=entry;continue;}
+  const after=next[entry.index];
+  if(prev&&after){const fraction=(entry.index-prev.index)/(after.index-prev.index);entry.sortAt=Date.parse(prev.date)+(Date.parse(after.date)-Date.parse(prev.date))*fraction;}
+  else if(prev)entry.sortAt=Date.parse(prev.date)+entry.index-prev.index;
+  else if(after)entry.sortAt=Date.parse(after.date)-(after.index-entry.index);
+  else entry.sortAt=entry.index;
+ }
+ return entries.sort((a,b)=>b.sortAt-a.sortAt||b.index-a.index).map(entry=>entry.group);
 }
 function launchSetImportCategory(index){launchImportCategory=launchImportCategories[index]||'吉伊&白熊';launchRenderImportGroups();}
 function launchSetImportSearch(value,composing=false){
