@@ -13628,11 +13628,28 @@ async function launchImportClosedProducts(target='launch'){
  try{
    const data=await api('launchList',{status:'已收單'}),groups=data.groups||[],dialog=document.getElementById('launchDialog');
    if(!dialog?.open||dialog!==importDialog)return;
-   // The backend appends newly closed groups to the end of the list.
-   launchImportGroups=groups.slice().reverse();
+   launchImportGroups=launchSortClosedImportGroups(groups);
    launchImportCategories=['吉伊&白熊',...new Set(groups.map(group=>String(group.ip||'').trim()).filter(Boolean).filter(category=>category!=='吉伊&白熊')),'全部'];
    launchRenderImportGroups();
  }catch(error){const dialog=document.getElementById('launchDialog');if(dialog)dialog.innerHTML=`<p>${esc(jiwuErrorText(error,'data'))}</p><button class="btn light" type="button" onclick="document.getElementById('launchDialog').close()">關閉</button>`;}
+}
+// Explicit launch dates take priority. Legacy dated titles use the most recent
+// occurrence of MMDD, not next year's date at a year boundary. Never treat a
+// cutoff date (⛔) as the opening date; undated groups keep their existing order.
+function launchSortClosedImportGroups(groups,today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date())){
+ const year=Number(today.slice(0,4));
+ const dateFor=(group)=>{
+  const explicit=String(group.openDate||'').normalize('NFKC').trim();
+  const title=String(group.name||'').normalize('NFKC').trim();
+  const prefix=title.match(/^(\d{4})(?!\d)(?!\s*(?:收單\s*)?⛔)/);
+  const value=explicit||(prefix?prefix[1]:'');
+  if(!value)return '';
+  if(/^\d{4}-\d{2}-\d{2}$/.test(value))return launchNormalizeOpenDate(value)||'';
+  if(!/^\d{4}$/.test(value))return '';
+  const md=value.slice(0,2)+'-'+value.slice(2);
+  return launchNormalizeOpenDate((year+'-'+md>today?year-1:year)+'-'+md)||'';
+ };
+ return groups.slice().reverse().map(group=>({group,date:dateFor(group)})).sort((a,b)=>b.date.localeCompare(a.date)).map(entry=>entry.group);
 }
 function launchSetImportCategory(index){launchImportCategory=launchImportCategories[index]||'吉伊&白熊';launchRenderImportGroups();}
 function launchSetImportSearch(value,composing=false){
@@ -13683,7 +13700,7 @@ async function launchChooseImportGroup(id){
    launchImportSource=source;
    const checkAvailability=launchImportTarget!=='inventory'&&!launchSkipsAvailability(source)&&!launchSkipsAvailability(launchImportDestination?.group);
    if(!items.length){dialog.innerHTML='<h2>已結單商品</h2><p class="launchHelp">這團沒有可匯入的商品。</p><button class="btn light" type="button" onclick="launchImportClosedProducts(launchImportTarget)">返回</button>';return;}
-   dialog.innerHTML=`<form onsubmit="${launchImportTarget==='inventory'?'submitInventoryClosedImport(event)':'launchCopyClosedProducts(event)'}"><h2>匯入：${esc(source.name)}</h2><p class="launchHelp">${launchImportTarget==='inventory'?'勾選要匯入商品庫存的商品。':checkAvailability?'勾選要匯入的商品；貨況會依商品網址重新確認。':'勾選要匯入的商品。'}</p>${launchImportTarget==='inventory'?inventoryIpPicker('inventoryImportIp',source.ip||''):''}<label class="launchSelectAll"><input type="checkbox" onchange="document.querySelectorAll('[data-launch-import-item]').forEach(item=>item.checked=this.checked)"> 全選</label><div class="launchAllGrid">${items.map((item,index)=>{const sale=launchSaleValue(item);return `<label class="launchAllItem"><input data-launch-import-item="${index}" type="checkbox"><span>${esc(item.name||'')}${item.role?`｜${esc(item.role)}`:''}<small>${launchImportTarget==='inventory'&&item.kind?esc(item.kind)+'｜':''}${sale==null?'售價未填':'$'+esc(sale)}${checkAvailability?`｜<b data-launch-import-status="${esc(item.id)}" style="color:#8a6b34">確認中</b>`:''}</small></span></label>`;}).join('')}</div><div class="launchTools" style="margin:18px 0 0"><button class="btn light" type="button" onclick="launchImportClosedProducts(launchImportTarget)">返回</button><button class="btn" type="submit">${launchImportTarget==='inventory'?'匯入商品庫存':'複製到這團'}</button></div></form>`;
+   dialog.innerHTML=`<form onsubmit="${launchImportTarget==='inventory'?'submitInventoryClosedImport(event)':'launchCopyClosedProducts(event)'}"><h2>匯入：${esc(source.name)}</h2><p class="launchHelp">${launchImportTarget==='inventory'?'勾選要匯入商品庫存的商品。':checkAvailability?'勾選要匯入的商品；貨況會依商品網址重新確認。':'勾選要匯入的商品。'}</p>${launchImportTarget==='inventory'?inventoryIpPicker('inventoryImportIp',source.ip||''):''}<label class="launchSelectAll"><input type="checkbox" onchange="document.querySelectorAll('[data-launch-import-item]').forEach(item=>item.checked=this.checked)"> 全選</label><div class="launchAllGrid">${items.map((item,index)=>{const sale=launchSaleValue(item);const url=launchSafeURL(item.url);return `<div class="launchAllItem launchClosedImportItem"><label class="launchClosedImportChoice"><input data-launch-import-item="${index}" type="checkbox"><span>${esc(item.name||'')}${item.role?`｜${esc(item.role)}`:''}<small>${launchImportTarget==='inventory'&&item.kind?esc(item.kind)+'｜':''}${sale==null?'售價未填':'$'+esc(sale)}${checkAvailability?`｜<b data-launch-import-status="${esc(item.id)}" style="color:#8a6b34">確認中</b>`:''}</small></span></label>${url?`<a class="launchClosedImportLink btn light" href="${esc(url)}" target="_blank" rel="noopener noreferrer" aria-label="開啟 ${esc(item.name||'商品')} ${esc(item.role||'')} 商品網址">網址 ↗</a>`:'<span class="launchClosedImportLink launchClosedImportNoLink">無網址</span>'}</div>`;}).join('')}</div><div class="launchTools" style="margin:18px 0 0"><button class="btn light" type="button" onclick="launchImportClosedProducts(launchImportTarget)">返回</button><button class="btn" type="submit">${launchImportTarget==='inventory'?'匯入商品庫存':'複製到這團'}</button></div></form>`;
    if(checkAvailability)void launchRefreshImportAvailability(source);
  }catch(error){dialog.innerHTML=`<p>${esc(jiwuErrorText(error,'data'))}</p><button class="btn light" type="button" onclick="launchImportClosedProducts(launchImportTarget)">返回</button>`;}
 }
@@ -23989,6 +24006,12 @@ small[data-launch-product-note]{display:block;max-block-size:2.65em}
  overflow-wrap:anywhere;
 }
 .launchImportGroupGrid > .launchHelp{grid-column:1/-1}
+#launchDialog .launchClosedImportItem{align-items:center!important;min-width:0;gap:8px!important;cursor:default}
+#launchDialog .launchClosedImportChoice{display:flex!important;align-items:center;gap:6px;flex:1;min-width:0;margin:0!important;cursor:pointer}
+#launchDialog .launchClosedImportChoice>span{min-width:0;overflow-wrap:anywhere}
+#launchDialog .launchClosedImportLink{flex:none;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;min-height:32px;padding:5px 7px;font-size:12px;line-height:1.2;text-decoration:none;box-sizing:border-box}
+#launchDialog .launchClosedImportNoLink{color:#999;font-size:11px}
+@media(max-width:600px){#launchDialog .launchClosedImportLink{min-height:40px;padding:8px 9px}}
 .launchImportSourceChoices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:16px}.launchImportSourceChoices>.btn{min-height:48px}.launchInventoryImportFilters{display:flex;align-items:center;gap:16px;flex-wrap:wrap}.launchInventoryImportFilters>label{display:flex;align-items:center;gap:8px;min-width:0}.launchInventoryImportFilters>label:last-child{flex:1}.launchInventoryImportFilters input{min-width:0;width:auto;flex:1}.launchInventoryImportFilters>label{white-space:nowrap}.launchInventoryImportForm .launchSelectAll{font-size:13px;gap:6px}.launchInventoryImportItem{gap:10px!important}.launchInventoryImportItem>img{width:44px;height:44px;object-fit:contain;flex:none}.launchInventoryImportItem small{display:block;margin-top:5px;color:#888}.launchInventoryImportItem>span{min-width:0;overflow-wrap:anywhere}@media(max-width:500px){.launchInventoryImportFilters{align-items:stretch;flex-direction:column;gap:12px}}</style>
 
 <style id="host-connection-style">
