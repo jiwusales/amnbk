@@ -17796,7 +17796,19 @@ function tmallStockBadgeHidden(url,note=''){
  const links=String(note||'').match(/(?:https?:\/\/|www\.)[^\s<>"'，。；、（）【】]+/gi)||[];
  return links.length>0&&links.every(link=>isTmall(/^www\./i.test(link)?'https://'+link:link));
 }
-function inventoryAvailabilityState(item){if(tmallStockBadgeHidden(inventoryProductUrl(item),inventoryValue(item,['備註','備註欄','說明'])))return '';const names=['官網貨況','官網狀態','官網庫存狀態','網站貨況','商品官網狀態','官網在庫','在庫狀態','狀態','貨況'];const name=names.find(name=>inventoryHeaderIndex([name])>=0);const value=String(name?inventoryValue(item,[name]):'').toLowerCase();if(/❌|缺貨|無庫存|無貨|売り切れ|在庫なし|sold.?out|^false$|^no$|^0$/.test(value))return 'no';if(/⭕|有庫存|有貨|在庫あり|販売中|in.?stock|^true$|^yes$|^1$/.test(value))return 'yes';if(/⚠️|無法判斷/.test(value))return 'unknown';return '';}
+function stockNoteChannelEvidence(primary,note,monitor){
+ const links=String(note||'').match(/(?:https?:\/\/|www\.)[^\s<>"'，。；、（）【】]+/gi)||[];
+ const urls=[...new Set([String(primary||'').trim(),...links.map(link=>link.replace(/[.,;!?，。；！？」』）)\]]+$/g,''))].map(link=>/^www\./i.test(link)?'https://'+link:link).filter(link=>{try{const u=new URL(link);return /^https?:$/.test(u.protocol)&&u.hostname!=='tmall.com'&&!u.hostname.endsWith('.tmall.com');}catch{return false;}}))];
+ if(!urls.some(url=>url!==String(primary||'').trim()))return null;
+ let m;try{m=typeof monitor==='string'?JSON.parse(monitor):monitor;}catch{m=null;}
+ if(m?.manual===true&&m.channelURLs===JSON.stringify(urls)&&typeof m.lastAvailable==='boolean')return m.lastAvailable?'yes':'no';
+ const channels=Array.isArray(m?.channels)?m.channels:[];
+ if(urls.some(url=>channels.some(c=>c.url===url&&c.available===true)))return 'yes';
+ if(m?.failed===false&&urls.every(url=>channels.some(c=>c.url===url&&c.available===false)))return 'no';
+ return 'unknown';
+}
+function inventoryNoteChannelState(item){return stockNoteChannelEvidence(inventoryProductUrl(item),inventoryValue(item,['備註','備註欄','說明'],false),inventoryAvailabilityMonitor(item));}
+function inventoryAvailabilityState(item){if(tmallStockBadgeHidden(inventoryProductUrl(item),inventoryValue(item,['備註','備註欄','說明'])))return '';const names=['官網貨況','官網狀態','官網庫存狀態','網站貨況','商品官網狀態','官網在庫','在庫狀態','狀態','貨況'];const name=names.find(name=>inventoryHeaderIndex([name])>=0);const value=String(name?inventoryValue(item,[name]):'').toLowerCase();if(/❌|缺貨|無庫存|無貨|売り切れ|在庫なし|sold.?out|^false$|^no$|^0$/.test(value))return inventoryNoteChannelState(item)||'no';if(/⭕|有庫存|有貨|在庫あり|販売中|in.?stock|^true$|^yes$|^1$/.test(value))return 'yes';if(/⚠️|無法判斷/.test(value))return 'unknown';return '';}
 function inventoryRestockHint(item){const stock=String(inventoryValue(item,['庫存','總庫存','數量'],false)??'').trim().toLowerCase();const marked=String(inventoryValue(item,['缺貨設定'],false)).trim().toLowerCase()==='true';return (stock==='x'||stock==='ｘ'||stock==='-'||marked)&&inventoryAvailabilityState(item)==='yes';}
 function inventoryIsRelisted(item){return inventoryRestockHint(item)&&!inventoryNoteHasUrl(item);}
 function inventoryNeedsOtherChannelCheck(item){if(tmallStockBadgeHidden(inventoryProductUrl(item),inventoryValue(item,['備註','備註欄','說明'])))return false;const stock=inventoryCellState(item,['庫存','總庫存','數量']);return stock===0&&!inventoryHasPhysicalStock(item)&&inventoryQty(item,['非現','非現貨','非現庫存'])<=0&&(inventoryAvailabilityState(item)==='unknown'||inventoryAvailabilityState(item)==='no'&&inventoryNoteHasUrl(item));}
@@ -17838,7 +17850,7 @@ function inventoryPhysicalCount(item){return Math.max(0,...[inventoryCellState(i
 function inventoryHasPhysicalStock(item){return inventoryPhysicalCount(item)>0;}
 function inventoryPreorderCount(item){const raw=String(inventoryValue(item,['非現','非現貨','非現庫存'],false)??'').normalize('NFKC').trim(),match=raw.match(/^(?:v(\d+)|(\d+)v|(\d+)(?:[.]0+)?)$/i);const n=match?Number(match[1]??match[2]??match[3]):null;return Number.isSafeInteger(n)?n:null;}
 function inventoryPreorderAvailable(item){return inventoryPreorderCount(item)>0;}
-function inventoryOfficialShortage(item){if(inventoryPreorderAvailable(item))return false;return ['官網缺貨','官網缺貨+舊標記'].includes(String(inventoryValue(item,['缺貨設定'],false)||'').trim().normalize('NFKC'))||inventoryPreorderCount(item)===0&&inventoryAvailabilityState(item)==='no';}
+function inventoryOfficialShortage(item){if(inventoryPreorderAvailable(item))return false;const channel=inventoryNoteChannelState(item);if(channel&&channel!=='no')return false;return ['官網缺貨','官網缺貨+舊標記'].includes(String(inventoryValue(item,['缺貨設定'],false)||'').trim().normalize('NFKC'))||inventoryPreorderCount(item)===0&&inventoryAvailabilityState(item)==='no';}
 function inventoryApplyOfficialShortage(item,result){
  const column=result.shortageCol;
  if(!Number.isInteger(column)||column<0||result.shortageSetting===undefined)return;
