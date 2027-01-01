@@ -958,6 +958,7 @@ background-size:75%!important
 .storeSalesToolbar{display:flex;gap:8px;align-items:center;flex-wrap:nowrap}
 .storeSalesToolbar input{flex:1;min-width:0}
 .storeSalesToolbar button{height:38px;flex-shrink:0}
+.storeSalesToolbar .storeSalesYear{height:38px;flex:0 0 auto;min-width:0;max-width:88px;padding:0 6px;border:1px solid var(--line,#ddd);border-radius:10px;background:var(--card,#fff);color:inherit;font:inherit;font-size:13px;}
 .storeSalesToolbar>strong{margin-right:auto}
 .storeSalesMonthSummary{flex-shrink:0;min-height:20px;color:#777;font-size:13px;font-weight:700;padding:0 3px}
 .storeSalesMonthSummary[hidden]{display:none}
@@ -17381,7 +17382,7 @@ async function storeSalesAfterWrite(result){
  return storeSalesRead();
 }
 let storeSalesDate=null,storeSalesSearchTimer=null,storeSalesSearchComposing=false,storeSalesSearchGeneration=0;
-let storeSalesDefaultDate=null;
+let storeSalesDefaultDate=null,storeSalesSelectedYear=null;
 function storeSalesToday(){
  const parts=new Intl.DateTimeFormat('en-US',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
  const part=type=>parts.find(item=>item.type===type).value;
@@ -17389,7 +17390,7 @@ function storeSalesToday(){
 }
 function syncStoreSalesDefaultDate(){
  const today=storeSalesToday().slice(5).replace('-','');
- if(storeSalesDate===null||storeSalesDate===storeSalesDefaultDate)storeSalesDate=today;
+ if(storeSalesDate===null||(!storeSalesSelectedYear&&storeSalesDate===storeSalesDefaultDate))storeSalesDate=today;
  storeSalesDefaultDate=today;
 }
 function scheduleStoreSalesSearch(input,event){
@@ -19983,7 +19984,7 @@ if(storeView==='sales')renderStoreSales();else renderStore();
 }
 function refreshStoreSalesToday(){
 // 強制略過 30 秒快取，並在回應後以伺服器的今天日期為準。
-storeSalesDate=null;
+storeSalesDate=null;storeSalesSelectedYear=null;
 storeSalesLoadedAt=0;
 return renderStoreSales(true);
 }
@@ -20019,7 +20020,7 @@ if(!isDesktopStore())document.getElementById('storeViewToggle').textContent='銷
 const app=isDesktopStore()?document.getElementById('storeSalesPane'):document.getElementById('app');
 if(!app)return;
 app.innerHTML=`<div class="storeSalesPage">
-<div class="storeSalesToolbar"><input id="storeSalesDate" type="search" onclick="clearStoreSalesSearch(this)" placeholder="搜尋商品名稱／後五碼／日期（0911、09）" aria-label="搜尋商品名稱、後五碼或日期" oninput="scheduleStoreSalesSearch(this,event)" oncompositionstart="storeSalesSearchComposing=true;storeSalesSearchGeneration++;clearTimeout(storeSalesSearchTimer)" oncompositionend="finishStoreSalesComposition(this)" onkeydown="storeSalesSearchKeydown(event,this)" onsearch="scheduleStoreSalesSearch(this)"><button class="btn light" onclick="showStoreSalesMonth()">月</button><button class="btn light" onclick="storeSalesDate='';drawStoreSales()">年</button><button class="btn" onclick="openStoreSaleDialog()" aria-label="手動新增銷售">＋</button></div>
+<div class="storeSalesToolbar"><input id="storeSalesDate" type="search" onclick="clearStoreSalesSearch(this)" placeholder="搜尋商品名稱／後五碼／日期（0911、09）" aria-label="搜尋商品名稱、後五碼或日期" oninput="scheduleStoreSalesSearch(this,event)" oncompositionstart="storeSalesSearchComposing=true;storeSalesSearchGeneration++;clearTimeout(storeSalesSearchTimer)" oncompositionend="finishStoreSalesComposition(this)" onkeydown="storeSalesSearchKeydown(event,this)" onsearch="scheduleStoreSalesSearch(this)"><button class="btn light" onclick="showStoreSalesMonth()">月</button><button class="btn light" onclick="showStoreSalesYear()">年</button><select id="storeSalesYear" class="storeSalesYear" aria-label="銷售年份" onchange="selectStoreSalesYear(this.value)"></select><button class="btn" onclick="openStoreSaleDialog()" aria-label="手動新增銷售">＋</button></div>
 <div id="storeSalesRefresh" class="storeSalesRefresh" hidden>
 <span id="storeSalesRefreshMessage" role="status"></span>
 <button id="storeSalesRetry" type="button" class="btn light" onclick="refreshStoreSalesData()">重試</button>
@@ -20052,6 +20053,22 @@ if(!storeSalesData)result.replaceChildren();
 message.textContent=storeSalesData?'暫時無法更新銷售資料，目前顯示上次載入的紀錄。':'暫時無法載入銷售資料。';
 notice.hidden=false;
 }finally{retry.disabled=false;}
+}
+function storeSalesYears(){
+ const current=storeSalesToday().slice(0,4);
+ return [...new Set([current,...(storeSalesData?.days||[]).map(day=>String(day.date||'').slice(0,4)).filter(year=>/^\d{4}$/.test(year))])].sort((a,b)=>b.localeCompare(a));
+}
+function selectStoreSalesYear(year){
+ if(!storeSalesYears().includes(year))return;
+ storeSalesSelectedYear=year;storeSalesDate='';drawStoreSales();
+}
+function showStoreSalesYear(){
+ const current=storeSalesToday().slice(0,4);
+ if(!storeSalesSelectedYear){
+ const recorded=storeSalesYears().find(year=>(storeSalesData?.days||[]).some(day=>day.date.startsWith(year+'-')&&day.items?.length));
+ storeSalesSelectedYear=recorded||current;
+ }
+ storeSalesDate='';drawStoreSales();
 }
 function showStoreSalesMonth(){const today=storeSalesToday();storeSalesDate=today.slice(5,7);drawStoreSales();}
 function openStoreSaleDialog(){document.body.insertAdjacentHTML('beforeend',`<div id="appDialog" class="dialogOverlay"><div class="dialogCard"><h3>手動新增銷售</h3><form onsubmit="submitStoreSale(event)"><div class="dialogGrid"><input id="manualSaleName" placeholder="名稱" required><input id="manualSaleAmount" inputmode="decimal" placeholder="金額" oninput="normalizeMoneyInput(this)" required><input id="manualSaleNote" class="full" placeholder="備註"></div><div class="dialogActions"><button type="button" class="btn light" onclick="closeDialog()">取消</button><button class="btn" type="submit">新增</button></div></form></div></div>`);document.getElementById('manualSaleName').focus();}
@@ -20175,8 +20192,15 @@ const searchText=(storeSalesDate||'').trim();
 const isDateQuery=/^(\d{2}|\d{4})$/.test(searchText);
 const query=isDateQuery?searchText:'';
 const nameQuery=isDateQuery?'':searchText.normalize('NFKC').toLowerCase();
-const year=storeSalesData.today.slice(0,4);
-let days=[...(storeSalesData.days||[])].sort((a,b)=>a.date.localeCompare(b.date));
+const currentYear=storeSalesToday().slice(0,4),years=storeSalesYears();
+const year=storeSalesSelectedYear&&years.includes(storeSalesSelectedYear)?storeSalesSelectedYear:currentYear;
+const yearSelect=document.getElementById('storeSalesYear');
+if(yearSelect){
+ const options=years.map(y=>'<option value="'+y+'">'+y+'</option>').join('');
+ if(yearSelect.dataset.years!==years.join(',')){yearSelect.innerHTML=options;yearSelect.dataset.years=years.join(',');}
+ yearSelect.value=year;
+}
+let days=[...(storeSalesData.days||[])].filter(day=>day.date.startsWith(year+'-')).sort((a,b)=>a.date.localeCompare(b.date));
 // Count each recorded work date once, before applying date or product filters.
 const workDayAnchor='2026-09-25';
 const workDates=[...new Set((storeSalesData.days||[]).filter(day=>day.items?.length).map(day=>day.date).concat(workDayAnchor))].sort();
@@ -20195,7 +20219,7 @@ if(nameQuery)days=days.filter(day=>day.items.some(item=>[item.name,item.payment]
 const deploymentWarning=storeSalesData.schema==='store-sales-v2'?'':'<p class="salesHint">目前後端尚未提供合併付款分組，請更新 Code.gs 並將網頁應用程式部署為新版本，再重新整理。</p>';
 const warning=storeSalesData.undated?`<button type="button" class="salesHint" style="border:0;background:none;padding:0;cursor:pointer;text-decoration:underline;color:inherit;font:inherit;font-size:12px" onclick="openUndatedStoreSales()">${storeSalesData.undated} 筆資料缺少可辨識的日期，未列入統計。</button>`:'';
 if(summary){
-if(query.length===2){summary.textContent=query+'月營業額 $'+money(days.reduce((sum,item)=>sum+Number(item.total||0),0));summary.hidden=false;}
+if(query.length===2){summary.textContent=year+'年'+query+'月營業額 $'+money(days.reduce((sum,item)=>sum+Number(item.total||0),0));summary.hidden=false;}
 else if(!query){summary.textContent=year+'年總營業額 $'+money(days.reduce((sum,item)=>sum+Number(item.total||0),0));summary.hidden=false;}
 else{summary.textContent='';summary.hidden=true;}
 }
