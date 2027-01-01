@@ -3073,7 +3073,18 @@ function launchRefreshProductImageLinks(){
   if(url)link.setAttribute('href',url);else link.removeAttribute('href');
  });
 }
-function launchImage(v){const url=launchSafeURL(v);return esc(window.jiwuImageURL?window.jiwuImageURL(url):url);}
+// A newly committed cover can still be propagating through the image CDN.
+ // Render the exact local upload immediately, while persisting only its verified URL.
+const launchCoverPreviewData=new Map();
+function launchRememberCoverPreview(url,file){
+ if(!url||!file)return;
+ let preview;try{preview=URL.createObjectURL(file);}catch{return;}
+ const drop=key=>{const old=launchCoverPreviewData.get(key);if(old){launchCoverPreviewData.delete(key);URL.revokeObjectURL(old);}};
+ drop(url);launchCoverPreviewData.set(url,preview);
+ while(launchCoverPreviewData.size>3)drop(launchCoverPreviewData.keys().next().value);
+ setTimeout(()=>{if(launchCoverPreviewData.get(url)===preview)drop(url);},120000);
+}
+function launchImage(v){const url=launchSafeURL(v);return esc(launchCoverPreviewData.get(url)||(window.jiwuImageURL?window.jiwuImageURL(url):url));}
 function launchColor(v){return /^#[0-9a-f]{6}$/i.test(String(v||''))?String(v):'#617AA6';}
 function launchFooterText(g){
  const custom=String(g.footer||'').trim();
@@ -11433,7 +11444,7 @@ async function launchDirectBannerFile(field,file){
  if(!field?.isConnected||field.dataset.uploading)return;
  const input=field.querySelector('input[type=url]'),status=field.querySelector('[data-direct-banner-status]'),retry=field.querySelector('[data-direct-retry]');
  if(!input||!status)return;
- if(file)field.jiwuPendingCover=file;else file=field.jiwuPendingCover;
+ if(file){field.jiwuPendingCover=file;field.jiwuPendingCoverStamp='';}else file=field.jiwuPendingCover;
  if(!file)return;
  const activeGroup=launchCurrent,current=input.value,controller=new AbortController();
  const form=field.closest('form[data-banner-color-flow]'),panel=launchPanelIndex;
@@ -11452,8 +11463,8 @@ async function launchDirectBannerFile(field,file){
   if(work){work.colors=launchBannerColorsFromImage(photo);launchUpdatePendingCoverColors(work);}
   await launchRobotSaveBackup({id:'cover-'+launchId(),name:activeGroup?.name||'草稿首圖',created:new Date().toISOString(),cover:data,coverName:file.name,originals:[],products:[]});
   if(!active())return;
-  status.textContent='上傳首圖到圖床…';
-  const stamp=new Date(Date.now()+8*3600000).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','_');
+  status.textContent=work?'上傳首圖到圖床… 可先選主色。':'上傳首圖到圖床…';
+  const stamp=field.jiwuPendingCoverStamp||(field.jiwuPendingCoverStamp=new Date(Date.now()+8*3600000).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','_'));
   const url=await launchDirectCoverReceipt(file,data,imageType,stamp,controller.signal);
   if(!active())return;
   if(!launchCoverStoredURL(url,imageType))throw Error('圖床未回傳有效網址。');
@@ -11465,7 +11476,7 @@ async function launchDirectBannerFile(field,file){
    input.value=url;input.dispatchEvent(new Event('change',{bubbles:true}));status.textContent='已上傳並填入首圖網址，團資料尚未儲存。';
    if(work){work.url=url;launchUpdatePendingCoverColors(work);launchFinishPendingCover(work);}
   }
-  field.jiwuPendingCover=null;
+  field.jiwuPendingCover=null;field.jiwuPendingCoverStamp='';
  }catch(error){if(active()){if(work)launchReturnFromPendingCover(work);status.textContent=String(error.message||error)+' 原有網址未變更。';retry.hidden=false;}}
  finally{delete field.dataset.uploading;if(form)form.noValidate=false;for(const btn of field.querySelectorAll('button'))btn.disabled=false;}
 }
@@ -11596,18 +11607,14 @@ async function launchDirectCoverReceipt(file,data,ext,stamp,signal){
    return versioned;
   }catch{return null;}finally{clearTimeout(timer);probeController.signal.removeEventListener('abort',abort);}
  };
- const confirm=async url=>{
-  for(let n=0;n<7&&!probeController.signal.aborted;n++){
-   const ready=await check(url);if(ready)return ready;
-   if(!await delay(Math.min(4000,1000*(n+1))))break;
-  }
-  throw Error(signal.aborted?'已取消上傳。':'圖床圖片尚未能讀取，已保留原圖；請稍後重試。');
- };
- // The deterministic probe may recover the successful commit if the upload
- // response was lost. It may only release the lease after the bytes match.
+ // The backend computed Git blob SHA from the original bytes and checked the
+ // GitHub contents API response against it. A raw-CDN cache miss is not an
+ // upload failure and must not block application of a confirmed URL.
  const upload=launchGitHubImages([data],{signal,stamps:[stamp],onReceiptVerified:release=>{releaseVerified=release;}}).then(urls=>{
   if(urls?.length!==1||!launchCutoutGitHubURL(urls[0],ext))throw Error('圖床未回傳有效網址。');
-  return confirm(urls[0]);
+  const receipt=urls.details?.[0];
+  if(!receipt||receipt.url!==urls[0]||! /^[0-9a-f]{40}$/.test(String(receipt.sha||'')))throw Error('圖床未回傳有效上傳確認。');
+  return urls[0]+'?v=cover-'+receipt.sha;
  });
  const recover=(async()=>{
   if(!await delay(18000))return;
@@ -11618,7 +11625,9 @@ async function launchDirectCoverReceipt(file,data,ext,stamp,signal){
  })().catch(()=>undefined);
  const never=new Promise(()=>{});
  try{
-  return await Promise.race([upload.catch(async err=>{if(signal.aborted||err?.code==='GITHUB_SETUP')throw err;const ready=await check(deterministic);if(ready){releaseVerified?.();return ready;}throw err;}),recover.then(u=>u||never)]);
+  const verified=await Promise.race([upload.catch(async err=>{if(signal.aborted||err?.code==='GITHUB_SETUP')throw err;const ready=await check(deterministic);if(ready){releaseVerified?.();return ready;}throw err;}),recover.then(u=>u||never)]);
+  launchRememberCoverPreview(verified,file);
+  return verified;
  }finally{stop();signal.removeEventListener('abort',stop);}
 }
 function launchPickBannerColor(colors=[]){
