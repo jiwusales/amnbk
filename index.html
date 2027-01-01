@@ -14572,7 +14572,8 @@ let inventorySearch='';
 let inventorySearchTimer=null;
 let inventoryResizeTimer=null;
 let inventoryOrderDirty=false;
-let inventoryPendingPublishIds=[],inventoryPublishScopeRows=[];
+let inventoryPendingPublishIds=[],inventoryPublishScopeRows=[],inventoryAwaitingPublishRead=false;
+let inventoryRestoredPendingDraftIds=[];
 const inventoryPositionedDraftIds=new Set();
 const inventorySelectedPublishIds=new Set();
 function inventorySetPendingPublish(ids){const next=[...new Set((Array.isArray(ids)?ids:[]).map(String).filter(Boolean))].sort();const changed=JSON.stringify(next)!==JSON.stringify(inventoryPendingPublishIds);inventoryPendingPublishIds=next;for(const id of inventorySelectedPublishIds)if(!next.includes(id))inventorySelectedPublishIds.delete(id);for(const id of inventoryPositionedDraftIds)if(!next.includes(id))inventoryPositionedDraftIds.delete(id);return changed;}
@@ -14620,7 +14621,8 @@ function inventoryObserveQueuedWrites(){const jobs=backendWriteQueue.filter(job=
 function inventoryRestoreOrderCache(cached){inventoryPendingMoves=cached.orderDirty&&Array.isArray(cached.pendingMoves)?cached.pendingMoves.filter(move=>Array.isArray(move)&&move.length===3):[];inventoryPendingMoveIds=Array.isArray(cached.pendingMoveIds)?cached.pendingMoveIds:inventoryPendingMoves.map(([source,target,side])=>[String(inventoryRows.find(item=>Number(item.row)===Number(source))?.itemId??''),String(inventoryRows.find(item=>Number(item.row)===Number(target))?.itemId??''),side]);inventoryOrderDirty=inventoryPendingMoves.length>0;inventoryOrderSaveRequest=cached.orderSaveRequest&&typeof cached.orderSaveRequest==='object'?cached.orderSaveRequest:null;if(typeof cached.category==='string')inventoryCategory=cached.category;if(['目錄','有庫存','無庫存','缺貨','全部'].includes(cached.status))inventoryStatus=cached.status;}
 function inventoryResolvedPendingMoves(){const rows=new Map(inventoryRows.map(item=>[String(item.itemId??''),Number(item.row)]));return inventoryPendingMoves.map((move,index)=>{const ids=inventoryPendingMoveIds[index];if(!ids?.[0]||!ids?.[1]||!rows.has(String(ids[0]))||!rows.has(String(ids[1])))throw new Error('排序中的商品資料已變更，請重新載入後再調整排序');return [rows.get(String(ids[0])),rows.get(String(ids[1])),move[2]];});}
 function inventoryMergeSortedRows(rows,pendingPublishIds){
-const previousDrafts=new Set(inventoryPendingPublishIds);
+const previousDrafts=new Set([...inventoryPendingPublishIds,...inventoryRestoredPendingDraftIds]);
+inventoryRestoredPendingDraftIds=[];
 const previousOrder=inventoryRestoredSortOrder||inventoryRows.map(item=>String(item.itemId??''));
 inventorySetPendingPublish(pendingPublishIds);
 const freshById=new Map(rows.filter(item=>item.itemId!=null).map(item=>[String(item.itemId),item]));
@@ -18648,27 +18650,32 @@ if(cached){inventoryRows=cached.rows;inventoryHeaders=cached.headers;inventorySe
 const draft=inventoryReadSortDraft();
 if(draft?.dirty){
  inventoryRestoredSortOrder=draft.orderIds;inventoryPendingMoveIds=draft.moveIds;inventoryRebaseSortDraftMoves();inventoryOrderDirty=true;inventoryOrderSaveRequest=draft.orderSaveRequest&&typeof draft.orderSaveRequest==='object'?draft.orderSaveRequest:null;
- if(Array.isArray(draft.pendingPublishIds))inventorySetPendingPublish([...inventoryPendingPublishIds,...draft.pendingPublishIds]);
+ // The sorting draft stores historical IDs for replay only. It cannot turn a published product back into a draft.
+ if(Array.isArray(draft.pendingPublishIds))inventoryRestoredPendingDraftIds=draft.pendingPublishIds.map(String);
  if(typeof draft.category==='string')inventoryCategory=draft.category;if(['目錄','有庫存','無庫存','缺貨','全部'].includes(draft.status))inventoryStatus=draft.status;
  inventoryRows=inventoryRowsByDraftOrder(inventoryRows,draft.orderIds);
 }else if(draft?.dirty===false){inventoryPendingMoves=[];inventoryPendingMoveIds=[];inventoryOrderDirty=false;inventoryOrderSaveRequest=null;if(!cached||Number(draft.savedAt)>=Number(cached.savedAt))inventoryLoadedAt=0;}
 if(Array.isArray(draft?.positionedDraftIds)){
  for(const id of draft.positionedDraftIds)if(typeof id==='string'&&/^[1-9][0-9]*$/.test(id))inventoryPositionedDraftIds.add(id);
 }
-if(inventoryLoaded)prepareInventoryRows();
+if(inventoryLoaded){
+ prepareInventoryRows();
+ if(navigator.onLine&&(inventoryPendingPublishIds.length||inventoryRestoredPendingDraftIds.length)){inventoryAwaitingPublishRead=true;inventoryLoadedAt=0;}
+}
 }
 function saveInventorySessionCache(){
 inventorySaveSortDraft();if(!inventoryLoaded)return;let payload;try{payload=JSON.stringify({savedAt:Date.now(),availabilityCheckedAt:inventoryAvailabilityCheckedAt,headers:inventoryHeaders,pendingPublishIds:inventoryPendingPublishIds,orderDirty:inventoryOrderDirty,pendingMoves:inventoryPendingMoves,pendingMoveIds:inventoryPendingMoveIds,orderSaveRequest:inventoryOrderSaveRequest,category:inventoryCategory,status:inventoryStatus,rows:inventoryRows.map(item=>{const copy={...item};delete copy._searchText;return copy;})});}catch(_){return;}
 for(const [store,key] of [['sessionStorage',INVENTORY_SESSION_CACHE_KEY],['localStorage',INVENTORY_PERSISTENT_CACHE_KEY]]){try{window[store].setItem(key,payload);}catch(_){}}
 }
 async function loadInventory(force=false,mergeOrder=false){
+if(inventoryAwaitingPublishRead){force=true;mergeOrder=true;}
 if(inventoryOrderDirty&&!force)return;
 if(inventoryProductSaves.size)await Promise.allSettled([...inventoryProductSaves.values()]);
 if(inventoryLoadPromise){if(!mergeOrder)return inventoryLoadPromise;await inventoryLoadPromise;}
 if(inventoryLoaded&&!force&&Date.now()-inventoryLoadedAt<INVENTORY_BROWSER_CACHE_MS)return;
 const grid=document.getElementById('inventoryGrid');if(grid&&!inventoryLoaded)grid.innerHTML='<div class="loading">載入商品庫存中…</div>';
-inventoryLoadPromise=(async()=>{try{const read=backendBeginPageRead('inventory'),epoch=read.epoch;let data=await api('inventory',{compact:'1',fresh:force||backendSyncDirty.has('inventory')?'1':'0'});if(inventoryProductSaves.size){await Promise.allSettled([...inventoryProductSaves.values()]);data=await api('inventory',{compact:'1',fresh:'1'});}if(read.auth!==authToken||epoch!==(backendSyncPageEpochs.get('inventory')||0)||backendSyncPageBusy('inventory')||(inventoryOrderDirty&&!mergeOrder)||backendDeferRead('inventory',inventoryLoaded))return;const freshRows=data.format==='inventory-matrix-v1'?(data.rows||[]).map((row,index)=>({row:row[0],itemId:(data.rowIds||[])[index]||null,values:row[1]||[],display:row[2]||row[1]||[],formulas:row[3]||[],image:row[4]||''})):(data.rows||[]);if(inventoryOrderDirty)inventoryRows=inventoryMergeSortedRows(freshRows,data.pendingPublishIds);else{inventorySetPendingPublish(data.pendingPublishIds);inventoryRows=freshRows;}inventoryHeaders=data.headers||[];inventoryAvailabilityCheckedAt=availabilityTimestamp(data.availabilityCheckedAt);inventoryPaintAvailabilityTime();prepareInventoryRows();inventoryLoaded=true;inventoryLoadedAt=Date.now();saveInventorySessionCache();if(!inventoryOrderDirty)backendApplyPageRead(read,data);if(backendInputFocused()){backendDeferPaint('inventory');const input=document.getElementById('inventorySearch');if(input===document.activeElement&&input.value.trim())scheduleInventorySearch(input.value);}else renderInventoryContent();}
-catch(e){if(grid&&!inventoryLoaded)grid.innerHTML=`<div class="empty">${esc(jiwuErrorText(e,'data'))}<br><button class="btn light" onclick="loadInventory(true)">重新載入</button></div>`;}
+inventoryLoadPromise=(async()=>{try{const read=backendBeginPageRead('inventory'),epoch=read.epoch;let data=await api('inventory',{compact:'1',fresh:force||backendSyncDirty.has('inventory')?'1':'0'});if(inventoryProductSaves.size){await Promise.allSettled([...inventoryProductSaves.values()]);data=await api('inventory',{compact:'1',fresh:'1'});}if(read.auth!==authToken||epoch!==(backendSyncPageEpochs.get('inventory')||0)||backendSyncPageBusy('inventory')||(inventoryOrderDirty&&!mergeOrder)||(!inventoryAwaitingPublishRead&&backendDeferRead('inventory',inventoryLoaded)))return;const checkingPublication=inventoryAwaitingPublishRead;inventoryAwaitingPublishRead=false;const freshRows=data.format==='inventory-matrix-v1'?(data.rows||[]).map((row,index)=>({row:row[0],itemId:(data.rowIds||[])[index]||null,values:row[1]||[],display:row[2]||row[1]||[],formulas:row[3]||[],image:row[4]||''})):(data.rows||[]);if(inventoryOrderDirty)inventoryRows=inventoryMergeSortedRows(freshRows,data.pendingPublishIds);else{inventoryRestoredPendingDraftIds=[];inventorySetPendingPublish(data.pendingPublishIds);inventoryRows=freshRows;}inventoryHeaders=data.headers||[];inventoryAvailabilityCheckedAt=availabilityTimestamp(data.availabilityCheckedAt);inventoryPaintAvailabilityTime();prepareInventoryRows();inventoryLoaded=true;inventoryLoadedAt=Date.now();saveInventorySessionCache();if(!inventoryOrderDirty)backendApplyPageRead(read,data);if(!checkingPublication&&backendInputFocused()){backendDeferPaint('inventory');const input=document.getElementById('inventorySearch');if(input===document.activeElement&&input.value.trim())scheduleInventorySearch(input.value);}else renderInventoryContent();}
+catch(e){if(grid&&(!inventoryLoaded||inventoryAwaitingPublishRead))grid.innerHTML=`<div class="empty">${esc(jiwuErrorText(e,'data'))}<br><button class="btn light" onclick="loadInventory(true)">重新載入</button></div>`;}
 finally{inventoryLoadPromise=null;}})();
 return inventoryLoadPromise;
 }
@@ -18691,7 +18698,7 @@ searchInput.addEventListener('compositionend',()=>{inventoryComposing=false;sche
 searchInput.addEventListener('input',event=>{if(!event.isComposing&&!inventoryComposing)scheduleInventorySearch(searchInput.value);});
 const statusSelect=document.getElementById('inventoryStatus');if(statusSelect)statusSelect.value=inventoryStatus;
 fitSelectWidth(statusSelect);
-if(inventoryLoaded&&(!inventoryOrderDirty||!inventoryRestoredSortOrder||!navigator.onLine))renderInventoryContent();
+if(inventoryLoaded&&!inventoryAwaitingPublishRead&&(!inventoryOrderDirty||!inventoryRestoredSortOrder||!navigator.onLine))renderInventoryContent();
 loadInventory(inventoryOrderDirty,inventoryOrderDirty).then(()=>{if(inventoryLoaded&&!document.getElementById('inventoryGrid')?.children.length)renderInventoryContent();});
 }
 let inventoryComposing=false;
@@ -18897,7 +18904,7 @@ function inventoryRenderStableCards(grid,items){
 function renderInventoryContent(){
 inventoryRefreshOrderSaveButton();
 inventoryPaintAvailabilityTime();
-const grid=document.getElementById('inventoryGrid');if(!grid)return;
+const grid=document.getElementById('inventoryGrid');if(!grid||inventoryAwaitingPublishRead)return;
 const categoryIndex=inventoryHeaderIndex(inventoryCategoryHeaders);
 let currentCategory='';
 const categoryByRow=inventoryRows.map(item=>{const value=inventoryCategoryCell(item,categoryIndex);if(value)currentCategory=value;return currentCategory;});
@@ -19228,6 +19235,7 @@ async function saveInventoryOrder(){
   for(const id of (result.publishedIds||[]))inventorySelectedPublishIds.delete(String(id));
   inventoryRetainUnpublishedDraftOrder();inventoryOrderSaveRequest=null;inventoryLoadedAt=Date.now();if(!inventoryOrderDirty)inventoryClearSortDraft();
   prepareInventoryRows();saveInventorySessionCache();renderInventoryContent();
+  if(publishSnapshot.length)launchCompletionToast('已上架 '+result.publishedIds.length+' 筆商品');
   const known=new Set(inventoryRows.map(item=>String(item.itemId??'')));
   if(publishSnapshot.length||inventoryPendingPublishIds.some(id=>!known.has(id)))await loadInventory(true,true);
  }catch(e){alert(jiwuErrorText(e,'system'));}
@@ -23318,13 +23326,14 @@ async function backendSyncRefreshCurrent(page,manual=false,fromSync=null){
   rememberOrderSnapshot(data);
   onlineLoadedAt=Date.now();saveOnlineSessionCache();
  }else if(page==='inventory'){
-  const wasOrderDirty=inventoryOrderDirty,previousPending=inventoryPendingPublishIds;
+  const wasOrderDirty=inventoryOrderDirty,previousPending=inventoryPendingPublishIds,checkingPublication=inventoryAwaitingPublishRead;
+  inventoryAwaitingPublishRead=false;
   inventoryAvailabilityCheckedAt=availabilityTimestamp(data.availabilityCheckedAt);inventoryPaintAvailabilityTime();
   let rows=data.format==='inventory-matrix-v1'?(data.rows||[]).map((row,index)=>({row:row[0],itemId:(data.rowIds||[])[index]||null,values:row[1]||[],display:row[2]||row[1]||[],formulas:row[3]||[],image:row[4]||''})):(data.rows||[]);
   const comparable=items=>items.map(({_searchText,...item})=>item);
   if(wasOrderDirty)rows=inventoryMergeSortedRows(rows,data.pendingPublishIds);else inventorySetPendingPublish(data.pendingPublishIds);
   const pendingPublishChanged=JSON.stringify(previousPending)!==JSON.stringify(inventoryPendingPublishIds);
-  if(wasOrderDirty||pendingPublishChanged||backendSyncPendingPaint.has(page)||JSON.stringify(data.headers||[])!==JSON.stringify(inventoryHeaders)||JSON.stringify(comparable(rows))!==JSON.stringify(comparable(inventoryRows))){inventoryRows=rows;inventoryHeaders=data.headers||[];inventoryAvailabilityCheckedAt=availabilityTimestamp(data.availabilityCheckedAt);inventoryPaintAvailabilityTime();prepareInventoryRows();renderInventoryContent();}
+  if(checkingPublication||wasOrderDirty||pendingPublishChanged||backendSyncPendingPaint.has(page)||JSON.stringify(data.headers||[])!==JSON.stringify(inventoryHeaders)||JSON.stringify(comparable(rows))!==JSON.stringify(comparable(inventoryRows))){inventoryRows=rows;inventoryHeaders=data.headers||[];inventoryAvailabilityCheckedAt=availabilityTimestamp(data.availabilityCheckedAt);inventoryPaintAvailabilityTime();prepareInventoryRows();renderInventoryContent();}
   inventoryLoaded=true;inventoryLoadedAt=Date.now();saveInventorySessionCache();
  }else if(page==='ship'){
   if(JSON.stringify(data)!==JSON.stringify(shipDataCache)){shipDataCache=data;drawShip(data);}shipLoadedAt=Date.now();saveBackendSnapshot('ship',data);
