@@ -20976,7 +20976,7 @@ function openOnlineOrderMergePicker(){
  const customer=String(getCustomerName(source[0])||'').trim();
  if(!customer||source.some(row=>String(getCustomerName(row)||'').trim()!==customer))return alert('只能合併同一位客人的訂單');
  const ids=new Set(source.map(row=>String(row.itemId)));
- const regularOnly=false;
+ const regularOnly=!isFaceToFaceView;
  const orders=[...groupOnlineOrders(onlineRows.filter(row=>String(getCustomerName(row)||'').trim()===customer&&(!regularOnly||!isRestockRow(row)))).values()].filter(order=>!order.items.some(row=>ids.has(String(row.itemId)))&&order.items.every(row=>row.itemId)).sort((a,b)=>orderNewestTime(b)-orderNewestTime(a));
  document.getElementById('orderMergePicker')?.remove();
  const box=document.createElement('section');box.id='orderMergePicker';box.className='orderMergePicker';box.setAttribute('aria-label','選擇合併訂單');
@@ -22161,8 +22161,8 @@ onclick="createSelectedShip()">
 function isRestockRow(row){
 return cargoCategory(getOnlineData(row,['貨況','狀態']))==='補貨登記';
 }
-function renderRestockSection(rows){
-return `<section class="restockSection"><div class="cardHead"><strong>補貨登記</strong><span>${rows.length} 件</span></div><div class="restockItems">${rows.map(row=>`<div class="restockSwipeRow" data-restock-item-id="${esc(String(row.itemId??''))}" ontouchstart="startRestockSwipe(event,this)" ontouchend="endRestockSwipe(event,this)" ontouchcancel="this._restockSwipe=null"><div class="groupCardItem"><input class="check restockPurchaseCheck" type="checkbox" aria-label="已買到 ${esc(getOnlineData(row,['名稱','商品名稱']))}" onchange="purchaseRestockItem(this,${Number(row.row)})" ${pendingRestockRows.has(Number(row.row))?'checked disabled':''}><span class="groupCardItemName"><span class="restockOriginalDate">${esc(formatOnlineTime(getOnlineData(row,['購買時間','時間'])))}</span>${onlineOrderGroupLink(row)}${esc(getOnlineData(row,['名稱','商品名稱']))}</span><span class="groupCardItemPrice">$${money(getOnlineData(row,['售價','價格'])||0)}</span></div><button type="button" class="restockSwipeDelete orderDelete" onclick="deleteRestockItem(this)" ${restockSwipeBusy()?'disabled':''}>刪除</button></div>`).join('')}</div></section>`;
+function renderRestockSection(rows,showCustomer=false){
+return `<section class="restockSection"><div class="cardHead"><strong>補貨登記</strong><span>${rows.length} 件</span></div><div class="restockItems">${rows.map(row=>`<div class="restockSwipeRow" data-restock-item-id="${esc(String(row.itemId??''))}" ontouchstart="startRestockSwipe(event,this)" ontouchend="endRestockSwipe(event,this)" ontouchcancel="this._restockSwipe=null"><div class="groupCardItem"><input class="check restockPurchaseCheck" type="checkbox" aria-label="已買到 ${esc(getOnlineData(row,['名稱','商品名稱']))}" onchange="purchaseRestockItem(this,${Number(row.row)})" ${pendingRestockRows.has(Number(row.row))?'checked disabled':''}><span class="groupCardItemName"><span class="restockOriginalDate">${esc(formatOnlineTime(getOnlineData(row,['購買時間','時間'])))}</span>${showCustomer?`<button type="button" class="customerLink" data-restock-customer="${esc(getCustomerName(row)||'')}" onclick="openCustomer(this.dataset.restockCustomer)">${esc(getCustomerName(row)||'未填姓名')}</button>｜`:''}${onlineOrderGroupLink(row)}${esc(getOnlineData(row,['名稱','商品名稱']))}</span><span class="groupCardItemPrice">$${money(getOnlineData(row,['售價','價格'])||0)}</span></div><button type="button" class="restockSwipeDelete orderDelete" onclick="deleteRestockItem(this)" ${restockSwipeBusy()?'disabled':''}>刪除</button></div>`).join('')}</div></section>`;
 }
 function restockSwipeBusy(){return pendingRestockRows.size>0||onlineEditQueue.some(job=>job.restockOnly);}
 function startRestockSwipe(event,row){
@@ -22208,8 +22208,8 @@ onlineLoadedAt=Date.now();saveOnlineSessionCache();
 }catch(e){checkbox.checked=false;alert(jiwuErrorText(e,'system'));}
 finally{
 pendingRestockRows.delete(rowNumber);onlineMutationRevision++;checkbox.disabled=false;
-if(document.getElementById('onlineResult')&&isCustomerView&&onlineSearchText===customer){
-showOrderCards(onlineRows.filter(item=>String(getCustomerName(item)||'').trim()===customer),customer);
+if(document.getElementById('onlineResult')&&document.body.dataset.page==='online'){
+refreshCargoViewKeepingScroll();
 }
 }
 }
@@ -22398,11 +22398,12 @@ const whole=onlineWholeOrderCards(matchedRows);
 rows=whole.rows;
 const customerNames=new Set(rows.map(row=>String(getCustomerName(row)||'未填姓名').trim()));
 const singleCustomerView=isCustomerView&&customerNames.size===1;
-const orders=whole.orders;
-// Both search and customer detail render the complete canonical order.
- // Keep the existing customer-detail restock purchase shortcut without removing
- // its items from the order card, altering the card's totals or payment identity.
-const restockRows=singleCustomerView?rows.filter(isRestockRow):[];
+// Search and customer detail share the same regular order grouping.
+ // Restock registrations are rendered only in their separate purchase section.
+ // Preserve the existing dedicated face-to-face layout and group scope.
+const separateRestock=!isFaceToFaceView;
+const restockRows=separateRestock?rows.filter(row=>isRestockRow(row)&&(!isGroupView||whole.isMatch(row))):[];
+const orders=separateRestock?groupOnlineOrders(rows.filter(row=>!isRestockRow(row))):whole.orders;
 let totalAmount=0;
 const summaryRows=isGroupView?matchedRows:rows;
 summaryRows.forEach(row=>{if(isRestockRow(row))return;totalAmount+=numberValue(getOnlineData(row,['售價','價格']))+numberValue(getOnlineData(row,['運費']));});
@@ -22521,7 +22522,7 @@ const headClass=section==='現貨'?'faceStockHead':section==='預訂'?'facePreor
 html+=`<div class="card faceOrderSection"><div class="cardHead faceOrderHead ${headClass}"><span>${section}區</span><span>${cards.length} 筆訂單</span></div><div class="groupCards orderCards">${cards.length?cards.join(''):'<div class="empty">目前沒有面交訂單</div>'}</div></div>`;
 });
 }
-html+=`${restockRows.length?renderRestockSection(restockRows):''}`;
+html+=`${restockRows.length?renderRestockSection(restockRows,!singleCustomerView):''}`;
 if(pageCount>1){
 html+=`<nav class="onlineOrderPager" aria-label="訂單分頁" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:10px;padding:18px;font-size:12px;color:#777"><button type="button" class="btn light" onclick="changeOnlineOrderPage(${currentPage-1})" ${currentPage===1?'disabled':''}>上一頁</button><label>第 <select aria-label="訂單頁數" onchange="changeOnlineOrderPage(this.value)">${Array.from({length:pageCount},(_,i)=>`<option value="${i+1}" ${i+1===currentPage?'selected':''}>${i+1}</option>`).join('')}</select> / ${pageCount} 頁</label><button type="button" class="btn light" onclick="changeOnlineOrderPage(${currentPage+1})" ${currentPage===pageCount?'disabled':''}>下一頁</button><span>每頁 ${pageSize} 筆｜共 ${ordersToRender.length} 筆訂單，統計包含全部結果</span></nav>`;
 }
