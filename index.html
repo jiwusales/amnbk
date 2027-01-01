@@ -3645,7 +3645,10 @@ async function launchMoveRequestWithReadback(params,write=apiRequest,read=apiReq
 }
 async function launchPostRequest(action,params={}){
  if(action==='launchMove')return launchMoveRequestWithReadback(params);
- return launchIsNativeNaganoCheck(action,params,launchCurrent)
+ // The installed Chrome order helper replaces window.apiRequest for stock actions
+ // and calls the browsing computer's loopback service. Use the configured JIWU
+ // backend instead: M4 owns stock checks even when browsing from another Mac.
+ return action==='launchCheckAvailability'
   ?launchNativeAdminRequest(action,params):apiRequest(action,params);
 }
 
@@ -14685,7 +14688,7 @@ let isFaceToFaceView=false;isStarredView=false;
 const apiReadActions=new Set(['customerOrderBlockStatus','customerOrderBlockList','inventoryClosedBarcodeLookup','launchSocialStatus','inventoryPhotoSearch','launchUsdReferenceRate','launchAnnouncementPreview','launchImportProductDetails','launchLineFriendsProductSizes','helperLoadPlan','customerBindingList','launchPriceHistory','manualOrderSuggestions','storeCart','launchImageProxy','backendSync','purchaseChannels','purchaseOrders','purchaseMatch','helperSnapshot','authWarmup','authCheck','storeProduct','inventory','storeActiveSalesperson','storeSales','launchList','launchGet','launchAuxSheet','online','onlineCustomer','group','ship','customerLineChatData']);
 const apiPendingReads=new Map();
 function api(action,params={},progressId){
-if(!apiReadActions.has(action)){const snapshot=backendPrepareWrite(action,params);return backendTrackWrite(action,()=>apiRequest(action,snapshot),snapshot,progressId);}
+if(!apiReadActions.has(action)){const snapshot=backendPrepareWrite(action,params);return backendTrackWrite(action,()=>['checkInventoryAvailability','launchCheckAvailability'].includes(action)?launchNativeAdminRequest(action,snapshot):apiRequest(action,snapshot),snapshot,progressId);}
 const key=JSON.stringify([action,authToken,backendSyncEpoch,params[backendAutoRoute]||'',Object.entries(params).filter(([name,value])=>name!=='ifRevision'||value!=='').sort(([a],[b])=>a.localeCompare(b))]);
 if(apiPendingReads.has(key))return apiPendingReads.get(key);
 const request=apiRequest(action,params).finally(()=>{if(apiPendingReads.get(key)===request)apiPendingReads.delete(key);});
@@ -17848,13 +17851,13 @@ function inventoryAvailabilityRequest(row,progress){
  const action='checkInventoryAvailability',snapshot=backendPrepareWrite(action,{row,requestId:crypto.randomUUID()});
  const requestAuth=authToken;
  return backendTrackWrite(action,async()=>{
-  try{return await apiRequest(action,snapshot);}
+  try{return await launchNativeAdminRequest(action,snapshot);}
   catch(error){
    const transient=[502,503,504].includes(error?.status)||error?.name==='TypeError'&&/fetch|network|load failed/i.test(String(error.message));
    if(!transient||!navigator.onLine||requestAuth!==authToken)throw error;
    await new Promise(resolve=>setTimeout(resolve,650));
    if(requestAuth!==authToken)throw error;
-   return apiRequest(action,snapshot);
+   return launchNativeAdminRequest(action,snapshot);
   }
  },snapshot,progress);
 }
