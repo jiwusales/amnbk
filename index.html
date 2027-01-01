@@ -9540,7 +9540,17 @@ function launchSendCutoutImage(dataUrl,options,valid){
 }
 
 async function launchSendEditedCutout(dataUrl,options,valid,target){
- const urls=await launchSendCutoutImage(dataUrl,target?{...options,path:target.path,sha:target.sha,autoOverwrite:true}:options,valid);
+ let urls;
+ try{
+  urls=await launchSendCutoutImage(dataUrl,target?{...options,path:target.path,sha:target.sha,autoOverwrite:true}:options,valid);
+ }catch(error){
+  // A stale original version or a concurrent commit must not lose the edited pixels.
+  // Save a separate image for this exact product; never force-overwrite another revision.
+  if(!target||!(/圖片版本或檔名衝突|圖片檔名衝突/.test(String(error?.message||''))))throw error;
+  if(options.signal?.aborted||!valid())throw error;
+  target=null;
+  urls=await launchSendCutoutImage(dataUrl,options,valid);
+ }
  if(!target){if(!launchCutoutGitHubURL(urls?.[0],null))throw Error('圖庫未確認上傳。');return {url:urls[0],reused:false};}
  const r=urls.details?.[0];if(!r||r.path!==target.path||!/^[a-f0-9]{40}$/.test(r.sha)||r.url!==jiwuOwnedEditURL(target.path))throw Error('圖庫未確認覆蓋，原圖已保留。');
  jiwuSignalOwnedEdit(r.path,r.sha,target.sha);return {url:r.url,reused:true,sha:r.sha};
@@ -9604,7 +9614,7 @@ async function launchProductImageCutout(button,quick=false){
  const localTool=location.port==='7791'&&location.protocol==='http:';
  const tool=new URL('/image-tools/remove.html',localTool?location.origin:'https://jiwusales.github.io');
  const requestId=typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,'0')).join('');
- tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,auth:'parent',v:'20261230-reuse-image'}).toString();
+ tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,auth:'parent',v:'20270101-paste-new-file'}).toString();
  const connectedLaunch=launchProductCutoutWindow&&!launchProductCutoutWindow.closed;
  const connectedInventory=inventoryCutoutEditor&&!inventoryCutoutEditor.closed;
  let editor=connectedLaunch?launchProductCutoutWindow:connectedInventory?inventoryCutoutEditor:null;
@@ -9776,7 +9786,7 @@ async function launchProductImageCutout(button,quick=false){
      sending=true;
      try{
       port.postMessage({started:true});
-      const saved=await launchSendEditedCutout(dataUrl,{stamps:[stamp],signal:pending.signal,onSetup:()=>port.postMessage({setup:true})},valid,sourceTarget);
+      const saved=await launchSendEditedCutout(dataUrl,{stamps:[stamp],signal:pending.signal,onSetup:()=>port.postMessage({setup:true})},valid,data.newFile===true?null:sourceTarget);
       if(!valid())throw Error('商品或登入狀態已變更，未回填。');
       receipt={stamp,dataUrl,...saved};
       port.postMessage({url:receipt.url,reused:receipt.reused,sha:receipt.sha});
