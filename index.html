@@ -12267,7 +12267,7 @@ function launchNameRemovalChanges(text){
 }
 function launchNameRemovalOpen(){
  if(!launchCurrent||launchBusy)return;
- launchNameRemovalSession={group:launchCurrent,panel:launchPanelIndex};
+ launchNameRemovalSession={group:launchCurrent,panel:launchPanelIndex,selected:launchIsPrizeGroup()?new Set():null};
  let suggestedText='';
  for(const item of launchCurrent.items){
   if(!launchIsPrizeGroup()&&!launchCanvasContains(item))continue;
@@ -12277,19 +12277,44 @@ function launchNameRemovalOpen(){
    break;
   }
  }
- launchDialog(`<form data-explicit-confirm onsubmit="launchNameRemovalApply(event)"><h2>${launchNameRemovalLabel}</h2><p class="launchHelp">${launchIsPrizeGroup()?'移除本團商品名稱中的指定文字。':'移除目前畫布商品名稱中所有符合的指定文字，位置不限。共用同一商品的畫布也會更新名稱。'}</p><label>要移除的文字<input name="removeText" aria-label="要移除的文字" value="${esc(suggestedText)}" placeholder="例如：超級瑪利歐" oninput="launchNameRemovalPreview()" autocomplete="off"></label><p data-launch-name-count role="status"></p><div data-launch-name-preview style="max-height:45dvh;overflow:auto;overflow-wrap:anywhere"></div><div class="launchTools" style="margin-top:16px"><button class="btn light" type="button" onclick="launchNameRemovalSession=null;launchAllProducts()">取消</button><button class="btn" data-launch-name-apply type="submit" disabled>套用</button></div><p class="launchHelp">${launchIsPrizeGroup()?'套用後按 SAVE 儲存。':'套用後可用 ⬅︎ 復原，按 SAVE 儲存。'}</p></form>`);
+ launchDialog(`<form data-explicit-confirm onsubmit="launchNameRemovalApply(event)"><h2>${launchNameRemovalLabel}</h2><p class="launchHelp">${launchIsPrizeGroup()?'勾選要修改的商品，僅移除所選商品名稱中的指定文字。':'移除目前畫布商品名稱中所有符合的指定文字，位置不限。共用同一商品的畫布也會更新名稱。'}</p><label>要移除的文字<input name="removeText" aria-label="要移除的文字" value="${esc(suggestedText)}" placeholder="例如：超級瑪利歐" oninput="launchNameRemovalPreview()" autocomplete="off"></label><p data-launch-name-count role="status"></p><div data-launch-name-preview style="max-height:45dvh;overflow:auto;overflow-wrap:anywhere"></div><div class="launchTools" style="margin-top:16px"><button class="btn light" type="button" onclick="launchNameRemovalSession=null;launchAllProducts()">取消</button><button class="btn" data-launch-name-apply type="submit" disabled>套用</button></div><p class="launchHelp">${launchIsPrizeGroup()?'套用後按 SAVE 儲存。':'套用後可用 ⬅︎ 復原，按 SAVE 儲存。'}</p></form>`);
  launchNameRemovalPreview();
 }
 function launchNameRemovalPreview(){
  const dialog=document.getElementById('launchDialog'),input=dialog?.querySelector('[name="removeText"]');if(!input)return;
- const changes=launchNameRemovalChanges(input.value),count=dialog.querySelector('[data-launch-name-count]'),preview=dialog.querySelector('[data-launch-name-preview]'),button=dialog.querySelector('[data-launch-name-apply]');
+ const changes=launchNameRemovalChanges(input.value),preview=dialog.querySelector('[data-launch-name-preview]'),selected=launchNameRemovalSession?.selected;
+ if(selected){
+  // Keep the user's picks while typing; unmatched items cannot be changed.
+  const eligible=new Set(changes.map(change=>String(change.item.id)));
+  for(const id of selected)if(!eligible.has(id))selected.delete(id);
+  preview.innerHTML=changes.length?`<label style="display:flex;align-items:center;gap:8px;margin:8px 0"><input type="checkbox" data-name-remove-all onchange="launchNameRemovalSelectAll(this.checked)">全選／取消全選</label><table style="width:100%;table-layout:fixed;text-align:left"><colgroup><col style="width:30px"><col><col></colgroup><thead><tr><th></th><th>目前名稱</th><th>移除後</th></tr></thead><tbody>${changes.map(change=>`<tr><td><input type="checkbox" data-name-remove-id="${esc(String(change.item.id))}" aria-label="選取 ${esc(change.before)} ${esc(change.item.role||'')}" ${selected.has(String(change.item.id))?'checked':''} onchange="launchNameRemovalSelect(this)"></td><td style="padding:6px">${esc(change.before)}${change.item.role?`<small style="display:block;color:#888">${esc(change.item.role)}</small>`:''}</td><td style="padding:6px">${esc(change.after)}</td></tr>`).join('')}</tbody></table>`:'';
+  launchNameRemovalSelectionPaint();return;
+ }
+ const count=dialog.querySelector('[data-launch-name-count]'),button=dialog.querySelector('[data-launch-name-apply]');
  count.textContent=input.value.trim()?changes.length?`將修改 ${changes.length} 項商品`:'沒有可移除這段文字的商品。移除後名稱會變成空白的商品會保留。':'請輸入要移除的文字';
  preview.innerHTML=changes.length?`<table style="width:100%;table-layout:fixed;text-align:left"><thead><tr><th>目前名稱</th><th>移除後</th></tr></thead><tbody>${changes.map(change=>`<tr><td style="padding:6px">${esc(change.before)}</td><td style="padding:6px">${esc(change.after)}</td></tr>`).join('')}</tbody></table>`:'';
  button.disabled=!changes.length;
 }
+function launchNameRemovalSelectionPaint(){
+ const dialog=document.getElementById('launchDialog'),input=dialog?.querySelector('[name="removeText"]'),selected=launchNameRemovalSession?.selected;if(!input||!selected)return;
+ const boxes=[...dialog.querySelectorAll('[data-name-remove-id]')],count=boxes.filter(box=>selected.has(box.dataset.nameRemoveId)).length,all=dialog.querySelector('[data-name-remove-all]');
+ if(all){all.checked=boxes.length>0&&count===boxes.length;all.indeterminate=count>0&&count<boxes.length;}
+ dialog.querySelector('[data-launch-name-count]').textContent=input.value.trim()?boxes.length?`已選 ${count} / ${boxes.length} 項商品`:'沒有可移除這段文字的商品。移除後名稱會變成空白的商品會保留。':'請輸入要移除的文字';
+ dialog.querySelector('[data-launch-name-apply]').disabled=!count;
+}
+function launchNameRemovalSelect(box){
+ const selected=launchNameRemovalSession?.selected;if(!selected)return;
+ if(box.checked)selected.add(box.dataset.nameRemoveId);else selected.delete(box.dataset.nameRemoveId);
+ launchNameRemovalSelectionPaint();
+}
+function launchNameRemovalSelectAll(checked){
+ const selected=launchNameRemovalSession?.selected;if(!selected)return;
+ document.querySelectorAll('#launchDialog [data-name-remove-id]').forEach(box=>{box.checked=checked;if(checked)selected.add(box.dataset.nameRemoveId);else selected.delete(box.dataset.nameRemoveId);});
+ launchNameRemovalSelectionPaint();
+}
 function launchNameRemovalApply(event){
  event.preventDefault();if(launchBusy)return;
- const input=event.target.querySelector('[name="removeText"]'),changes=launchNameRemovalChanges(input?.value||'');if(!changes.length)return;
+ const input=event.target.querySelector('[name="removeText"]'),selected=launchNameRemovalSession?.selected,changes=launchNameRemovalChanges(input?.value||'').filter(change=>!selected||selected.has(String(change.item.id)));if(!changes.length)return;
  launchPushUndo();for(const change of changes)change.item.name=change.after;
  launchMark();document.getElementById('launchDialog')?.close();launchNameRemovalSession=null;launchRenderEditor();launchNotice(`已從 ${changes.length} 項商品名稱移除指定文字，按 SAVE 儲存`);
 }
