@@ -13930,14 +13930,14 @@ function launchFetchProductAvailability(group,item){
 }
 async function launchCheckProductAvailability(index,button){
  const group=launchCurrent,item=group?.items[index];if(launchSkipsAvailability(group)||!group?.id||!item||launchAvailabilityBatches.get(group.id)?.busy)return;
- if(launchAvailabilityCooldown(item)>Date.now()){launchCompletionToast('官網暫時限制查詢，請稍後重試');return;}
+ if(launchAvailabilityCooldown(item)>Date.now()){launchRefreshAvailabilityControls(launchAvailabilityKey(group,item));return;}
  const ok=await launchFetchProductAvailability(group,item);
  if(!ok){
   const failure=launchAvailabilityState(group,item),detail=failure.detail||'';
   if(launchDraftSource403(group,failure))return;
   const delay=launchAvailabilityRetryDelay(failure);
-  if(delay)launchRecordAvailabilityCooldown([item],delay);
-  const message=launchAvailabilityRetryDelay(failure)?'官網暫時限制查詢，請稍後重試':detail.includes('請開啟 Chrome')?'請開啟 Chrome「更新」設定檔與貨況外掛':'本次貨況待確認，可點商品卡或使用「重試待確認」';
+  if(delay){launchRecordAvailabilityCooldown([item],delay);return;}
+  const message=detail.includes('請開啟 Chrome')?'請開啟 Chrome「更新」設定檔與貨況外掛':'本次貨況待確認，可點商品卡或使用「重試待確認」';
   launchCompletionToast(message);
  }
 }
@@ -17871,8 +17871,10 @@ async function checkInventoryUrl(row){
   inventoryLoadedAt=Date.now();saveInventorySessionCache();
   if(result.available===null){
    const limited=/HTTP 429|限流|限制查詢|查詢過於頻繁/i.test(String(result.detail));
-   const minutes=Math.ceil((Number(result.retryAfter)||0)/60);
-   launchCompletionToast(limited?(minutes?'官網限制查詢，約 '+minutes+' 分鐘後再試，保留原貨況':'官網暫時限制查詢，保留原貨況'):'目前無法確認官網貨況，保留原貨況');
+   // No interruption for an unavailable read. Retain the last confirmed badge;
+   // the card's tooltip explains the outcome without a repeated toast.
+   if(limited&&updatedItem)updatedItem.inventoryAvailabilityDetail='本次未取得新貨況，原貨況保留'; 
+   else if(!limited)launchCompletionToast('目前無法確認官網貨況，保留原貨況');
   }
  }
  catch(error){const current=inventoryRows.find(entry=>String(entry.itemId)===String(item.itemId)&&Number(entry.row)===Number(row));if(current)current.inventoryAvailabilityDetail='本次貨況更新未完成，點擊再試；原貨況保留';launchCompletionToast('貨況更新未完成，請點擊再試',true,'（原貨況保留）');}
