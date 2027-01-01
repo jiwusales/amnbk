@@ -17868,7 +17868,8 @@ async function checkInventoryUrl(row){
   inventoryLoadedAt=Date.now();saveInventorySessionCache();
   if(result.available===null){
    const limited=/HTTP 429|限流|限制查詢|查詢過於頻繁/i.test(String(result.detail));
-   launchCompletionToast(limited?'官網暫時限制查詢，保留原貨況':'目前無法確認官網貨況，保留原貨況');
+   const minutes=Math.ceil((Number(result.retryAfter)||0)/60);
+   launchCompletionToast(limited?(minutes?'官網限制查詢，約 '+minutes+' 分鐘後再試，保留原貨況':'官網暫時限制查詢，保留原貨況'):'目前無法確認官網貨況，保留原貨況');
   }
  }
  catch(error){const current=inventoryRows.find(entry=>String(entry.itemId)===String(item.itemId)&&Number(entry.row)===Number(row));if(current)current.inventoryAvailabilityDetail='本次貨況更新未完成，點擊再試；原貨況保留';launchCompletionToast('貨況更新未完成，請點擊再試',true,'（原貨況保留）');}
@@ -18746,11 +18747,12 @@ const rows=inventoryRows.filter(item=>!tmallStockBadgeHidden(inventoryProductUrl
 if(!rows.length){alert('目前沒有待確認或剩 1 件的商品');return;}
 const batch={id:'inventory-status-'+launchId(),stop:false,total:rows.length};inventoryAvailabilityBatch=batch;
 button.textContent='停止';button.title='停止後續貨況檢查';
-let completed=0,failed=0;
+let completed=0,failed=0,deferred=0;const limitedHosts=new Set();
+const hostsFor=item=>[...new Set([inventoryProductUrl(item),...launchOtherChannelURLs(String(inventoryValue(item,['備註','備註欄','說明'])||''))].map(url=>{try{return new URL(url).hostname.replace(/^www\./,'');}catch{return '';}}).filter(Boolean))];
 launchMoveProgress(batch.id,'','傳送中','','更新貨況 0/'+rows.length);
-for(const item of rows){if(batch.stop)break;if(inventoryPhysicalCount(item)>1||inventoryStatusCheckingRows.has(Number(item.row)))continue;inventoryStatusCheckingRows.add(Number(item.row));renderInventoryContent();try{const result=await inventoryAvailabilityRequest(item.row,batch.id);inventoryApplyAvailabilityResult(item,result);completed++;}catch(_){failed++;}finally{inventoryStatusCheckingRows.delete(Number(item.row));saveInventorySessionCache();renderInventoryContent();launchMoveProgress(batch.id,'','傳送中','',`更新貨況 ${completed+failed}/${rows.length}`);}}
+for(const item of rows){if(batch.stop)break;if(inventoryPhysicalCount(item)>1||inventoryStatusCheckingRows.has(Number(item.row)))continue;const hosts=hostsFor(item);if(hosts.length&&hosts.every(host=>limitedHosts.has(host))){deferred++;continue;}inventoryStatusCheckingRows.add(Number(item.row));renderInventoryContent();try{const result=await inventoryAvailabilityRequest(item.row,batch.id);if(result.rateLimited){deferred++;for(const channel of result.channels||[])if(channel.retryAfter||/HTTP 429/i.test(channel.detail||'')){try{limitedHosts.add(new URL(channel.url).hostname.replace(/^www\./,''));}catch{}}}else{inventoryApplyAvailabilityResult(item,result);completed++;}}catch(_){failed++;}finally{inventoryStatusCheckingRows.delete(Number(item.row));saveInventorySessionCache();renderInventoryContent();launchMoveProgress(batch.id,'','傳送中','',`更新貨況 ${completed+failed+deferred}/${rows.length}`);}}
 inventoryAvailabilityBatch=null;
-launchMoveProgress(batch.id,'','完成','',`${batch.stop?'已停止':'貨況完成'} ${completed+failed}/${rows.length}${failed?'，'+failed+' 件失敗':''}`);
+launchMoveProgress(batch.id,'','完成','',`${batch.stop?'已停止':'貨況完成'} ${completed}/${rows.length}${deferred?'，'+deferred+' 件官網限制查詢':''}${failed?'，'+failed+' 件失敗':''}`);
 inventoryLoadedAt=Date.now();saveInventorySessionCache();renderInventoryContent();button.disabled=false;button.textContent='↻';button.title='檢查待確認與現貨剩 1 件的商品';
 }
 function fitSelectWidth(select){if(!select)return;const text=select.options[select.selectedIndex]?.text||'';select.style.width=Math.max(2,text.length)+'em';select.style.boxSizing='content-box';}
