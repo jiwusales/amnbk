@@ -2627,6 +2627,7 @@ body[data-page="purchase"] #app.page{
 .purchaseOrderCard footer{padding:0 12px 12px;color:#777;font-size:12px;overflow-wrap:anywhere}
 .purchaseDateTabs{display:flex;gap:8px;overflow-x:auto;margin-bottom:16px;padding-bottom:4px}
 .purchaseDateTabs button{flex-shrink:0}
+.purchaseDateTabs[aria-label="年份"]{margin-bottom:4px}
 .purchaseProductGrid{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:8px;margin:20px 0 24px}
 @media(max-width:850px){.purchaseProductGrid{grid-template-columns:repeat(7,minmax(0,1fr))}}
 @media(max-width:600px){.purchaseProductGrid{grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}}
@@ -15356,7 +15357,6 @@ function purchaseToggleRegion(region){purchaseRegion=purchaseRegion===region?'':
 function purchaseFilteredOrders(search=purchaseSearch){
  const query=search.trim().normalize('NFKC').toLowerCase();
  const numericQuery=purchaseRegion==='cn'&&/^\d+\s*-\s*\d+$/.test(query)?purchaseNumericOrderNumber(query):'';
- const year=Number(new Intl.DateTimeFormat('en',{year:'numeric',timeZone:'Asia/Taipei'}).format(new Date()));
  return purchaseOrders.filter(order=>{
   if(purchaseOrderRegion(order)!==purchaseRegion)return false;
   if(purchaseView==='packed'){
@@ -15366,7 +15366,7 @@ function purchaseFilteredOrders(search=purchaseSearch){
     if(!['已到貨','已完成'].includes(order.status))return false;
    }else if(order.status!=='已到貨'||purchaseOrderComplete(order))return false;
   }else{
-   if(purchaseDateParts(order.date)?.year!==year)return false;
+   if(!purchaseDateParts(order.date))return false;
    if(purchaseRecordStatus&&purchaseDisplayStatus(order)!==purchaseRecordStatus)return false;
   }
   if(!query)return true;
@@ -15410,7 +15410,7 @@ function purchaseDateParts(date){
  }
  const m=text.match(/^(?:(\d{4})[-\/])?(\d{1,2})[-\/](\d{1,2})(?:$|[T\s])/);
  if(!m)return null;
- const year=Number(m[1])||Number(new Intl.DateTimeFormat('en',{year:'numeric',timeZone:'Asia/Taipei'}).format(new Date())),month=Number(m[2]),day=Number(m[3]),value=new Date(Date.UTC(year,month-1,day));
+ const month=Number(m[2]),day=Number(m[3]),year=m[1]?Number(m[1]):onlineLegacyOrderYear(month,day),value=new Date(Date.UTC(year,month-1,day));
  return value.getUTCFullYear()===year&&value.getUTCMonth()+1===month&&value.getUTCDate()===day?{year,month,day}:null;
 }
 function purchaseMonthLabel(month){const m=String(month).match(/^\d{4}-(\d{2})$/);return m?Number(m[1])+'月':'日期待確認';}
@@ -16032,6 +16032,13 @@ function purchaseDailyTotals(orders,mergeMonth=false,catalogMatches=null,chinaPa
 }
 function purchaseMonthKey(date){const d=purchaseDateParts(date);return d?`${d.year}-${String(d.month).padStart(2,'0')}`:String(date);}
 function purchaseMonthDialog(month){purchaseSelectedMonth=month;purchaseSelectedDate='';purchaseDateCollapsed=false;renderPurchase();purchaseLoadImages();}
+function purchaseMonthKeys(orders){return [...new Set(orders.map(order=>purchaseMonthKey(order.date)))].sort();}
+function purchaseMonthYear(month){return /^\d{4}-\d{2}$/.test(month)?month.slice(0,4):'';}
+function purchaseYearDialog(year){
+ const months=purchaseMonthKeys(purchaseFilteredOrders()).filter(month=>purchaseMonthYear(month)===year);
+ if(!months.length||purchaseMonthYear(purchaseSelectedMonth)===year)return;
+ purchaseMonthDialog(months[months.length-1]);
+}
 function purchaseVisibleOrders(){
  const hideCheckedOrders=purchaseClickChecking()&&!purchaseJapanChecking();
  return purchaseFilteredOrders()
@@ -16062,14 +16069,18 @@ function purchaseFilterRecords(status){purchaseRecordStatus=purchaseRecordStatus
 function purchaseRecordsTitle(){return purchaseView==='packed'||purchaseView==='arrived'?`訂單記錄 (${purchaseVisibleOrders().length})`:'訂單記錄';}
 function purchaseDailyView(){
  if(purchaseJapanChecking())return purchaseJapanHistoryView();
- const allDays=purchaseDailyTotals(purchaseFilteredOrders());if(!allDays.length)return (purchaseView==='packed'||purchaseView==='arrived'?'<h3>訂單記錄 (0)</h3>':`<h3 class="purchaseRecordsHeading">訂單記錄 ${purchaseRecordFilters()}</h3>`)+(purchaseRegion==='cn'&&purchaseView==='manage'?'<div class="purchaseDateTabs"><button type="button" class="btn" aria-label="手動登記訂單" onclick="purchaseManualDialog()">＋</button></div>':'')+'<p>尚無訂購紀錄</p>';
+ const filtered=purchaseFilteredOrders();if(!filtered.length)return (purchaseView==='packed'||purchaseView==='arrived'?'<h3>訂單記錄 (0)</h3>':`<h3 class="purchaseRecordsHeading">訂單記錄 ${purchaseRecordFilters()}</h3>`)+(purchaseRegion==='cn'&&purchaseView==='manage'?'<div class="purchaseDateTabs"><button type="button" class="btn" aria-label="手動登記訂單" onclick="purchaseManualDialog()">＋</button></div>':'')+'<p>尚無訂購紀錄</p>';
  if(purchaseNoMonths())return `${purchaseContentSummary()}<h3>${purchaseRecordsTitle()}</h3>${purchasePackingGroups()}${purchaseJapanChecking()?'':purchaseProductCards(purchaseVisibleProducts())}`;
- const months=[...new Set(allDays.map(d=>purchaseMonthKey(d.date)))];
- if(!months.includes(purchaseSelectedMonth))purchaseSelectedMonth=months.includes(purchaseMonthKey(purchaseSelectedDate))?purchaseMonthKey(purchaseSelectedDate):months[months.length-1];
- const days=allDays.filter(d=>purchaseMonthKey(d.date)===purchaseSelectedMonth);
+ const allMonths=purchaseMonthKeys(filtered),years=[...new Set(allMonths.map(purchaseMonthYear).filter(Boolean))];
+ if(!allMonths.includes(purchaseSelectedMonth)){
+  const dateMonth=purchaseMonthKey(purchaseSelectedDate),sameYear=allMonths.filter(month=>purchaseMonthYear(month)===purchaseMonthYear(purchaseSelectedMonth));
+  purchaseSelectedMonth=allMonths.includes(dateMonth)?dateMonth:sameYear.length?sameYear[sameYear.length-1]:allMonths[allMonths.length-1];
+ }
+ const selectedYear=purchaseMonthYear(purchaseSelectedMonth),months=allMonths.filter(month=>purchaseMonthYear(month)===selectedYear);
+ const days=purchaseDailyTotals(filtered.filter(order=>purchaseMonthKey(order.date)===purchaseSelectedMonth));
  if(purchaseSelectedDate&&!days.some(x=>x.date===purchaseSelectedDate)){purchaseSelectedDate='';purchaseDateCollapsed=false;}
  const products=purchaseVisibleProducts();
- return `${purchaseContentSummary()}<div class="purchaseDateTabs" aria-label="月份">${purchaseRegion==='cn'&&purchaseView==='manage'?`<button type="button" class="btn" aria-label="手動登記訂單" onclick="purchaseManualDialog()">＋</button>`:''}${months.map(month=>`<button type="button" class="btn ${month===purchaseSelectedMonth?'':'light'}" data-month="${esc(month)}" onclick="purchaseMonthDialog(this.dataset.month)">${purchaseMonthLabel(month)}</button>`).join('')}</div>${purchaseDateCollapsed?'':`<h3 style="display:flex;align-items:center;gap:8px"><button type="button" class="btn" style="background:#35454C;color:#fff;padding:0;min-height:0;min-width:0;width:1em;height:1em;box-sizing:border-box;flex:0 0 1em;line-height:1;font-size:inherit;border:0;border-radius:3px;display:inline-flex;align-items:center;justify-content:center" aria-label="將本月全部訂單設為完成" title="本月全部完成" onclick="purchaseCompleteMonth()"><span style="font-size:.75em;line-height:1">完</span></button><button type="button" onclick="purchaseToggleRecords()" aria-expanded="${!purchaseRecordsCollapsed}" style="border:0;background:none;padding:0;font:inherit;color:inherit;cursor:pointer">${purchaseRecordsTitle()} ${purchaseRecordsCollapsed?'▸':'▾'}</button>${purchaseRecordFilters()}</h3><div class="purchaseDateTabs" aria-label="日期">${days.map(d=>`<button type="button" class="btn purchaseDayButton ${d.date===purchaseSelectedDate?'isSelected':''}" data-date="${esc(d.date)}" onclick="purchaseSelectDate(this.dataset.date)">${esc(purchaseDateLabel(d.date))} (${d.orderCount})</button>`).join('')}</div>${purchaseRecordsCollapsed?'':purchaseOrderCards()}${purchaseProductCards(products)}`}`;
+ return `${purchaseContentSummary()}<div class="purchaseDateTabs" role="group" aria-label="年份">${years.map(year=>`<button type="button" class="btn ${year===selectedYear?'':'light'}" aria-pressed="${year===selectedYear}" data-year="${esc(year)}" onclick="purchaseYearDialog(this.dataset.year)">${esc(year)}年</button>`).join('')}</div><div class="purchaseDateTabs" aria-label="月份">${purchaseRegion==='cn'&&purchaseView==='manage'?`<button type="button" class="btn" aria-label="手動登記訂單" onclick="purchaseManualDialog()">＋</button>`:''}${months.map(month=>`<button type="button" class="btn ${month===purchaseSelectedMonth?'':'light'}" data-month="${esc(month)}" onclick="purchaseMonthDialog(this.dataset.month)">${purchaseMonthLabel(month)}</button>`).join('')}</div>${purchaseDateCollapsed?'':`<h3 style="display:flex;align-items:center;gap:8px"><button type="button" class="btn" style="background:#35454C;color:#fff;padding:0;min-height:0;min-width:0;width:1em;height:1em;box-sizing:border-box;flex:0 0 1em;line-height:1;font-size:inherit;border:0;border-radius:3px;display:inline-flex;align-items:center;justify-content:center" aria-label="將本月全部訂單設為完成" title="本月全部完成" onclick="purchaseCompleteMonth()"><span style="font-size:.75em;line-height:1">完</span></button><button type="button" onclick="purchaseToggleRecords()" aria-expanded="${!purchaseRecordsCollapsed}" style="border:0;background:none;padding:0;font:inherit;color:inherit;cursor:pointer">${purchaseRecordsTitle()} ${purchaseRecordsCollapsed?'▸':'▾'}</button>${purchaseRecordFilters()}</h3><div class="purchaseDateTabs" aria-label="日期">${days.map(d=>`<button type="button" class="btn purchaseDayButton ${d.date===purchaseSelectedDate?'isSelected':''}" data-date="${esc(d.date)}" onclick="purchaseSelectDate(this.dataset.date)">${esc(purchaseDateLabel(d.date))} (${d.orderCount})</button>`).join('')}</div>${purchaseRecordsCollapsed?'':purchaseOrderCards()}${purchaseProductCards(products)}`}`;
 }
 
 function purchaseImageDialog(index,batchId=''){
