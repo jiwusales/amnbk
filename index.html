@@ -20937,7 +20937,7 @@ function openOnlineOrderMergePicker(){
  const customer=String(getCustomerName(source[0])||'').trim();
  if(!customer||source.some(row=>String(getCustomerName(row)||'').trim()!==customer))return alert('只能合併同一位客人的訂單');
  const ids=new Set(source.map(row=>String(row.itemId)));
- const regularOnly=isCustomerView;
+ const regularOnly=false;
  const orders=[...groupOnlineOrders(onlineRows.filter(row=>String(getCustomerName(row)||'').trim()===customer&&(!regularOnly||!isRestockRow(row)))).values()].filter(order=>!order.items.some(row=>ids.has(String(row.itemId)))&&order.items.every(row=>row.itemId)).sort((a,b)=>orderNewestTime(b)-orderNewestTime(a));
  document.getElementById('orderMergePicker')?.remove();
  const box=document.createElement('section');box.id='orderMergePicker';box.className='orderMergePicker';box.setAttribute('aria-label','選擇合併訂單');
@@ -22360,16 +22360,10 @@ rows=whole.rows;
 const customerNames=new Set(rows.map(row=>String(getCustomerName(row)||'未填姓名').trim()));
 const singleCustomerView=isCustomerView&&customerNames.size===1;
 const orders=whole.orders;
-// The customer detail screen retains its existing separate restock workflow.
-const restockRows=[];
-if(singleCustomerView){
-  for(const [key,order] of orders){
-    const regularItems=order.items.filter(item=>!isRestockRow(item));
-    restockRows.push(...order.items.filter(isRestockRow));
-    if(regularItems.length)order.items=regularItems;
-    else orders.delete(key);
-  }
-}
+// Both search and customer detail render the complete canonical order.
+ // Keep the existing customer-detail restock purchase shortcut without removing
+ // its items from the order card, altering the card's totals or payment identity.
+const restockRows=singleCustomerView?rows.filter(isRestockRow):[];
 let totalAmount=0;
 const summaryRows=isGroupView?matchedRows:rows;
 summaryRows.forEach(row=>{if(isRestockRow(row))return;totalAmount+=numberValue(getOnlineData(row,['售價','價格']))+numberValue(getOnlineData(row,['運費']));});
