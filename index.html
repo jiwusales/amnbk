@@ -13725,6 +13725,46 @@ function launchFitImportGroupLabels(){
  });
 }
 window.addEventListener('resize',()=>requestAnimationFrame(launchFitImportGroupLabels));
+// A blank role is compatible only with an unambiguous exact source code AND URL.
+function inventoryDrawSameSource(a,b){
+ const code=v=>String(v??'').normalize('NFKC').replace(/\s/g,'');
+ const url=v=>launchSafeURL(v);
+ return !!code(a.code)&&code(a.code)===code(b.code)&&!!url(a.url)&&url(a.url)===url(b.url);
+}
+function launchClosedImportEntries(source){
+ const items=source.items||[],seen=new Set(),entries=[];
+ for(const [index,item] of items.entries()){
+  if(seen.has(index))continue;
+  const type=launchDrawType(item);
+  let other=-1;
+  if(type&&!item.isDraft){
+   const pair=launchDrawEditorPair(source,item);
+   if(pair?.peer&&!pair.peer.isDraft)other=items.indexOf(pair.peer);
+   if(other<0){
+    const options=items.map((peer,i)=>({peer,i})).filter(({peer,i})=>i!==index&&!peer.isDraft&&peer.name===item.name&&launchDrawType(peer)&&launchSameDrawIp(source,item,peer)&&inventoryDrawSameSource(item,peer));
+    if(options.length===1){
+     const {peer,i}=options[0],role=String(item.role||'').trim(),peerRole=String(peer.role||'').trim();
+     const back=items.filter(candidate=>candidate!==peer&&!candidate.isDraft&&candidate.name===peer.name&&launchDrawType(candidate)&&launchSameDrawIp(source,peer,candidate)&&inventoryDrawSameSource(peer,candidate));
+     if(back.length===1&&launchDrawType(peer)!==type&&(!role||!peerRole)&&!(role&&peerRole&&role!==peerRole))other=i;
+    }
+   }
+  }
+  if(other>=0&&!seen.has(other)){
+   const indices=type==='single'?[index,other]:[other,index];
+   indices.forEach(i=>seen.add(i));entries.push(indices);
+  }else{seen.add(index);entries.push([index]);}
+ }
+ return entries;
+}
+function launchClosedInventorySelected(form,source){
+ return [...new Set([...form.querySelectorAll('[data-launch-import-item]:checked')].flatMap(input=>String(input.dataset.launchImportIndices||input.dataset.launchImportItem).split(',').map(index=>source?.items[Number(index)]?.id).filter(Boolean)))];
+}
+function launchClosedInventoryEntryMarkup(source,indices){
+ const items=indices.map(i=>source.items[i]),item=items[0],role=items.map(p=>p.role).find(Boolean);
+ const prices=items.map(p=>{const sale=launchSaleValue(p),format=launchVariantFormat(p);return (format?esc(format)+' ':'')+(sale==null?'售價未填':'$'+esc(sale));}).join('｜');
+ const links=[...new Set(items.map(p=>launchSafeURL(p.url)).filter(Boolean))];
+ return `<div class="launchAllItem launchClosedImportItem"><label class="launchClosedImportChoice"><input data-launch-import-item="${indices[0]}" data-launch-import-indices="${indices.join(',')}" type="checkbox"><span>${esc(item.name||'')}${role?`｜${esc(role)}`:''}<small>${item.kind?esc(item.kind)+'｜':''}${prices}</small></span></label>${links.length?links.map((url,index)=>`<a class="launchClosedImportLink btn light" href="${esc(url)}" target="_blank" rel="noopener noreferrer" aria-label="開啟 ${esc(item.name||'商品')} 商品網址">${links.length>1?(index?'抱盒':'單抽')+' ↗':'網址 ↗'}</a>`).join(''):'<span class="launchClosedImportLink launchClosedImportNoLink">無網址</span>'}</div>`;
+}
 async function launchChooseImportGroup(id){
  const dialog=document.getElementById('launchDialog');if(!dialog)return;
  dialog.innerHTML='<h2>已結單商品</h2><p class="launchHelp">讀取商品卡資料中…</p>';
@@ -13734,7 +13774,7 @@ async function launchChooseImportGroup(id){
    launchImportSource=source;
    const checkAvailability=launchImportTarget!=='inventory'&&!launchSkipsAvailability(source)&&!launchSkipsAvailability(launchImportDestination?.group);
    if(!items.length){dialog.innerHTML='<h2>已結單商品</h2><p class="launchHelp">這團沒有可匯入的商品。</p><button class="btn light" type="button" onclick="launchImportClosedProducts(launchImportTarget)">返回</button>';return;}
-   dialog.innerHTML=`<form onsubmit="${launchImportTarget==='inventory'?'submitInventoryClosedImport(event)':'launchCopyClosedProducts(event)'}"><h2>匯入：${esc(source.name)}</h2><p class="launchHelp">${launchImportTarget==='inventory'?'勾選要匯入商品庫存的商品。':checkAvailability?'勾選要匯入的商品；貨況會依商品網址重新確認。':'勾選要匯入的商品。'}</p>${launchImportTarget==='inventory'?inventoryIpPicker('inventoryImportIp',source.ip||''):''}<label class="launchSelectAll"><input type="checkbox" onchange="document.querySelectorAll('[data-launch-import-item]').forEach(item=>item.checked=this.checked)"> 全選</label><div class="launchAllGrid">${items.map((item,index)=>{const sale=launchSaleValue(item);const url=launchSafeURL(item.url);return `<div class="launchAllItem launchClosedImportItem"><label class="launchClosedImportChoice"><input data-launch-import-item="${index}" type="checkbox"><span>${esc(item.name||'')}${item.role?`｜${esc(item.role)}`:''}<small>${launchImportTarget==='inventory'&&item.kind?esc(item.kind)+'｜':''}${sale==null?'售價未填':'$'+esc(sale)}${checkAvailability?`｜<b data-launch-import-status="${esc(item.id)}" style="color:#8a6b34">確認中</b>`:''}</small></span></label>${url?`<a class="launchClosedImportLink btn light" href="${esc(url)}" target="_blank" rel="noopener noreferrer" aria-label="開啟 ${esc(item.name||'商品')} ${esc(item.role||'')} 商品網址">網址 ↗</a>`:'<span class="launchClosedImportLink launchClosedImportNoLink">無網址</span>'}</div>`;}).join('')}</div><div class="launchTools" style="margin:18px 0 0"><button class="btn light" type="button" onclick="launchImportClosedProducts(launchImportTarget)">返回</button><button class="btn" type="submit">${launchImportTarget==='inventory'?'匯入商品庫存':'複製到這團'}</button></div></form>`;
+   dialog.innerHTML=`<form onsubmit="${launchImportTarget==='inventory'?'submitInventoryClosedImport(event)':'launchCopyClosedProducts(event)'}"><h2>匯入：${esc(source.name)}</h2><p class="launchHelp">${launchImportTarget==='inventory'?'勾選要匯入商品庫存的商品。':checkAvailability?'勾選要匯入的商品；貨況會依商品網址重新確認。':'勾選要匯入的商品。'}</p>${launchImportTarget==='inventory'?inventoryIpPicker('inventoryImportIp',source.ip||''):''}<label class="launchSelectAll"><input type="checkbox" onchange="document.querySelectorAll('[data-launch-import-item]').forEach(item=>item.checked=this.checked)"> 全選</label><div class="launchAllGrid">${launchImportTarget==='inventory'?launchClosedImportEntries(source).map(indices=>launchClosedInventoryEntryMarkup(source,indices)).join(''):items.map((item,index)=>{const sale=launchSaleValue(item);const url=launchSafeURL(item.url);return `<div class="launchAllItem launchClosedImportItem"><label class="launchClosedImportChoice"><input data-launch-import-item="${index}" type="checkbox"><span>${esc(item.name||'')}${item.role?`｜${esc(item.role)}`:''}<small>${launchImportTarget==='inventory'&&item.kind?esc(item.kind)+'｜':''}${sale==null?'售價未填':'$'+esc(sale)}${checkAvailability?`｜<b data-launch-import-status="${esc(item.id)}" style="color:#8a6b34">確認中</b>`:''}</small></span></label>${url?`<a class="launchClosedImportLink btn light" href="${esc(url)}" target="_blank" rel="noopener noreferrer" aria-label="開啟 ${esc(item.name||'商品')} ${esc(item.role||'')} 商品網址">網址 ↗</a>`:'<span class="launchClosedImportLink launchClosedImportNoLink">無網址</span>'}</div>`;}).join('')}</div><div class="launchTools" style="margin:18px 0 0"><button class="btn light" type="button" onclick="launchImportClosedProducts(launchImportTarget)">返回</button><button class="btn" type="submit">${launchImportTarget==='inventory'?'匯入商品庫存':'複製到這團'}</button></div></form>`;
    if(checkAvailability)void launchRefreshImportAvailability(source);
  }catch(error){dialog.innerHTML=`<p>${esc(jiwuErrorText(error,'data'))}</p><button class="btn light" type="button" onclick="launchImportClosedProducts(launchImportTarget)">返回</button>`;}
 }
@@ -17913,16 +17953,28 @@ function inventoryDrawVariants(members){
  return [{item:single.item,size:'單抽'},{item:box.item,size:label?label+'入':'抱盒'}];
 }
 function inventoryBuildDrawGroups(categoryByRow,byRow,keys){
- const candidates=new Map();
+ const candidates=new Map(),fallbacks=new Map();
  inventoryRows.forEach((item,index)=>{
   const info=inventoryDrawInfo(item),ip=categoryByRow[index];if(!info||!ip)return;
   const role=String(inventoryValue(item,['角色','人物','角色名稱'],false)||'').normalize('NFC').trim();
   const key=JSON.stringify(['draw',ip,info.name.replace(/\s*[（(]一包\d+枚[)）]/g,''),role]),entry=candidates.get(key)||{ip,name:info.name,members:[]};
   entry.members.push({item,info});candidates.set(key,entry);
+  const fallbackKey=JSON.stringify(['draw',ip,info.name.replace(/\s*[（(]一包\d+枚[)）]/g,'')]),fallback=fallbacks.get(fallbackKey)||{ip,name:info.name,members:[]};
+  fallback.members.push({item,info,role});fallbacks.set(fallbackKey,fallback);
  });
  for(const [key,entry] of candidates){
   const variants=inventoryDrawVariants(entry.members);if(!variants)continue;
   const group={key,ip:entry.ip,draw:true,name:entry.name,variants};
+  keys.add(key);variants.forEach(v=>byRow.set(Number(v.item.row),group));
+ }
+ for(const [key,entry] of fallbacks){
+  if(entry.members.length!==2||entry.members.some(m=>byRow.has(Number(m.item.row))))continue;
+  const [a,b]=entry.members;
+  if(!a.info.type||!b.info.type||a.info.type===b.info.type||!!a.role===!!b.role)continue;
+  const source=m=>({code:inventoryValue(m.item,['貨號','商品貨號','條碼','SN'],false),url:inventoryValue(m.item,['商品網址','網址','URL'],false)});
+  if(!inventoryDrawSameSource(source(a),source(b)))continue;
+  const variants=inventoryDrawVariants(entry.members);if(!variants)continue;
+  const group={key,ip:entry.ip,draw:true,sharedRole:a.role||b.role,name:entry.name,variants};
   keys.add(key);variants.forEach(v=>byRow.set(Number(v.item.row),group));
  }
 }
@@ -18876,7 +18928,7 @@ const rows=inventoryRows.filter((item,index)=>{
 const cat=categoryByRow[index];
 const name=String(inventoryValue(item,['名稱','商品名稱','品名','商品'])||'');
 const code=String(inventoryValue(item,['貨號','商品貨號','條碼','SN'])||'');
-if(!name.trim()||(inventoryCategory!=='全部'&&cat!==inventoryCategory)||(inventoryRole&&roleByRow[index]!==inventoryRole)||(search&&!String(item._searchText||name+' '+code).includes(search)))return false;
+if(!name.trim()||(inventoryCategory!=='全部'&&cat!==inventoryCategory)||(inventoryRole&&roleByRow[index]!==inventoryRole&&inventoryApparelGroups.get(Number(item.row))?.sharedRole!==inventoryRole)||(search&&!String(item._searchText||name+' '+code).includes(search)))return false;
 const mermaid=cat==='人魚島';
 if(mermaid)mermaidRows.add(item);
 if(inventoryMatchesStatus(item,mermaid))return true;
@@ -19818,7 +19870,7 @@ function openInventoryAddDialog(scannedCode='',apparel=null){
 
 async function submitInventoryClosedImport(event){const savedDialog=document.getElementById('launchDialog');
  event.preventDefault();
- const source=launchImportSource,selected=[...event.currentTarget.querySelectorAll('[data-launch-import-item]:checked')].map(input=>source?.items[Number(input.dataset.launchImportItem)]?.id);
+ const source=launchImportSource,selected=launchClosedInventorySelected(event.currentTarget,source);
  if(!source||!selected.length)return alert('請至少選一樣商品');
  const button=event.currentTarget.querySelector('[type=submit]');button.disabled=true;button.textContent='匯入中…';
  try{const ip=inventorySelectedIp('inventoryImportIp');const result=await launchPostBackground('launchImportInventory',{id:source.id,itemIds:JSON.stringify(selected),ip});savedDialog?.remove();inventoryLoaded=false;await loadInventory(true,true);const skipped=Number(result.existingCount||0)+Number(result.duplicateSelectionCount||0);if(skipped)launchCompletionToast(result.count?`已匯入 ${result.count} 項，${skipped} 項未重複新增`:'所選商品已在庫存，未重複新增');}catch(error){console.error(error.message);button.disabled=false;button.textContent='匯入商品庫存';}
