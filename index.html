@@ -5535,6 +5535,7 @@ function launchHistoryKey(item){
 function launchHistoryFormItem(){const form=document.querySelector('#launchDialog [data-launch-product-form]');return form?.elements.kind?{name:form.jiwuPrintEditor?form.jiwuPrintLabel+launchPrintTitleValue(form.elements):form.elements.name?.value||'',format:form.elements.format?.value||'',size:form.elements.size?.value||'',kind:form.elements.kind.value,original:form.elements.original.value}:null;}
 function launchCatalogSuggestedPrice(item){
  if(!item||String(item.price??'').trim()!=='')return null;
+ if(launchIsRMB(item))return launchRmbSaleReference(item);
  const references=launchHistoryState.groupId===launchCurrent?.id?launchHistoryState.prices[launchHistoryKey(item)]||[]:[];
  const historical=launchNumber(references[0]?.price);
  return references.length&&historical!==null&&historical>0?Math.ceil(historical):launchSaleValue(item);
@@ -5572,10 +5573,23 @@ function launchPaintCatalogSuggestedPrices(){
 }
 function launchPaintPriceHistory(){
  launchPaintCatalogSuggestedPrices();
- if(launchExportRendering||launchHistoryState.groupId!==launchCurrent?.id)return;
+ if(launchExportRendering||!launchCurrent)return;
  const show=(target,item)=>{if(!target)return;target.parentElement.querySelectorAll(':scope > .launchHistoryPrice').forEach(e=>e.remove());target.querySelectorAll('.launchHistoryPrice').forEach(e=>e.remove());
   if(target.matches('input')&&target.dataset.historyBasePlaceholder!==undefined){target.placeholder=target.dataset.historyBasePlaceholder;target.title=target.dataset.historyBaseTitle||'';delete target.dataset.historyPricePlaceholder;}
   if(String(target.matches('input')?target.value:item?.price??'').trim()!=='')return;
+  const rmbItem=target.matches('input')&&target.form?.elements.original?{...item,original:target.form.elements.original.value}:item;
+  if(launchIsRMB(rmbItem)){
+   const reference=launchRmbSaleReference(rmbItem);if(reference===null)return;
+   if(target.matches('input')){
+    target.dataset.historyBasePlaceholder??=target.getAttribute('placeholder')||'售價';
+    target.dataset.historyBaseTitle??=target.getAttribute('title')||'';
+    target.placeholder='參考售價 $'+reference;target.title='人民幣原價 × 1.05 × 5';target.dataset.historyPricePlaceholder='1';
+   }else if(!target.closest('.launchProduct')){
+    const hint=document.createElement('span');hint.className='launchHistoryPrice';hint.textContent='($'+reference+')';hint.title='人民幣原價 × 1.05 × 5';target.appendChild(hint);
+   }
+   return;
+  }
+  if(launchHistoryState.groupId!==launchCurrent.id)return;
   const historyKey=launchHistoryKey(item),references=launchHistoryState.prices[historyKey]||[];if(!references.length)return;
   if(target.matches('input')){
    target.dataset.historyBasePlaceholder??=target.getAttribute('placeholder')||'售價';
@@ -5627,7 +5641,12 @@ function launchLoadPriceHistory(){
 }
 
 function launchIsReference(item){return /^0+(?:\.0+)?$/.test(String(item?.price??'').trim());}
-function launchSaleValue(item){if(launchIsReference(item))return null;const price=launchNumber(item?.price);if(price!=null&&price>0)return Math.ceil(price);if(launchIsRMB(item)||launchUSDOriginal(item?.original))return null;const original=launchNumber(item?.original);return original!=null&&original>0?Math.ceil(original*.3):null;}
+function launchRmbSaleReference(item){
+ if(!launchIsRMB(item))return null;
+ const amount=launchNumber(String(item?.original??'').normalize('NFKC'));
+ return amount!==null&&amount>0?Math.ceil(Number((amount*1.05*5).toFixed(10))):null;
+}
+function launchSaleValue(item){if(launchIsReference(item))return null;const price=launchNumber(item?.price);if(price!=null&&price>0)return Math.ceil(price);if(launchIsRMB(item))return launchRmbSaleReference(item);if(launchUSDOriginal(item?.original))return null;const original=launchNumber(item?.original);return original!=null&&original>0?Math.ceil(original*.3):null;}
 function launchSaleText(item){
  if(jiwuSeparatePrices(item)){
   const prices=item.apparelOptions.variants.map(v=>Number(launchOdmPriceValue(item,v))).filter(v=>v>0);
@@ -11051,7 +11070,7 @@ function launchRenderProductForm(index,mode,editor){
   form.jiwuCutoutInitialForm=launchCutoutFormSignature(form);
   if(editor)editor.active.initial=launchPrintFields(form);
   else if(index>=0&&!p.isDraft&&!odm)form.jiwuInitialProductState=launchSingleFormState(form);
-  form.addEventListener('input',event=>{if(event.target.name==='price')launchPaintPriceHistory();else if(['kind','original'].includes(event.target.name))launchLoadPriceHistory();});
+  form.addEventListener('input',event=>{if(event.target.name==='price')launchPaintPriceHistory();else if(['kind','original'].includes(event.target.name)){launchPaintPriceHistory();launchLoadPriceHistory();}});
  }
 }
 
