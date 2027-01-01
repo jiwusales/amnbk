@@ -17810,10 +17810,9 @@ function inventoryIsPinned(item){
 }
 function inventoryIsShortage(item){const manual=String(inventoryValue(item,['目錄狀態'])||'');if(manual==='下架')return true;if(inventoryPreorderAvailable(item))return false;if(inventoryOfficialShortage(item))return true;if(manual==='上架')return false;return inventoryCellState(item,['庫存','總庫存','數量'])==='x'||/缺貨/.test(String(inventoryValue(item,['庫存狀態','商品狀態','狀態','貨況'])||''));}
 function inventoryCatalogCardHidden(item,mermaid=false){
- if(inventoryIsPendingPublish(item)||inventoryHasPhysicalStock(item))return false;
+ if(inventoryIsPendingPublish(item)||inventoryHasPhysicalStock(item)||inventoryPreorderAvailable(item))return false;
  const listing=String(inventoryValue(item,['目錄狀態'],false)??'').trim();
  if(listing==='下架')return true;
- if(inventoryPreorderAvailable(item))return false;
  if(inventoryOfficialShortage(item))return true;
  if(inventoryIsRelisted(item))return false;
  const stock=String(inventoryValue(item,['庫存','總庫存','數量'],false)??'').normalize('NFKC').trim();
@@ -18075,7 +18074,7 @@ function inventoryApparelClickCardSize(button){
  grid?.querySelector('[data-inventory-size-row="'+row+'"]')?.focus({preventScroll:true});
 }
 function inventoryApparelSizeDisplayOut(item,mermaid){
- if(inventoryHasPhysicalStock(item)||!inventoryShortagePressed(item,mermaid))return false;
+ if(inventoryHasPhysicalStock(item)||inventoryPreorderAvailable(item)||!inventoryShortagePressed(item,mermaid))return false;
  const knownZero=names=>/^0+(?:[.]0+)?$/.test(String(inventoryValue(item,names,false)??'').normalize('NFKC').trim());
  return knownZero(['庫存','總庫存','數量','庫存量','商品庫存'])&&knownZero(['店面','店面庫存','店鋪庫存','店面數量']);
 }
@@ -18875,9 +18874,9 @@ function inventoryCatalogIpHasSellableItem(item,category){
  const listing=clean(inventoryValue(item,['目錄狀態'],false));
  const physical=inventoryHasPhysicalStock(item), mermaid=category==='人魚島';
  if(physical)return true;
- if(listing==='下架')return false;
  const stock=clean(inventoryValue(item,['庫存','總庫存','數量'],false));
  const preorder=inventoryPreorderCount(item)||0;
+ if(listing==='下架'&&preorder<=0)return false;
  if(inventoryOfficialShortage(item)&&!physical)return false;
  if(stock==='x'&&listing!=='上架'&&preorder<=0)return false;
  if(stock==='-'&&!physical&&preorder<=0)return false;
@@ -19049,7 +19048,7 @@ const storedStock=String(rawStock??'').normalize('NFKC').trim().toLowerCase();
 const stockIsZero=/^0+(?:[.]0+)?$/.test(storedStock);
 const legacyEmpty=/^[x-]$/.test(storedStock);
 const legacyUnavailable=legacyEmpty&&(listing==='下架'||inventoryOfficialShortage(item)||listing!=='上架'&&!relisted&&(!mermaid||Number(mermaidQuantity.value)===0));
-const unavailable=!inventoryHasPhysicalStock(item)&&(listing==='下架'||!inventoryPreorderAvailable(item)&&(inventoryOfficialShortage(item)||stockIsZero&&shortage||legacyUnavailable));
+const unavailable=!inventoryHasPhysicalStock(item)&&!inventoryPreorderAvailable(item)&&(listing==='下架'||inventoryOfficialShortage(item)||stockIsZero&&shortage||legacyUnavailable);
 const needsOtherChannel=inventoryNeedsOtherChannelCheck(item);
 const borderClass=needsOtherChannel?'needsOtherChannel':relisted?'relisted':(stockState===1?'stockOne':(typeof stockState==='number'&&stockState>1?'stockAvailable':(nonstock>0?'nonstockAvailable':'stockZero')));
 const canCheck=inventoryPhysicalCount(item)<=1&&inventoryStockCheckHasUrl(item,note);
@@ -19057,7 +19056,7 @@ const availabilityMark=!canCheck?'':availability==='yes'?'⭕️':availability==
 const originalText=inventoryOriginalDisplay(item,original);
 const pricesMarkup=originalText?`<span class="inventoryOriginal">${originalText}</span><span class="inventoryPriceDivider">｜</span><button class="inventorySaleButton" onclick="beginInventoryPriceEdit(${Number(item.row)},this)" title="點擊修改售價">${sale!==''?'$'+money(sale):'—'}</button>`:`<button class="inventorySaleButton" onclick="beginInventoryPriceEdit(${Number(item.row)},this)" title="點擊修改售價">${sale!==''?'$'+money(sale):'—'}</button>`;
 const otherChannelUrl=launchOtherChannelURL(note);
-const shortageTitle=isDraft?'商品上架後可切換缺貨':shortage?'取消缺貨並恢復前端顯示':'標記缺貨並從前端隱藏（不改庫存）';
+const shortageTitle=isDraft?'商品上架後可切換缺貨':shortage?'取消缺貨':'標記缺貨（有庫存或預訂數量仍顯示，扣完才隱藏）';
 const linkMarkup=`<div class="inventoryLinks inventoryCardActions"><button type="button" class="inventoryChannelButton" onclick="openInventoryEditDialog(${Number(item.row)})">編輯</button>${otherChannelUrl?`<a class="inventoryChannelButton" href="${esc(otherChannelUrl)}" target="_blank" rel="noopener" aria-label="其他通路">其他</a>`:''}<button type="button" class="inventoryChannelButton inventoryShortageButton" aria-label="${esc(name)} 缺貨" aria-pressed="${shortage}" title="${shortageTitle}" ${isDraft?'disabled':''} onclick="toggleInventoryShortage(${Number(item.row)},this)">缺貨</button>${draftIds.length?`<button type="button" class="inventoryChannelButton inventoryPublishButton" aria-label="${esc(name)} 選擇上架" aria-pressed="${publishSelected}" title="${group?'選擇或取消上架（同款規格一起）':'選擇或取消上架'}" ${inventoryOrderSaving?'disabled':''} onclick="${group?`toggleInventoryGroupPublish(${Number(item.row)},this.getAttribute('aria-pressed')!=='true')`:`toggleInventoryDraftPublish(this.closest('[data-draft-id]').dataset.draftId,this.getAttribute('aria-pressed')!=='true')`}">上架</button>`:''}</div>`;
 const noteMarkup=note&&!/^https?:\/\//i.test(note)?`<div class="inventoryNote" title="${esc(note)}">${esc(note)}</div>`:'';
 const codeMarkup=code?`<button type="button" class="inventoryCode inventoryCodeButton" data-code="${esc(code)}" title="點擊複製貨號" aria-label="複製貨號 ${esc(code)}" onclick="event.stopPropagation();copyInventoryCode(this.dataset.code)">${esc(code)}</button>`:'<div class="inventoryCode"></div>';
