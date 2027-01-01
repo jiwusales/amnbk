@@ -20976,7 +20976,7 @@ function openOnlineOrderMergePicker(){
  const customer=String(getCustomerName(source[0])||'').trim();
  if(!customer||source.some(row=>String(getCustomerName(row)||'').trim()!==customer))return alert('只能合併同一位客人的訂單');
  const ids=new Set(source.map(row=>String(row.itemId)));
- const regularOnly=!isFaceToFaceView;
+ const regularOnly=false;
  const orders=[...groupOnlineOrders(onlineRows.filter(row=>String(getCustomerName(row)||'').trim()===customer&&(!regularOnly||!isRestockRow(row)))).values()].filter(order=>!order.items.some(row=>ids.has(String(row.itemId)))&&order.items.every(row=>row.itemId)).sort((a,b)=>orderNewestTime(b)-orderNewestTime(a));
  document.getElementById('orderMergePicker')?.remove();
  const box=document.createElement('section');box.id='orderMergePicker';box.className='orderMergePicker';box.setAttribute('aria-label','選擇合併訂單');
@@ -22398,12 +22398,10 @@ const whole=onlineWholeOrderCards(matchedRows);
 rows=whole.rows;
 const customerNames=new Set(rows.map(row=>String(getCustomerName(row)||'未填姓名').trim()));
 const singleCustomerView=isCustomerView&&customerNames.size===1;
-// Search and customer detail share the same regular order grouping.
- // Restock registrations are rendered only in their separate purchase section.
- // Preserve the existing dedicated face-to-face layout and group scope.
-const separateRestock=!isFaceToFaceView;
-const restockRows=separateRestock?rows.filter(row=>isRestockRow(row)&&(!isGroupView||whole.isMatch(row))):[];
-const orders=separateRestock?groupOnlineOrders(rows.filter(row=>!isRestockRow(row))):whole.orders;
+// Show the complete order in both views, including restock registrations.
+ // Only the separate restock section allows marking a registration as purchased.
+const restockRows=!isFaceToFaceView?rows.filter(row=>isRestockRow(row)&&(!isGroupView||whole.isMatch(row))):[];
+const orders=whole.orders;
 let totalAmount=0;
 const summaryRows=isGroupView?matchedRows:rows;
 summaryRows.forEach(row=>{if(isRestockRow(row))return;totalAmount+=numberValue(getOnlineData(row,['售價','價格']))+numberValue(getOnlineData(row,['運費']));});
@@ -22488,7 +22486,7 @@ ${customerIdentity(order.customer,order.items)}
 <div class="orderSwipeBody"><div class="groupCardItems">
 ${order.items.map(row=>`
 <div class="groupCardItem ${isOpenedRow(row)?'opened':''}">
-<input class="check shipCheck" type="checkbox" value="${esc(row.row)}" data-payment-item-id="${esc(row.itemId??'')}" ${isOpenedRow(row)||(isGroupView||isFaceToFaceView)&&!whole.isMatch(row)?'disabled':''}>
+<input class="check shipCheck" type="checkbox" value="${esc(row.row)}" data-payment-item-id="${esc(row.itemId??'')}" ${isOpenedRow(row)||isRestockRow(row)||(isGroupView||isFaceToFaceView)&&!whole.isMatch(row)?'disabled':''}>
 ${onlineCargoBadgeMarkup(row,!!row.itemId&&activeCargoPickerItemId===String(row.itemId))}
 <span class="groupCardItemName">${showItemDates&&formatOnlineTime(getOnlineData(row,['時間','購買時間']))?`<span class="orderItemDate">${esc(formatOnlineTime(getOnlineData(row,['時間','購買時間'])))}｜</span>`:''}${onlineOrderGroupLink(row)}${esc(getOnlineData(row,['名稱','商品名稱']))}</span>
 <span class="groupCardItemPrice">$${money(getOnlineData(row,['售價','價格'])||0)}${itemDeposits&&numberValue(getOnlineData(row,['訂金']))!==0?` <span class="groupCardItemDeposit">(${money(numberValue(getOnlineData(row,['訂金'])))})</span>`:''}</span>
@@ -22751,6 +22749,7 @@ const selected=new Set(rows.map(Number));
 const expected=onlineRows.filter(row=>selected.has(Number(row.row))).map(row=>({row:Number(row.row),data:row.data}));
 if(expected.length!==selected.size)return alert('勾選資料已變動，請重新整理後再選擇');
 if(onlineRows.some(row=>selected.has(Number(row.row))&&isOpenedRow(row)))return alert('勾選商品已產生出貨單，請取消勾選已開單商品');
+if(onlineRows.some(row=>selected.has(Number(row.row))&&isRestockRow(row)))return alert('補登商品尚未買到，不能選入出貨');
 createShipPending=true;
 const buttons=[...document.querySelectorAll('button[onclick="createSelectedShip()"]')];
 buttons.forEach(button=>{button.disabled=true;button.setAttribute('aria-busy','true');});
