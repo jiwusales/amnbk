@@ -9780,19 +9780,49 @@ async function launchProductImageCutout(button,quick=false){
         !/^data:image\/(?:png|jpe?g|webp);base64,/i.test(dataUrl)){
       fail('圖片格式或大小不正確。');return;
      }
-     // New tool accepts ownership acknowledgement, just like the collection editor.
-     // Only hand off a clean, single ordinary product card; other editors keep their normal save path.
-     if(data.background===true&&!print&&fallbackTarget&&form.matches('[data-launch-product-form]')&&
-        form.jiwuCutoutUploads?.size===1&&!form.jiwuImageCutouts?.size&&!form.jiwuTalkingSubmit&&
-        !form.jiwuDrawEdit&&!launchHasDeferredProductImages(form)&&form.isConnected&&dialog?.open&&
-        form.jiwuCutoutInitialForm===launchCutoutFormSignature(form)){
-      const queued=launchQueueEditedProductImage(fallbackTarget,dataUrl,stamp,data.newFile===true?null:sourceTarget,lanSession);
+     // Transfer the edited pixels to the same deferred image queue used by pasted product photos.
+     // Form metadata may change after opening (async kind/name reads), so do not require the old form signature.
+     if(!print&&form.matches('[data-launch-product-form]')&&form.jiwuCutoutUploads?.size===1&&
+        !form.jiwuImageCutouts?.size&&!form.jiwuTalkingSubmit&&!form.jiwuLegacyOdm&&!form.jiwuMatrixColors&&
+        form.isConnected&&dialog?.open&&form.checkValidity()){
+      let queued=null;
+      const targetNow=launchCutoutBackgroundTarget(form,box,input);
+      const originalTarget=data.newFile===true?null:sourceTarget;
+      const clean=targetNow&&!form.jiwuDrawEdit&&!launchHasDeferredProductImages(form)&&form.jiwuCutoutInitialForm===launchCutoutFormSignature(form);
+      if(clean){
+       queued=launchQueueEditedProductImage(targetNow,dataUrl,stamp,originalTarget,lanSession);
+       if(queued){finish(true);launchFinishProductEditor(true,{submitting:true});launchCatalogImagePaint(queued);}
+      }else{
+       const file=launchEditedImageFile(dataUrl),field=box.querySelector('input[type="hidden"]')?.name;
+       const productId=field==='drawPeerImages'?form.jiwuDrawEdit?.peerId:form.dataset.launchDraftId||targetNow?.itemId||savedTarget?.itemId||
+        launchCurrent?.items[Number(form.getAttribute('onsubmit')?.match(/launchProductSubmit\(event,(-?\d+),/)?.[1])]?.id;
+       if(file&&productId&&!launchCatalogImageJobs.has(launchCatalogImageKey(groupId,productId))&&
+          launchStageDeferredProductImage(input,[file])){
+        const entry=form.jiwuDeferredImages?.get(input);
+        if(entry){
+         Object.assign(entry,{stamp,sourceTarget:originalTarget,session:lanSession,edited:true});
+         finish(true);
+         form.requestSubmit(form.querySelector('[type="submit"]'));
+         queued=launchCatalogImageJobs.get(launchCatalogImageKey(groupId,productId));
+         if(!queued){
+          // Form validation retained the staged pixels; no image was discarded.
+          fail('圖片已暫存於商品卡，請檢查必填欄位後儲存。');return;
+         }
+        }
+       }
+      }
       if(queued){
-       port.postMessage({queued:true});
-       finish(true);
-       launchFinishProductEditor(true,{submitting:true});
-       launchCatalogImagePaint(queued);
-       return;
+       if(data.background===true){port.postMessage({queued:true});return;}
+       // An older tool still expects the final URL. The product card is already closed and
+       // showing its local preview; acknowledge the eventual result without applying twice.
+       port.postMessage({started:true});
+       const acknowledged=await queued.promise;
+       const entry=queued.entries?.find(e=>e.stamp===stamp)||queued.entries?.[0];
+       if(acknowledged&&entry?.savedURL){
+        launchRememberCutout(requestId,editor,tool.origin,entry.savedURL,()=>authToken===cutoutLogin);
+        port.postMessage({url:entry.savedURL,reused:!!entry.savedSha,sha:entry.savedSha});return;
+       }
+       fail(queued.error||'圖片已交由商品卡背景上傳，請在商品卡重試。');return;
       }
      }
      if(receipt&&receipt.stamp===stamp&&receipt.dataUrl===dataUrl){
@@ -11472,7 +11502,8 @@ function launchPrepareDeferredProductImages(form,group,item,drawPeer,savePeerOnl
   if(!entries.length)continue;
   const key=launchCatalogImageKey(group.id,product.id);
   if(launchCatalogImageJobs.has(key))continue;
-  const job={key,groupId:group.id,itemId:product.id,status:group.status,before:JSON.stringify(product.images||[]),name:launchDisplayName(product),entries,plan,preview:entries[0].preview,saveNow:true};
+  const editedSlot=plan.findIndex(x=>x.entry!==undefined&&entries[x.entry]?.edited);
+  const job={key,groupId:group.id,itemId:product.id,status:group.status,before:JSON.stringify(product.images||[]),name:launchDisplayName(product),entries,plan,preview:editedSlot>=0?entries[plan[editedSlot].entry].preview:entries[0].preview,saveNow:true,...(editedSlot>=0?{editedSlot}:{} )};
   for(const input of box.querySelectorAll('[data-product-image-url]'))if(pending.has(input))pending.delete(input);
   launchCatalogImageJobs.set(key,job);jobs.push(job);
  }
@@ -25024,20 +25055,22 @@ function launchCutoutDisplayPreview(item,slot){
  const job=launchCatalogImageJobs.get(launchCatalogImageKey(launchCurrent?.id,item.id));
  return job?.editedSlot===slot?job.preview:launchCutoutLocalPreview(item,slot);
 }
-function launchQueueEditedProductImage(target,dataUrl,stamp,sourceTarget,session){
- const group=launchCurrent,item=group?.id===target.groupId?group.items.find(i=>i.id===target.itemId):null;
- if(!item||String(item.images?.[target.slot]||'').trim()!==target.value)return null;
- const key=launchCatalogImageKey(group.id,item.id);
- if(launchCatalogImageJobs.has(key))return null;
- let file;
+function launchEditedImageFile(dataUrl){
  try{
   const m=dataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/]+={0,2})$/i);
   if(!m)return null;
   const bytes=Uint8Array.from(atob(m[2]),c=>c.charCodeAt(0));
   if(!bytes.length||bytes.length>10*1024*1024)return null;
-  file=new File([bytes],'edited-image.'+(m[1]==='image/png'?'png':m[1]==='image/webp'?'webp':'jpg'),{type:m[1]==='image/jpg'?'image/jpeg':m[1]});
+  return new File([bytes],'edited-image.'+(m[1]==='image/png'?'png':m[1]==='image/webp'?'webp':'jpg'),{type:m[1]==='image/jpg'?'image/jpeg':m[1]});
  }catch{return null;}
- const preview=URL.createObjectURL(file),entry={file,preview,stamp,old:target.value,sourceTarget,session};
+}
+function launchQueueEditedProductImage(target,dataUrl,stamp,sourceTarget,session){
+ const group=launchCurrent,item=group?.id===target.groupId?group.items.find(i=>i.id===target.itemId):null;
+ if(!item||String(item.images?.[target.slot]||'').trim()!==target.value)return null;
+ const key=launchCatalogImageKey(group.id,item.id);
+ if(launchCatalogImageJobs.has(key))return null;
+ const file=launchEditedImageFile(dataUrl);if(!file)return null;
+ const preview=URL.createObjectURL(file),entry={file,preview,stamp,old:target.value,sourceTarget,session,edited:true};
  const plan=item.images.map((url,slot)=>slot===target.slot?{entry:0}:{url});
  const job={key,groupId:group.id,itemId:item.id,status:group.status,before:JSON.stringify(item.images),name:target.name,
   preview,entries:[entry],plan,saveNow:true,editedSlot:target.slot,editedColor:target.color};
@@ -25054,10 +25087,10 @@ function launchCatalogImageQueueJob(job){
    if(entry.savedURL)continue;
    const data=await launchFileData(entry.file,10*1024*1024),ext=({'image/png':'png','image/jpeg':'jpg','image/webp':'webp'})[entry.file.type];
    const photo=new Image();photo.src=data;await photo.decode();
-   if(job.editedSlot!==undefined){
+   if(entry.edited){
     if(entry.session!==authToken)throw Error('登入已變更，請重新登入後重試。');
     const saved=await launchSendEditedCutout(data,{stamps:[entry.stamp],signal:new AbortController().signal},()=>entry.session===authToken&&!!launchCatalogImageCurrent(job),entry.sourceTarget);
-    entry.savedURL=saved.url;continue;
+    entry.savedURL=saved.url;entry.savedSha=saved.sha;continue;
    }
    let urls;
    for(let attempt=0;attempt<12;attempt++){
@@ -25076,13 +25109,16 @@ function launchCatalogImageQueueJob(job){
   launchMark();
   launchCatalogImageJobs.delete(job.key);job.state='done';
   if(job.editedSlot!==undefined){
-   const entry=entries[0],key=launchCutoutPreviewKey(job.groupId,job.itemId,job.editedSlot),old=launchCutoutLocalPreviews.get(key);
-   if(old)URL.revokeObjectURL(old.preview);
-   launchCutoutLocalPreviews.set(key,{preview:entry.preview,url:entry.savedURL});
-   if(job.editedColor&&launchTalkingApparelURL(item.url))launchTalkingSetCutout(item.apparelOptions,job.editedColor,entry.savedURL);
+   for(let slot=0;slot<job.plan.length;slot++){
+    const entry=entries[job.plan[slot].entry];if(!entry?.edited)continue;
+    const key=launchCutoutPreviewKey(job.groupId,job.itemId,slot),old=launchCutoutLocalPreviews.get(key);
+    if(old)URL.revokeObjectURL(old.preview);
+    launchCutoutLocalPreviews.set(key,{preview:entry.preview,url:entry.savedURL});
+    if(job.editedColor&&launchTalkingApparelURL(item.url))launchTalkingSetCutout(item.apparelOptions,job.editedColor,entry.savedURL);
+   }
   }
   if(document.getElementById('launchPaper'))launchRefreshProductImages(job.groupId,job.itemId,item.url);
-  launchCatalogImagePaint(job);if(job.editedSlot===undefined)for(const entry of entries)URL.revokeObjectURL(entry.preview);
+  launchCatalogImagePaint(job);for(const entry of entries)if(!entry.edited)URL.revokeObjectURL(entry.preview);
   if(job.saveNow)void launchSaveClick({skipAutoShipping:true,actionLabel:'儲存圖片',successMessage:'圖片已儲存',preserveScroll:true,render:false});
   else jiwuImagePasteMessage('圖片已上傳：'+job.name);
   return true;
