@@ -26948,7 +26948,7 @@ function launchSelectionWire(session,grid){
    if(remembered)session.selected.delete(remembered.id);
    if(box.checked){
     const current=launchSelectionSameGroup(session)&&(session.toggleAll?itemsById.get(id):launchCurrent.items.find(row=>launchSelectionId(row)===id));
-    if(current)session.selected.set(id,{id,card,index,item:current,members,role:String(current.role??''),ipName:String(current.ipName??''),format:String(current.format??''),kind:String(current.kind??''),memberKinds:members.map(key=>String(itemsById.get(key)?.kind??''))});
+    if(current)session.selected.set(id,{id,card,index,item:current,members,role:String(current.role??''),ipName:String(current.ipName??''),format:String(current.format??''),kind:String(current.kind??''),memberKinds:members.map(key=>String(itemsById.get(key)?.kind??'')),memberFields:Object.fromEntries(['japaneseName','size'].map(field=>[field,members.map(key=>String(itemsById.get(key)?.[field]??''))]))});
     else box.checked=false;
    }
    card.classList.toggle('isNameEditSelected',box.checked);if(!session.toggleAll)launchSelectionNamePaint();
@@ -27005,13 +27005,14 @@ function launchSelectionNamePaint(){
  const m=selectionNameMode;if(!m||!launchSelectionSameGroup(m))return;
  const picks=[...m.selected.values()].sort((a,b)=>a.index-b.index);
  if(m.all){m.all.checked=picks.length===m.grid.querySelectorAll('.launchSelectionEditCheck').length;m.all.indeterminate=picks.length>0&&!m.all.checked;}
- const fields=[['name','商品名稱'],['role','角色'],...(!launchIsPrizeGroup()?[['kind','種類']]:[]),...(launchIsMixedIpGroup(launchCurrent)?[['ipName','IP']]:[])];
+ const fields=[['name','商品名稱'],['role','角色'],['japaneseName','日文名'],['size','尺寸'],...(!launchIsPrizeGroup()?[['kind','種類']]:[]),...(launchIsMixedIpGroup(launchCurrent)?[['ipName','IP']]:[])];
  const value=(item,key)=>String(item?.[key]??'');
+ const wholeCardField=k=>['kind','japaneseName','size'].includes(k);
  const before=picks.map(x=>Object.fromEntries(fields.map(([k])=>[k,value(x.item,k)])));
  const labels=Object.fromEntries(fields);
  m.bar.innerHTML='<div class="selRow"><strong>已選 '+picks.length+' 張</strong><small>'+(picks.length?'留空的欄位不修改。':'勾選要編輯的商品。')+'</small></div>'+
  (picks.length?'<div class="selRow selNameRow"><div class="selFieldRows">'+fields.map(([key,label])=>{
-  const vals=before.map(x=>x[key]),shared=vals.length&&vals.every(v=>v===vals[0])?vals[0]:'';
+  const vals=key==='japaneseName'||key==='size'?picks.flatMap(x=>x.memberFields[key]):before.map(x=>x[key]),shared=vals.length&&vals.every(v=>v===vals[0])?vals[0]:'';
   if(key==='kind')return '<label><span>種類</span><select aria-label="種類" data-selection-field="kind" data-kind-value="">'+launchSelectionKindOptions(shared)+'</select></label>';
   return '<label><span>'+esc(label)+'</span><input type="text" '+(key==='name'?'data-name-single ':'')+'data-selection-field="'+key+'" maxlength="'+(key==='ipName'?100:500)+'" placeholder="'+esc(shared||'留空不修改')+'"></label>';
  }).join('')+'</div><button type="button" class="btn" data-selection-apply disabled><span>套用</span></button><button type="button" class="btn light" data-selection-clear>取消選取</button></div><div class="selEdits" aria-live="polite" hidden></div>':'');
@@ -27019,7 +27020,7 @@ function launchSelectionNamePaint(){
  const patch=()=>Object.fromEntries([...m.bar.querySelectorAll('[data-selection-field]')].map(el=>[el.dataset.selectionField,el.value.trim()]).filter(([,v])=>v!==''&&v!=='__jiwu_new_kind__'));
  const edits=m.bar.querySelector('.selEdits'),apply=m.bar.querySelector('[data-selection-apply]');
  const update=()=>{
-  const proposed=patch(),changes=before.flatMap((old,i)=>Object.entries(proposed).filter(([k,v])=>k==='kind'?picks[i].memberKinds.some(kind=>kind!==v):old[k]!==v).map(([k,v])=>[labels[k],old[k],v,picks[i].item.role]));
+  const proposed=patch(),changes=before.flatMap((old,i)=>Object.entries(proposed).filter(([k,v])=>wholeCardField(k)?(k==='kind'?picks[i].memberKinds:picks[i].memberFields[k]).some(value=>value!==v):old[k]!==v).map(([k,v])=>[labels[k],old[k],v,picks[i].item.role]));
   apply.disabled=!changes.length;
   edits.replaceChildren(...changes.map(([label,x,y,role])=>{const t=document.createElement('span');t.textContent=label+'：'+(x||'未填')+' → '+y+(role?'（'+role+'）':'');return t;}));
   edits.hidden=!changes.length;
@@ -27061,12 +27062,12 @@ function launchSelectionNamePaint(){
   for(const [i,x] of picks.entries()){
    const current=byId.get(x.id),members=entries.get(x.id);
    if(!current||!members||members.join('\0')!==x.members.join('\0')||
-      value(current,'name')!==before[i].name||value(current,'role')!==x.role||value(current,'ipName')!==x.ipName||value(current,'format')!==x.format||value(current,'kind')!==x.kind||(Object.hasOwn(changes,'kind')&&members.some((id,j)=>value(byId.get(id),'kind')!==x.memberKinds[j])))
+      value(current,'name')!==before[i].name||value(current,'role')!==x.role||value(current,'ipName')!==x.ipName||value(current,'format')!==x.format||value(current,'kind')!==x.kind||(Object.hasOwn(changes,'kind')&&members.some((id,j)=>value(byId.get(id),'kind')!==x.memberKinds[j]))||['japaneseName','size'].some(field=>Object.hasOwn(changes,field)&&members.some((id,j)=>value(byId.get(id),field)!==x.memberFields[field][j])))
     return fail('已選商品的資料或款式剛變更，請取消勾選後重新選取。');
    for(const [k,v] of Object.entries(changes)){
-    if(k!=='kind'&&before[i][k]===v)continue;
+    if(!wholeCardField(k)&&before[i][k]===v)continue;
     for(const id of members){
-     const variant=byId.get(id);if(!variant||(k==='kind'?value(variant,k)===v:value(variant,k)!==before[i][k]))continue;
+     const variant=byId.get(id);if(!variant||(wholeCardField(k)?value(variant,k)===v:value(variant,k)!==before[i][k]))continue;
      const target=targets.get(variant)||{};
      if(Object.hasOwn(target,k)&&target[k]!==v)return fail('選到同一張商品卡，請重新選取。');
      target[k]=v;targets.set(variant,target);
@@ -27079,7 +27080,7 @@ function launchSelectionNamePaint(){
    Object.assign(item,values);
    if(Object.hasOwn(values,'kind')&&values.kind!=='抽抽')launchClearDrawDesignation(item);
   }
-  if([...targets.values()].some(values=>Object.hasOwn(values,'kind'))){
+  if(m.dialog.tagName==='DIALOG'&&[...targets.values()].some(values=>['kind','japaneseName','size'].some(field=>Object.hasOwn(values,field)))){
    const selectedIds=new Set(picks.flatMap(x=>x.members)),top=m.dialog.scrollTop,left=m.dialog.scrollLeft;
    launchMark();launchRenderEditor();
    launchSelectionUnbind(m);m.selected.clear();grid.outerHTML=launchDraftRows();
