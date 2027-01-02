@@ -4864,6 +4864,9 @@ function launchApplyProductName(previousName,nextName,sourceItem,nextItem){
 }
 function launchProductNamePriceKey(item){const text=String(item?.price??'').normalize('NFKC').replace(/[,\s$＄]/g,'');return /^\d+(?:\.\d+)?$/.test(text)?String(Number(text)):text;}
 function launchDraftPriceKey(item){return launchProductNameKey(item?.name).replace(/\s+/g,' ');}
+// A separate trailing style number (01–99) distinguishes designs, not their price group.
+function launchDraftNumberedPriceKey(item){const match=launchDraftPriceKey(item).match(/^(.+?\S)\s+([0-9]{2})$/u);return match&&/\D/u.test(match[1])?match[1]:'';}
+function launchDraftPriceFormatKey(item){return launchProductNameKey(launchProductSpec(item).format).replace(/\s+/g,' ');}
 function launchDraftOriginalPriceKey(item){const text=String(item?.original??'').normalize('NFKC').replace(/[,\s¥￥$＄]/g,'').toUpperCase(),match=text.match(/^(R|USD)?(\d+(?:\.\d+)?)(R)?$/);return match?[match[1]==='USD'?'USD':(match[1]||match[3])?'CNY':'JPY',Number(match[2])].join('|'):text;}
 // 印花位置屬於品名。不同圖案只在同團、同原價及同尺寸價別內連動。
 function launchOdmPriceName(item){
@@ -5009,10 +5012,17 @@ function launchApplyProductPrice(item,value,row=null,previous=item.price){
  if(!['尚未上架','最新開團'].includes(launchCurrent?.status))return;
  const name=launchDraftPriceKey(item);
  if(!name)return;
- const original=launchDraftOriginalPriceKey(item),kind=launchInferProductKind(item,[]),draw=launchDrawType(item);
+ const original=launchDraftOriginalPriceKey(item),kind=launchInferProductKind(item,[]),draw=launchDrawType(item),numbered=launchDraftNumberedPriceKey(item);
+ // Numbered styles need a known positive original price, the same product type and same selling format.
+ const numberedAllowed=!!numbered&&/^(?:JPY|CNY|USD)\|\d+(?:\.\d+)?$/.test(original)&&Number(original.split('|')[1])>0;
  for(const other of launchCurrent.items){
-  if(other===item||launchTalkingApparelURL(other.url)||jiwuSeparatePrices(other)||launchApparelPricePart(other.apparelOptions)||!!other.isDraft!==!!item.isDraft||launchDraftPriceKey(other)!==name)continue;
-  if(launchDraftOriginalPriceKey(other)===original&&launchDrawType(other)===draw&&launchInferProductKind(other,[])===kind)other.price=value;
+  if(other===item||launchTalkingApparelURL(other.url)||jiwuSeparatePrices(other)||launchApparelPricePart(other.apparelOptions)||!!other.isDraft!==!!item.isDraft||launchMixedIpValue(other)!==launchMixedIpValue(item))continue;
+  if(launchDraftOriginalPriceKey(other)!==original||launchDrawType(other)!==draw||launchInferProductKind(other,[])!==kind)continue;
+  const exact=launchDraftPriceKey(other)===name;
+  const numberedMatch=numberedAllowed&&launchDraftNumberedPriceKey(other)===numbered&&launchDraftPriceFormatKey(other)===launchDraftPriceFormatKey(item)&&!launchIsReference(other);
+  if(!exact&&!numberedMatch)continue;
+  other.price=value;
+  if(numberedMatch)launchSetAutoSaleSource(other,'',null);
  }
 }
 // A blank draft can display a real calculated blue reference without a stored sale price.
