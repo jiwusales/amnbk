@@ -8397,13 +8397,14 @@ function launchProductImageCutoutItem(form,box){
  const url=peer?(read('drawPeerUrl')||(!launchMoguDrawURLs(form.jiwuDrawEdit?.group,read('url'))?read('url'):'')):launchProductFormURL(form);
  return {url,role:read('role'),format:peer?(product?.format||(draw?.type==='single'?'抱盒':'單抽')):read('format'),code:peer?read('drawPeerCode'):read('code')};
 }
-function launchProductImageCutoutIdentity(form,box){
+function launchProductImageCutoutIdentity(form,box,manual=false){
  const item=launchProductImageCutoutItem(form,box);
  const match=form.getAttribute('onsubmit')?.match(/launchProductSubmit\(event,(-?\d+),/);
  const index=match?Number(match[1]):-1;
  const peer=box.querySelector('input[type="hidden"]')?.name==='drawPeerImages';
  const targetId=form.jiwuDrawEdit?.[peer?'peerId':'itemId'];
  const product=typeof launchCurrent==='undefined'?null:targetId?launchCurrent?.items?.find(item=>item.id===targetId):index>=0?launchCurrent?.items?.[index]:null;
+ if(manual)return JSON.stringify([form.dataset.launchDraftId||'',product?.id||'',product?.images||[],form.jiwuDrawEdit?.type||'',form.jiwuDrawEdit?.itemId||'',form.jiwuDrawEdit?.peerId||'']);
  return JSON.stringify([item.url,item.role,item.format,item.code,form.dataset.launchDraftId||'',product?.id||'',product?.url||'',product?.format||'',product?.role||'',product?.images||[],form.jiwuDrawEdit?.type||'',form.jiwuDrawEdit?.itemId||'',form.jiwuDrawEdit?.peerId||'']);
 }
 function launchProductImageToolSource(value){
@@ -9724,7 +9725,7 @@ async function launchProductImageCutout(button,quick=false){
  const localTool=location.port==='7791'&&location.protocol==='http:';
  const tool=new URL('/image-tools/remove.html',localTool?location.origin:'https://jiwusales.github.io');
  const requestId=typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),value=>value.toString(16).padStart(2,'0')).join('');
- tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,auth:'parent',v:'20270101-instant-product-preview'}).toString();
+ tool.search=new URLSearchParams({edit:'launch',request:requestId,parentOrigin:location.origin,auth:'parent',v:'20270102-reconnect-paste'}).toString();
  const connectedLaunch=launchProductCutoutWindow&&!launchProductCutoutWindow.closed;
  const connectedInventory=inventoryCutoutEditor&&!inventoryCutoutEditor.closed;
  let editor=connectedLaunch?launchProductCutoutWindow:connectedInventory?inventoryCutoutEditor:null;
@@ -9746,7 +9747,7 @@ async function launchProductImageCutout(button,quick=false){
  if(!useSwitch)launchProductCutoutSessionId='';
  try{editor.focus();}catch{}
  const dialog=form.closest('dialog');
- let identity=launchProductImageCutoutIdentity(form,box);
+ let identity=launchProductImageCutoutIdentity(form,box,true);
  const groupId=typeof launchCurrent==='undefined'?null:launchCurrent?.id;
  const cutoutLogin=authToken;
  const batchOwner=print||form;
@@ -9758,9 +9759,9 @@ async function launchProductImageCutout(button,quick=false){
  const toolTitle=button.title;
  const job={box,form,row,done:false,canceled:false,ready:false};
  launchProductCutoutJob=job;
- const context=()=>form.isConnected&&row.isConnected&&row.closest('form')===form&&input.isConnected&&input.value.trim()===inputValue&&(!dialog||dialog.open)&&(!dialog||document.getElementById('launchDialog')===dialog)&&(typeof launchCurrent==='undefined'?null:launchCurrent?.id)===groupId&&launchProductImageCutoutIdentity(form,box)===identity;
+ const context=()=>form.isConnected&&row.isConnected&&row.closest('form')===form&&input.isConnected&&input.value.trim()===inputValue&&(!dialog||dialog.open)&&(!dialog||document.getElementById('launchDialog')===dialog)&&(typeof launchCurrent==='undefined'?null:launchCurrent?.id)===groupId&&launchProductImageCutoutIdentity(form,box,true)===identity;
  job.contextCurrent=context;
- job.refreshContext=()=>{identity=launchProductImageCutoutIdentity(form,box);};
+ job.refreshContext=()=>{identity=launchProductImageCutoutIdentity(form,box,true);};
  const cleanup=()=>{
   sourceTask=null;controller.abort();observer?.disconnect();clearInterval(timer);cancel.remove();form.jiwuImageCutouts?.delete(job);
   if(launchProductCutoutJob===job)launchProductCutoutJob=null;
@@ -9769,7 +9770,9 @@ async function launchProductImageCutout(button,quick=false){
   button.textContent='修圖';button.removeAttribute('aria-busy');
  };
  job.cancel=(message='已取消修圖，保留原圖。',error=false)=>{
-  if(job.done||job.canceled)return;job.canceled=true;cleanup();
+  if(job.done||job.canceled)return;job.canceled=true;
+  try{editor.postMessage({type:'jiwu-image-edit-product-canceled',requestId},tool.origin);}catch{}
+  cleanup();
   if(message&&box.isConnected&&(!dialog||dialog.open))launchProductImageCutoutStatus(box,message,error);
  };
  const active=()=>!job.done&&!job.canceled&&context();
@@ -10064,7 +10067,7 @@ async function launchProductImageCutout(button,quick=false){
     if(typeof source?.dataUrl!=='string'||!source.dataUrl.startsWith('data:image/'))throw Error('圖片讀取失敗');
     sourceTarget=await jiwuImageEditTarget(sourceUrl,source.dataUrl);
     if(!active())return;
-    editor.postMessage({type:'jiwu-image-edit-source',requestId,sourceUrl,dataUrl:source.dataUrl,delegated:true,batchKey,...(repair?{repairDataUrl}:{})},tool.origin);
+    editor.postMessage({type:'jiwu-image-edit-source',requestId,sourceUrl,dataUrl:source.dataUrl,delegated:true,batchKey,productKey:savedTarget?JSON.stringify([savedTarget.groupId,savedTarget.itemId,savedTarget.slot]):'',...(repair?{repairDataUrl}:{})},tool.origin);
    }catch(error){
     if(active()){
      editor.postMessage({type:'jiwu-image-edit-error',requestId,message:'圖片讀取失敗，請回後台重新按「修圖」。'},tool.origin);
