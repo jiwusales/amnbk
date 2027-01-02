@@ -12892,6 +12892,18 @@ function launchRememberFailedURLImportImages(session,item,urls,failed){
  else session.failedURLImportImages?.delete(item);
 }
 // Bear uses original URLs directly, without a separate image-download or probe phase.
+// Only remove supplier-confirmed shortages. False availability without a
+// sold-out signal may be a future launch; keep it in the robot preview.
+function launchRobotConfirmedSoldOut(item,source={}){
+ if(item.available===true||item.stockOut===false||item.preorderAvailable===true)return false;
+ const availability=String(item.availability||item.availabilityStatus||'');
+ if(/pre.?order|back.?order|coming.soon|not.yet|販売開始前|販売間近|尚未開賣|受注中/i.test(availability))return false;
+ const sold=item.stockOut===true||item.soldOut===true||/(?:^|\/)(?:OutOfStock|SoldOut|Discontinued)$/i.test(availability);
+ if(!sold)return false;
+ const date=String(item.onlineDate||source.onlineDate||'').trim();
+ if(/^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(date)&&new Date(date.replaceAll('/','-')+'T00:00:00+09:00').getTime()>Date.now())return false;
+ return true;
+}
 function launchRobotFilterOriginalURLs(data,session){
  for(const item of data.items||[]){
   const previous=session.failedURLImportImages?.get(item),urls=[...new Set([...(previous?.urls||[]),...launchURLImportImageURLs(item)])];
@@ -13078,11 +13090,12 @@ async function launchReadImportURLs(event){
   }catch(error){failures.push(`${url}：${error.message}`);}
  }
  if(!launchURLImportActive(session))return;
- session.items=[];session.sources=[];session.warnings=[];const seen=new Set();
+ session.items=[];session.sources=[];session.warnings=[];const seen=new Set(),soldOutKeys=new Set();
  for(const url of urls){
   const data=session.readResults.get(url);if(!data)continue;
   for(const source of data.items){
    if(!source||!String(source.name||source.japaneseName||'').trim())continue;
+   if(session.newGroup&&launchRobotConfirmedSoldOut(source,data.source)){soldOutKeys.add(launchURLImportItemKey(source));continue;}
    const item={...source,name:source.nameBlank?'':String(source.name||source.japaneseName).trim(),url:source.url||'',images:(Array.isArray(source.images)?source.images:[source.image]).filter(value=>launchSafeURL(value)),price:source.price??''};
    const failedImages=session.failedURLImportImages?.get(source);
    if(failedImages)session.failedURLImportImages.set(item,failedImages);
@@ -13091,6 +13104,7 @@ async function launchReadImportURLs(event){
    jiwuNormalizeLaunchFolderName(item);
    if(rawRobotSize==='47x160公分')item.size=rawRobotSize;
    if(!item.nameBlank)item.name=jiwuProductNameWithoutIP(item.name,[item.ipName,item.franchiseName,item.workName,item.ip]);
+   if(session.newGroup&&/^(?:綜合(?:角色)?|综合(?:角色)?|総合|集合)$/.test(String(item.role||'').trim()))item.role='';
    if(session.newGroup&&!item.nameBlank){
     if(/隨機|ランダム|トレーディング/.test([item.name,item.japaneseName,item.format].join(' ')))item.kind='抽抽';
     item.name=item.name.replace(/隨機/g,'').replace(/壓克力(?=\s*(?:立牌|鑰匙圈|飾品架))/g,'').trim();
@@ -13114,6 +13128,7 @@ async function launchReadImportURLs(event){
  if(session.newGroup)session.robotProcessing=launchRobotStageProducts(session);
  const summary=session.dialog.querySelector('[data-url-import-message]');
  if(summary)summary.textContent=pending.length?`已保留 ${retained} 個已讀網址，讀取 ${pending.length-failures.length} 個新網址${failures.length?'，'+failures.length+' 個未完成，可再按讀取重試':''}`:detailRetried?'網址都已讀取，已保留原有商品並重試缺少的商品詳細資料':'網址都已讀取，已保留原有商品';
+ if(summary&&soldOutKeys.size)summary.textContent+='；略過 '+soldOutKeys.size+' 項缺貨商品';
 }
 function launchToggleURLImportShipping(button,name){
  if(name==='noFreeShipping'){const amount=button.form?.elements.namedItem('domesticShipping');if(amount)amount.dataset.shippingTouched='true';}
