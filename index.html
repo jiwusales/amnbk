@@ -6401,7 +6401,7 @@ async function launchSaveClick(options={}){
  const pending=launchQueuedSaveContexts.get(id);
  // Kind changes never need a shipping lookup. Replace only a not-yet-started
  // kind-only queued snapshot; never discard a request already sent.
- if(options.coalesceKind&&ordinary&&!stagedPresentation&&!submittedRepairs?.size&&
+ if((options.coalesceKind||options.coalesceImage)&&ordinary&&!stagedPresentation&&!submittedRepairs?.size&&
     pending?.auth===authToken&&pending.replaceKindSnapshot?.(source,snapshot)){
   launchSubmittedSignatures.set(id,savedSignature);
   return launchSaveTail;
@@ -6424,7 +6424,7 @@ async function launchSaveClick(options={}){
  let submittedRequest;
  launchSubmittedSignatures.set(id,savedSignature);
  const predecessor=launchSavePendingByGroup.get(id)?launchQueuedSaveContexts.get(id):null,saveContext={snapshot:structuredClone(snapshot),savedRevision:null,predecessor,ordinary,auth:authToken};
- if(options.coalesceKind&&ordinary&&!stagedPresentation&&!submittedRepairs?.size){
+ if((options.coalesceKind||options.coalesceImage)&&ordinary&&!stagedPresentation&&!submittedRepairs?.size){
   saveContext.replaceKindSnapshot=(nextSource,next)=>{
    if(nextSource!==source||snapshot.revision!==next.revision||snapshot.status!==next.status)return false;
    snapshot=structuredClone(next);editorSnapshot=structuredClone(next);
@@ -9621,6 +9621,7 @@ function launchSyncCutoutRow(row){
  const busy=row.dataset.pageState==='working'||row.dataset.pageState==='queued';
  const blocked=manual.dataset.cutoutUploading==='1'||!launchProductImageToolSource(row.querySelector('[data-product-image-url]')?.value);
  manual.disabled=blocked||busy||!!editor;
+ const remove=row.querySelector('.launchProductImageDelete');if(remove)remove.disabled=editor?.row===row;
  quick.disabled=blocked||editor?.row===row||!!queue&&(!queue.pick||quick.hasAttribute('aria-busy'));
 }
 function launchSyncCutoutControls(form){
@@ -9745,7 +9746,7 @@ async function launchProductImageCutout(button,quick=false){
  if(!useSwitch)launchProductCutoutSessionId='';
  try{editor.focus();}catch{}
  const dialog=form.closest('dialog');
- let identity=launchProductImageCutoutIdentity(form,box),images=JSON.stringify(launchProductImageValues(box));
+ let identity=launchProductImageCutoutIdentity(form,box);
  const groupId=typeof launchCurrent==='undefined'?null:launchCurrent?.id;
  const cutoutLogin=authToken;
  const batchOwner=print||form;
@@ -9757,9 +9758,9 @@ async function launchProductImageCutout(button,quick=false){
  const toolTitle=button.title;
  const job={box,form,row,done:false,canceled:false,ready:false};
  launchProductCutoutJob=job;
- const context=()=>form.isConnected&&row.isConnected&&row.closest('form')===form&&input.isConnected&&input.value.trim()===inputValue&&(!dialog||dialog.open)&&(!dialog||document.getElementById('launchDialog')===dialog)&&(typeof launchCurrent==='undefined'?null:launchCurrent?.id)===groupId&&launchProductImageCutoutIdentity(form,box)===identity&&JSON.stringify(launchProductImageValues(box))===images;
+ const context=()=>form.isConnected&&row.isConnected&&row.closest('form')===form&&input.isConnected&&input.value.trim()===inputValue&&(!dialog||dialog.open)&&(!dialog||document.getElementById('launchDialog')===dialog)&&(typeof launchCurrent==='undefined'?null:launchCurrent?.id)===groupId&&launchProductImageCutoutIdentity(form,box)===identity;
  job.contextCurrent=context;
- job.refreshContext=()=>{identity=launchProductImageCutoutIdentity(form,box);images=JSON.stringify(launchProductImageValues(box));};
+ job.refreshContext=()=>{identity=launchProductImageCutoutIdentity(form,box);};
  const cleanup=()=>{
   sourceTask=null;controller.abort();observer?.disconnect();clearInterval(timer);cancel.remove();form.jiwuImageCutouts?.delete(job);
   if(launchProductCutoutJob===job)launchProductCutoutJob=null;
@@ -10544,7 +10545,9 @@ function launchProductImageRemove(button){
  const row=button.closest('.launchProductImageRow'),box=row.closest('.launchProductImages');
  launchDiscardDeferredImage(row.querySelector('[data-product-image-url]'));
  const active=launchProductCutoutJob;
- const refresh=active?.box===box&&active.row!==row&&active.contextCurrent?.();
+ if(active?.row===row&&!active.done&&!active.canceled)return;
+ const refresh=active?.form===box.closest('form')&&active.contextCurrent?.();
+ const next=row.nextElementSibling||row.previousElementSibling;
  launchProductImageEdited(box);
  // Keep the other inputs alive: each in-flight upload belongs to its original row.
  row.jiwuDetachCutout?.();
@@ -10563,7 +10566,8 @@ function launchProductImageRemove(button){
   launchProductImageSync(box);
  }
  if(refresh)active.refreshContext();
- box.querySelector('.launchProductImageTools button').focus();
+ const nextDelete=next?.querySelector('.launchProductImageDelete');
+ (nextDelete&&!nextDelete.disabled?nextDelete:box.querySelector('.launchProductImageTools button'))?.focus({preventScroll:true});
 }
 function launchProductImageDrag(event){
  if(event.button!==0||event.isPrimary===false)return;
@@ -11546,7 +11550,7 @@ async function launchProcessProductForm(form,index,mode,preparedItems=null){
  const needsInfo=!imagesOnly&&product?.url&&(needsImage||productInfoMetalboxNeedsImages(product)||launchProductInfoMissingFields(product).length||(/^https:\/\/www\.pokemoncenter-online\.com\//i.test(product.url)&&launchPokemonSizeFormat(product.format)));
  const airTwokyoItemId=!imagesOnly&&product&&productInfoIsAirTwokyoURL(product.url)&&launchGrabNeedsData(product)?product.id:'';
  const info=!savePeerOnly&&!airTwokyoItemId&&needsInfo&&form.jiwuReadProductInfo?form.jiwuReadProductInfo():null;
- launchFinishProductEditor(true,{submitting:true});void launchAutoDomesticShipping();
+ launchFinishProductEditor(true,{submitting:true});if(!imagesOnly)void launchAutoDomesticShipping();
  const importWarnings=mode==='multi'&&Array.isArray(items.importWarnings)?items.importWarnings:[];
  let initialSave;
  if(importWarnings.length){
@@ -11554,6 +11558,7 @@ async function launchProcessProductForm(form,index,mode,preparedItems=null){
   launchNotice(message);
   launchSaveClick({actionLabel:savingDraft?'儲存草稿':'新增商品',successMessage:(savingDraft?'草稿':'商品')+'已儲存，有 '+importWarnings.length+' 項資料待確認',preserveScroll:true,render:false,onSuccess:()=>{if(launchCurrent?.id===group.id)launchNotice(message);}});
  }else if(airTwokyoItemId)launchSaveClick({actionLabel:savingDraft?'儲存草稿':'商品資料',preserveScroll:true,airTwokyoItemId});
+ else if(imagesOnly&&deferredJobs.length)initialSave=launchSaveClick({skipAutoShipping:true,coalesceImage:true,actionLabel:'圖片修改',successMessage:'商品圖片修改已儲存',preserveScroll:true,render:false});
  else if(savingDraft)initialSave=launchSaveClick({actionLabel:'儲存草稿',successMessage:'商品草稿已儲存',preserveScroll:true,render:false});
  else initialSave=launchSaveProductCard();
  if(product&&launchTalkingApparelURL(product.url)&&product.apparelOptions?.colorPresentation)Promise.resolve(initialSave).then(ok=>{if(ok!==false&&!launchFailedSaves.has(group.id))launchTalkingRememberColors(product.apparelOptions);}).catch(()=>{});
@@ -25210,7 +25215,7 @@ function launchCatalogImageQueueJob(job){
   }
   if(document.getElementById('launchPaper'))launchRefreshProductImages(job.groupId,job.itemId,item.url);
   launchCatalogImagePaint(job);for(const entry of entries)if(!entry.edited)URL.revokeObjectURL(entry.preview);
-  if(job.saveNow)void launchSaveClick({skipAutoShipping:true,actionLabel:'儲存圖片',successMessage:'圖片已儲存',preserveScroll:true,render:false});
+  if(job.saveNow)void launchSaveClick({skipAutoShipping:true,coalesceImage:true,actionLabel:'儲存圖片',successMessage:'圖片已儲存',preserveScroll:true,render:false});
   else jiwuImagePasteMessage('圖片已上傳：'+job.name);
   return true;
  };
