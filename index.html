@@ -3648,8 +3648,37 @@ async function launchMoveRequestWithReadback(params,write=apiRequest,read=apiReq
   throw error;
  }
 }
+// Confirm published drafts through the transaction receipt while the normal
+// response is delayed. This only reads, so a slow relay cannot duplicate a write.
+async function launchPublishWithReceipt(params,write=apiRequest,read=launchNativeAdminRequest,delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))){
+ const auth=authToken,groupId=params.group?.id,itemIds=params.publishItemIds,receiptId=params.requestId;
+ if(!auth||!groupId||!receiptId||!itemIds?.length)return write('launchSave',params);
+ let finished=false,writeError;
+ const valid=result=>result?.ok===true&&result.group?.id===groupId&&result.group.status==='最新開團'&&!!result.group.revision&&
+  Array.isArray(result.group.items)&&itemIds.every(id=>result.group.items.some(item=>item.id===id&&item.isDraft!==true));
+ const original=Promise.resolve().then(()=>write('launchSave',params)).then(result=>{finished=true;return result;},error=>{writeError=error;
+  const uncertain=['AbortError','TimeoutError','NetworkError'].includes(error?.name)||[408,429,500,502,503,504].includes(error?.status)||/failed to fetch|network|逾時|連線|尚未確認商品儲存結果/i.test(String(error?.message||''));
+  if(!uncertain){finished=true;throw error;}
+  return new Promise(()=>{});
+ });
+ const confirmation=(async()=>{
+  for(const wait of [5000,3000,5000,8000,12000,18000,22000,15000]){
+   await delay(wait);
+   if(finished)return new Promise(()=>{});
+   if(auth!==authToken)throw Error('登入狀態已改變，請重新確認上架結果');
+   try{
+    const result=await read('launchPublishReceipt',{receiptId,groupId,itemIds,[backendAutoRoute]:{direct:true}});
+    if(!finished&&auth===authToken&&valid(result)){finished=true;return result;}
+   }catch(error){if(auth!==authToken)throw error;}
+  }
+  if(finished)return new Promise(()=>{});
+  throw writeError||Error('尚未確認商品上架結果，請重新載入確認，勿重複新增商品');
+ })();
+ try{return await Promise.race([original,confirmation]);}finally{finished=true;}
+}
 async function launchPostRequest(action,params={}){
  if(action==='launchMove')return launchMoveRequestWithReadback(params);
+ if(action==='launchSave'&&params.publishItemIds?.length)return launchPublishWithReceipt(params);
  // The installed Chrome order helper replaces window.apiRequest for stock actions
  // and calls the browsing computer's loopback service. Use the configured JIWU
  // backend instead: M4 owns stock checks even when browsing from another Mac.
