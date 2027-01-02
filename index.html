@@ -12900,6 +12900,7 @@ function launchRobotConfirmedSoldOut(item,source={}){
  if(/pre.?order|back.?order|coming.soon|not.yet|販売開始前|販売間近|尚未開賣|受注中/i.test(availability))return false;
  const sold=item.stockOut===true||item.soldOut===true||/(?:^|\/)(?:OutOfStock|SoldOut|Discontinued)$/i.test(availability);
  if(!sold)return false;
+ if(/^amnibus-(?:list|variant|detail)$/.test(item.stockOutConfirmed||''))return true;
  const date=String(item.onlineDate||source.onlineDate||'').trim();
  if(/^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(date)&&new Date(date.replaceAll('/','-')+'T00:00:00+09:00').getTime()>Date.now())return false;
  return true;
@@ -13015,11 +13016,11 @@ function launchURLImportImageFailed(index,image,expectedURL){
   image.src=thumbnail||launchURLImportDisplayImageURL(next);
  }else{const box=image.closest('.launchURLThumb');if(box)box.textContent=launchURLImportImagePlaceholder(item);else image.remove();}
 }
-async function launchReadAllAnnouncement(url,onProgress=()=>{},isActive=()=>true,{retryConnection=true,expandMunyuVariants=false,translateMunyuNames=false}={}){
+async function launchReadAllAnnouncement(url,onProgress=()=>{},isActive=()=>true,{retryConnection=true,expandMunyuVariants=false,translateMunyuNames=false,robotNewGroup=false}={}){
  if(!isActive())throw Error('已取消讀取');
  const requested=new URL(url),munyuDetail=requested.origin==='https://munyugurumi.jp'&&requested.pathname==='/itemdetail';
  const rakutenDetail=launchRakutenDetailURL(url),expandVariants=munyuDetail&&expandMunyuVariants;
- const params={url,expandRoles:true,...(expandVariants?{expandMunyuVariants:true}:{}),...(translateMunyuNames?{translateMunyuNames:true}:{})};
+ const params={url,expandRoles:true,...(robotNewGroup?{robotNewGroup:true}:{}),...(expandVariants?{expandMunyuVariants:true}:{}),...(translateMunyuNames?{translateMunyuNames:true}:{})};
  let data;for(let attempt=0;attempt<3;attempt++){try{data=await api('launchAnnouncementPreview',params);break;}catch(error){if(/HTTP 429/.test(error.message)){const single=/\/products\/[^/]+\/?$/.test(requested.pathname);throw Error((single?'商品資料暫時未讀取成功':'商品清單暫時未讀取成功')+'（HTTP 429）'+(String(error.message).match(/請等候\s*\d+\s*秒再試/)?.[0]||'，請稍後重試。'));}if(requested.hostname==='shop.anique.jp')throw error;if(attempt===2||!isActive()||!retryConnection&&launchBulkReadCanRetry(error))throw error;await new Promise(resolve=>setTimeout(resolve,1000*(attempt+1)));}}
  if(!isActive())throw Error('已取消讀取');
  if(munyuDetail){
@@ -13079,13 +13080,13 @@ async function launchReadImportURLs(event){
   message.textContent=`正在讀取 ${index+1} / ${pending.length}（只讀取當前頁）…${retained?'（保留 '+retained+' 個已讀網址）':''}`;
   const url=pending[index];
   try{
-   const data=await launchReadAllAnnouncement(url,(pages,count)=>{if(launchURLImportActive(session))message.textContent='已讀取 '+pages+' 頁，共 '+count+' 項商品…';},()=>launchURLImportActive(session),{expandMunyuVariants:true,translateMunyuNames:true});
+   const data=await launchReadAllAnnouncement(url,(pages,count)=>{if(launchURLImportActive(session))message.textContent='已讀取 '+pages+' 頁，共 '+count+' 項商品…';},()=>launchURLImportActive(session),{expandMunyuVariants:true,translateMunyuNames:true,robotNewGroup:session.newGroup===true});
    if(!launchURLImportActive(session))return;
    if(launchURLImportSupportsDetails(url))await launchEnrichURLImportDetails(data,session,(done,total)=>{if(launchURLImportActive(session))message.textContent='正在讀取商品詳細資料 '+done+' / '+total+'…';});
    if(!launchURLImportActive(session))return;
    if(session.newGroup)launchRobotFilterOriginalURLs(data,session);else await launchValidateURLImportImages(data,session,(done,total,phase)=>{if(launchURLImportActive(session))message.textContent='正在檢查圖片 '+done+' / '+total+'…';});
    if(!launchURLImportActive(session))return;
-   if(!Array.isArray(data.items)||!data.items.some(source=>source&&String(source.name||source.japaneseName||'').trim()))throw Error('未辨識到商品，請確認公告或商品詳細頁網址');
+   if(!Array.isArray(data.items)||(!data.items.some(source=>source&&String(source.name||source.japaneseName||'').trim())&&!(session.newGroup&&data.excludedSoldOut?.length)))throw Error('未辨識到商品，請確認公告或商品詳細頁網址');
    session.readResults.set(url,data);
   }catch(error){failures.push(`${url}：${error.message}`);}
  }
@@ -13093,6 +13094,7 @@ async function launchReadImportURLs(event){
  session.items=[];session.sources=[];session.warnings=[];const seen=new Set(),soldOutKeys=new Set();
  for(const url of urls){
   const data=session.readResults.get(url);if(!data)continue;
+  if(session.newGroup)for(const sold of data.excludedSoldOut||[])soldOutKeys.add([sold.url,sold.variantKey||sold.variantId||sold.format||''].join('|'));
   for(const source of data.items){
    if(!source||!String(source.name||source.japaneseName||'').trim())continue;
    if(session.newGroup&&launchRobotConfirmedSoldOut(source,data.source)){soldOutKeys.add(launchURLImportItemKey(source));continue;}
